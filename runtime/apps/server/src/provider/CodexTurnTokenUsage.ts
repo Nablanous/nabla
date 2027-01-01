@@ -133,6 +133,37 @@ export function accumulateCodexTurnTokenUsage(
   }
 }
 
+function codexObservedTurnTokenUsage<Status extends "complete" | "partial">(
+  usage: CodexTurnTokenUsageAccumulator,
+  usageStatus: Status,
+  model: string | undefined,
+) {
+  // Codex counts cache reads and writes inside inputTokens.
+  return {
+    usageStatus,
+    usageScope: "main_agent" as const,
+    inputTokens: usage.inputTokens,
+    cachedInputTokens: Math.min(usage.inputTokens, usage.cachedInputTokens),
+    ...(usage.cacheCreationTokens !== undefined
+      ? { cacheCreationTokens: Math.min(usage.inputTokens, usage.cacheCreationTokens) }
+      : {}),
+    outputTokens: usage.outputTokens,
+    reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
+    hasSubagents: usage.hasSubagents,
+    ...(model === undefined ? {} : { models: [model] }),
+  };
+}
+
+/** What a turn that still runs has used so far; undefined until Codex reports a response. */
+export function runningCodexTurnTokenUsage(
+  state: CodexTurnTokenUsageState,
+  turnId: string,
+  model?: string,
+): TurnTokenUsage | undefined {
+  const usage = state.byTurnId.get(turnId);
+  return usage?.observed ? codexObservedTurnTokenUsage(usage, "partial", model) : undefined;
+}
+
 /** `model` is the thread model Codex last reported, which a reroute replaces. */
 export function completeCodexTurnTokenUsage(
   state: CodexTurnTokenUsageState,
@@ -143,28 +174,15 @@ export function completeCodexTurnTokenUsage(
   const usage = state.byTurnId.get(turnId);
   state.byTurnId.delete(turnId);
   if (state.activeTurnId === turnId) state.activeTurnId = undefined;
-  const models = model === undefined ? {} : { models: [model] };
   if (!usage?.observed) {
     return {
       usageStatus: "unavailable",
       usageScope: "main_agent",
       hasSubagents: usage?.hasSubagents ?? false,
-      ...models,
+      ...(model === undefined ? {} : { models: [model] }),
     };
   }
-
-  // Codex counts cache reads and writes inside inputTokens.
-  return {
-    usageStatus: completed ? "complete" : "partial",
-    usageScope: "main_agent",
-    inputTokens: usage.inputTokens,
-    cachedInputTokens: Math.min(usage.inputTokens, usage.cachedInputTokens),
-    ...(usage.cacheCreationTokens !== undefined
-      ? { cacheCreationTokens: Math.min(usage.inputTokens, usage.cacheCreationTokens) }
-      : {}),
-    outputTokens: usage.outputTokens,
-    reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
-    hasSubagents: usage.hasSubagents,
-    ...models,
-  };
+  return completed
+    ? codexObservedTurnTokenUsage(usage, "complete", model)
+    : codexObservedTurnTokenUsage(usage, "partial", model);
 }

@@ -91,14 +91,14 @@ def seats_of(person: str, *, every: Optional[list[dict[str, Any]]] = None) -> li
     return [c for c in rows if c.get("seat_of") == person and not c.get("revoked_at")]
 
 
-def _usable(seat: dict[str, Any], base: dict[str, Any], reserved: frozenset) -> bool:
+def _usable(seat: dict[str, Any], base: dict[str, Any], reserved: frozenset, *, include_revoked: bool = False) -> bool:
     return (seat.get("kind") == "personal" and seat.get("tenant") == base.get("tenant") and seat["id"] not in reserved
-            and not seat.get("revoked_at") and seat.get("seat_of") == base.get("id"))
+            and (include_revoked or not seat.get("revoked_at")) and seat.get("seat_of") == base.get("id"))
 
 
-def belongs(seat: Any, base: dict[str, Any], *, reserved: frozenset = frozenset()) -> bool:
-    """그 연결이 그 사람의 연결(`base`) 아래의 쓸 수 있는 자리인가 - 살아 있는 personal 연결이고 같은 구역이며 `reserved`(원격 OAuth 의 줄)가 아니다."""
-    return isinstance(seat, dict) and isinstance(seat.get("id"), str) and _usable(seat, base, reserved)
+def belongs(seat: Any, base: dict[str, Any], *, reserved: frozenset = frozenset(), include_revoked: bool = False) -> bool:
+    """같은 구역의 그 사람 자리인가. OAuth 의 사람은 뺀다. 철회된 것은 철회를 다시 청할 때만 센다(D928)."""
+    return isinstance(seat, dict) and isinstance(seat.get("id"), str) and _usable(seat, base, reserved, include_revoked=include_revoked)
 
 
 def connection_may_belong_to(

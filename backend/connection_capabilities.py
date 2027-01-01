@@ -66,8 +66,8 @@ CAPABILITIES: dict[str, bool] = {
     # 구조화된 에이전트 인계 꾸러미(get_handoff_pack · submit_handoff · respond_handoff) — `backend/mcp/handoff_tools.py` 가 도구 셋을 붙인다.
     # 같은 구역(tenant) 안에서 목표 · 완료 · 남은 일 · 결과 링크 · 제약을 주고받으며 자동 실행이나 외부 푸시는 하지 않는다. 기본 꺼짐이고 사람이 명시적으로 켠다
     "handoffs": False,
-    # 에이전트 목록 · 등록 · 일 맡기기(D754) — `backend/mcp/agent_tools.py` 가 도구 셋(agents_list · agent_create · agent_invoke)을 붙인다. 같은 사람(그 사람의 연결과
-    # 자리, D753)의 에이전트를 보고, 그 사람 아래에 새 자리 · 개인 에이전트를 등록하고, 메일함으로 일을 맡긴다(스스로 돌지 않는다 - D551). 새 신원을 만드는 문이라
+    # 에이전트 목록 · 등록 · 팀 만들기 · 일 맡기기(D754 · D926) — `backend/mcp/agent_tools.py` 가 도구 여섯(workspace_overview · agents_list · agent_create · team_create · agent_invoke · pc_pair)을 붙인다. 같은 사람(그 사람의 연결과
+    # 자리, D753)의 에이전트를 보고, 그 사람 아래에 새 자리 · 개인 에이전트 · 동적 팀을 등록하고, 메일함으로 일을 맡긴다(스스로 돌지 않는다 - D551). 새 신원을 만드는 문이라
     # **기본 꺼짐**이고 구역이 있는 personal 연결에서 사람이 브라우저 세션(또는 이 호스트의 CLI)으로 켠다(`tasks.SESSION_ONLY_CAPABILITIES`). 등록한 에이전트는 이 능력을 받지 않는다
     "agents": False,
     # 코딩 스레드(D761) — `backend/mcp/thread_tools.py` 가 도구 열둘(thread_agents · thread_list · thread_get · thread_start · thread_send · thread_archive · thread_stop 과,

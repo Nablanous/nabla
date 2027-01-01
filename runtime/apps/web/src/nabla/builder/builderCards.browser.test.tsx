@@ -110,7 +110,6 @@ const AGENT: NablaBuildAgentInput = {
       description: "브래킷과 하우징을 설계하고 출력용 파일을 내보냅니다.",
       instructions: "치수는 mm 로 적고, 벽 두께는 2 mm 이상으로 잡습니다.",
       access: "edits",
-      delegatable: true,
       newTools: [
         {
           id: "tag_part",
@@ -887,6 +886,38 @@ it("reviews resolved dependencies and retries only the independently approved wo
   expect(builder.saveTeam).not.toHaveBeenCalled();
 });
 
+it("separates the pinned Decision and its recipient and keeps the choice in Details", async () => {
+  using stack = new DisposableStack();
+  const decision = { tool: "bug", version: "a".repeat(64), input: "query", equals: "Defect" };
+  const source = hostRead({ name: "Bug report", destination: "OpenAI" });
+  const decisionTool = vi.fn(() => source);
+  const router = await openCard(
+    stack,
+    "decision-workflow",
+    { ...makeTestBuilder(), decisionTool },
+    {
+      tool: "nabla_build_workflow",
+      input: {
+        ...teamPlan.workflow,
+        steps: [
+          { id: "check", name: "Check", agent: "editor", task: "Triage", decision },
+          { id: "fix", name: "Fix", agent: "writer", task: "Repair", after: ["check"] },
+        ],
+      },
+    },
+  );
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("Bug report", { exact: true })).toBeVisible();
+  expect(decisionTool).toHaveBeenCalledWith({ tool: "bug", version: decision.version });
+  await expect.element(page.getByText("Query → OpenAI", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("If yes", { exact: true })).toBeVisible();
+  expect(page.getByText(/Defect/).elements()).toHaveLength(0);
+  await page.getByRole("button", { name: "Publish · Details" }).click();
+  const details = page.getByRole("dialog").getByText(/Equals Defect/);
+  await expect.element(details).toBeVisible();
+  expect(details.element().textContent).toContain("Decision bug\nInput query\nEquals Defect");
+});
+
 it("draws the team and its checked workflow, and lists the steps where they do not fit", async () => {
   using stack = new DisposableStack();
   const [draft, facts, edit] = teamPlan.workflow.steps;
@@ -938,7 +969,7 @@ it("draws the team and its checked workflow, and lists the steps where they do n
   expect(steps.getByRole("listitem").elements()).toHaveLength(4);
 });
 
-it("says which member will work for other agents too, and lets it with the team", async () => {
+it("saves a team without changing a member from an older app", async () => {
   using stack = new DisposableStack();
   const builder = makeTestBuilder();
   const saved = (agentId: string, name: string) => ({
@@ -965,14 +996,14 @@ it("says which member will work for other agents too, and lets it with the team"
   });
   await using _app = await render(<AppRoot router={router} />, { router: false });
   const next = page.getByText("Picky Writer will also work for other agents");
-  await expect.element(next).toBeVisible();
+  await expect.element(next).not.toBeInTheDocument();
   // The whole role, not the start of it.
   const role = page.getByText("First-time customer of the shop").element();
   expect(role.scrollWidth).toBeLessThanOrEqual(role.clientWidth);
   expect(role.scrollHeight).toBeLessThanOrEqual(role.clientHeight);
   await page.getByRole("button", { name: "Create team", exact: true }).click();
   await vi.waitFor(() => expect(replies()).toEqual(["✓ Editors"]));
-  expect(builder.saveTeam.mock.calls[0]![1]).toEqual(["writer"]);
+  expect(builder.saveTeam.mock.calls[0]).toHaveLength(1);
   await expect.element(next).not.toBeInTheDocument();
 });
 
@@ -1668,11 +1699,7 @@ it("reviews the teams and creates just the two picked ones with one answer", asy
   await expect.element(page.getByText("Copy writer", { exact: true })).toBeVisible();
   await expect.element(changeButton("Show Publishers")).toHaveAttribute("aria-expanded", "false");
   await expect.element(page.getByText("Led by News editor").first()).toBeVisible();
-  await vi.waitFor(() =>
-    expect(page.getByText("Staff writer will also work for other agents").elements()).toHaveLength(
-      3,
-    ),
-  );
+  expect(page.getByText("Staff writer will also work for other agents").elements()).toHaveLength(0);
   await page
     .getByRole("group", { name: "New teams" })
     .getByRole("button", { name: "Details" })
@@ -1686,10 +1713,11 @@ it("reviews the teams and creates just the two picked ones with one answer", asy
   await vi.waitFor(() =>
     expect(replies()).toEqual(["✓ created editors, created publishers  ✕ reviewers"]),
   );
-  expect(builder.saveTeam.mock.calls.map(([team, opens]) => [team.id, team.mode, opens])).toEqual([
-    ["editors", "dynamic", ["writer"]],
-    ["publishers", "dynamic", ["writer"]],
+  expect(builder.saveTeam.mock.calls.map(([team]) => [team.id, team.mode])).toEqual([
+    ["editors", "dynamic"],
+    ["publishers", "dynamic"],
   ]);
+  for (const call of builder.saveTeam.mock.calls) expect(call).toHaveLength(1);
   expect(builder.agentChanges.preview).not.toHaveBeenCalled();
   expect(builder.agentChanges.decide).not.toHaveBeenCalled();
 });
@@ -3516,7 +3544,7 @@ it("opens Agent Hub where this Nabla has no window that connects DeepSeek", asyn
   );
 });
 
-it("keeps DeepSeek out of the models for an agent that takes work from others", async () => {
+it("ignores the retired delegation option in an older card when choosing a model", async () => {
   using stack = new DisposableStack();
   const base = makeTestBuilder();
   const ready = { ...DEEPSEEK_BASE, ready: true };
@@ -3529,16 +3557,16 @@ it("keeps DeepSeek out of the models for an agent that takes work from others", 
   };
   const router = await openCard(stack, "deepseek-delegatable", builder, { input });
   await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText("Works for other agents")).not.toBeInTheDocument();
   await expect
-    .element(page.getByText("DeepSeek agents can't work for other agents yet"))
+    .element(page.getByRole("button", { name: "Critic Model: DeepSeek V4.1 Flash" }))
     .toBeVisible();
   await page.getByRole("button", { name: "CAD Designer Model: Claude Opus 4.6" }).click();
   const models = page.getByRole("menuitemradio");
   await expect.element(models.first()).toBeVisible();
-  expect(models.elements().map((option) => option.textContent)).toEqual([
-    "Claude Opus 4.6",
-    "Claude Sonnet 4.6",
-  ]);
+  expect(models.elements().map((option) => option.textContent)).toEqual(
+    expect.arrayContaining(["Claude Opus 4.6", "Claude Sonnet 4.6", "DeepSeek V4 Pro"]),
+  );
 });
 
 it("makes the agents that can run and says on its own row why another can't", async () => {

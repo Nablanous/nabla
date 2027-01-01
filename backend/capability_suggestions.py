@@ -106,7 +106,14 @@ class NewAgent(Closed):
     instructions: Annotated[str, Field(max_length=8000)]
     access: Literal["read", "edits"] = "read"
     runtimeMode: Literal["approval-required", "auto-accept-edits", "auto", "full-access"] | None = None
-    delegatable: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def old_card(cls, data: Any) -> Any:
+        """옛 앱이 보낸 카드의 위임 칸은 저장하지 않는다."""
+        if isinstance(data, dict) and isinstance(data.get("delegatable"), bool):
+            return {key: value for key, value in data.items() if key != "delegatable"}
+        return data
 
 
 class Suggestion(Closed):
@@ -248,7 +255,6 @@ def _apply(decision: Decision) -> dict:
                 "id": target, "name": agent.name, "description": agent.description, "instructions": agent.instructions,
                 "permissionCeiling": chat_engine.RUNTIME_MODE_CEILINGS[mode],
                 **({"runtimeModeCeiling": "auto"} if mode == "auto" else {}),
-                "delegatable": agent.delegatable,
                 "baseAgent": decision.baseAgent, "model": plan.model, "effort": plan.effort, "skills": skills, "mcp": tools,
             })
         else:
@@ -296,7 +302,8 @@ def decide(body: Any) -> dict:
     path = safepath.child(storage.root() / "config" / "capability-decisions", key, ".json")
     if path is None or not safepath.inside(storage.root(), path):
         raise EngineError(409, "conflict", "Cannot store this decision.")
-    fingerprint = _hash({**decision.model_dump(exclude={"item_id"}), "selected_ids": sorted(decision.selected_ids)})
+    reviewed = {**decision.model_dump(exclude={"item_id"}), "selected_ids": sorted(decision.selected_ids)}
+    fingerprint = _hash(reviewed)
     ledger = json.loads(atomic_io.read_text(path)) if path.exists() else {}
     # 개별 카드끼리는 독립적이지만 한 메시지의 제안 전체와 개별 승인을 섞어 재적용할 수 없다.
     if decision.item_id:
@@ -308,6 +315,13 @@ def decide(body: Any) -> dict:
     else:
         saved = ledger
     if saved:
+        if decision.suggestion.agent and saved.get("fingerprint") != fingerprint:
+            # 옛 앱의 결정에는 위임 값도 들어 있다. 그 한 칸만 복원해 같은 결정을 다시 적용하지 않는다.
+            for old in (False, True):
+                reviewed["suggestion"]["agent"]["delegatable"] = old
+                if saved.get("fingerprint") == _hash(reviewed):
+                    fingerprint = saved["fingerprint"]
+                    break
         if saved.get("fingerprint") != fingerprint:
             raise EngineError(409, "conflict", "This card already has a different decision.")
         if saved["result"]["status"] in ("applied", "dismissed"):

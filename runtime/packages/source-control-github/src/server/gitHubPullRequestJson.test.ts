@@ -249,7 +249,17 @@ function listJson(entries: ReadonlyArray<Record<string, unknown>>): string {
                   }),
               ...(checks === undefined
                 ? {}
-                : { commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] } }),
+                : {
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: { state: checks, contexts: { totalCount: 1 } },
+                          },
+                        },
+                      ],
+                    },
+                  }),
               ...entry,
             }),
           ),

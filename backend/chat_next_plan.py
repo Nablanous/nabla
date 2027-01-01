@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 from dataclasses import dataclass
@@ -68,10 +69,11 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _read() -> dict[str, dict[str, Any]]:
-    """지금 유효한 `{limited, stand_ins}`. 때가 지난 줄은 없는 것이고, 읽을 수 없는 파일은 빈 것이다 - 에이전트는 제 계정으로 돌고 한도에 다시 닿으면 새로 적힌다."""
+def _read_doc(path: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    """지금 유효한 `{limited, stand_ins, reopened}`. 때가 지난 줄은 없는 것이고, 읽을 수 없는 파일은 빈 것이다 - 에이전트는 제 계정으로 돌고 한도에 다시 닿으면 새로 적힌다."""
+    target = _path() if path is None else path
     try:
-        doc = json.loads(atomic_io._retrying(_path().read_bytes).decode("utf-8"))
+        doc = json.loads(atomic_io._retrying(target.read_bytes).decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         doc = None
     doc = doc if isinstance(doc, dict) and doc.get("schema") == SCHEMA else {}
@@ -81,26 +83,316 @@ def _read() -> dict[str, dict[str, Any]]:
         rows = doc.get(key) if isinstance(doc.get(key), dict) else {}
         return {ident: row for ident, row in rows.items() if isinstance(row, dict) and (until := _instant(row.get("until"))) is not None and until > now}
 
-    return {"limited": alive("limited"), "stand_ins": alive("stand_ins")}
+    return {"limited": alive("limited"), "stand_ins": alive("stand_ins"), "reopened": alive("reopened")}
 
 
-def _change(edit: Callable[[dict[str, dict[str, Any]]], None]) -> None:
-    path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with filelock.exclusive(path.with_suffix(".lock")):
-        doc = _read()
-        edit(doc)
-        atomic_io.write_json(path, {"schema": SCHEMA, **doc})
+def _read() -> dict[str, dict[str, Any]]:
+    """지금 유효한 `{limited, stand_ins}`. 때가 지난 줄은 없는 것이고, 읽을 수 없는 파일은 빈 것이다 - 에이전트는 제 계정으로 돌고 한도에 다시 닿으면 새로 적힌다."""
+    doc = _read_doc()
+    return {"limited": doc["limited"], "stand_ins": doc["stand_ins"]}
+
+
+def _change_doc(edit: Callable[[dict[str, dict[str, Any]]], Any], path: Optional[Path] = None) -> None:
+    target = _path() if path is None else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with filelock.exclusive(target.with_suffix(".lock")):
+        doc = _read_doc(target)
+        if edit(doc) is False:
+            return
+        out: dict[str, Any] = {"schema": SCHEMA, "limited": doc["limited"], "stand_ins": doc["stand_ins"]}
+        if doc["reopened"]:
+            out["reopened"] = doc["reopened"]
+        atomic_io.write_json(target, out)
+
+
+def _change(edit: Callable[[dict[str, dict[str, Any]]], Any]) -> None:
+    _change_doc(edit)
 
 
 def switched_on() -> bool:
     return storage.app_settings().get(SETTING) is True
 
 
+def _instance_agents() -> dict[str, set[str]]:
+    """엔진이 부르는 계정 이름 → 그 계정에 속한 로스터 기본 에이전트 id 들."""
+    out: dict[str, set[str]] = {}
+    for aid, row in chat_engines._accounts(assess_setup=False)[2].items():
+        if row.get("live") and isinstance(row.get("instanceId"), str):
+            out.setdefault(row["instanceId"], set()).add(aid)
+    return out
+
+
+def _refused_by_engine(agent_ids: set[str], closed: dict[str, dict[str, Any]]) -> bool:
+    return any(isinstance(closed.get(aid), dict) and closed[aid].get("why") == "refused" for aid in agent_ids)
+
+
+_REFUSAL_KEYS = ("refused", "home", "refused_at", "by_usage")
+
+
+def _usage_read(agent_ids: set[str], usage_snap: dict[str, Any]) -> tuple[Optional[datetime], list[dict[str, Any]]]:
+    """그 계정의 사용량이 성공적으로 읽힌 가장 늦은 시각과 창 목록. 읽히지 않았으면 `(None, [])`."""
+    latest: Optional[datetime] = None
+    found: list[dict[str, Any]] = []
+    for row in usage_snap.get("agents") or []:
+        if not isinstance(row, dict) or row.get("id") not in agent_ids:
+            continue
+        quota = row.get("quota")
+        if not isinstance(quota, dict) or (quota.get("known") is not True and quota.get("base_fresh") is not True):
+            continue
+        windows = quota.get("all_windows")
+        if not isinstance(windows, list):
+            continue
+        valid = [w for w in windows if isinstance(w, dict) and isinstance(w.get("percent"), (int, float))]
+        if not valid:
+            continue
+        when = _instant(quota.get("as_of"))
+        if when is not None and (latest is None or when > latest):
+            latest, found = when, valid
+    return latest, found
+
+
+def _stand_in_home_model(row: Any) -> Optional[str]:
+    """대신 서는 에이전트 · 팀이 제 계정에서 쓰는 모델. 알 수 없으면 None(공통 창만 본다)."""
+    if not isinstance(row, dict):
+        return None
+    instead = row.get("instead")
+    if not isinstance(instead, dict):
+        return None
+    engine = instead.get("engine")
+    if isinstance(engine, dict) and isinstance(engine.get("submodel"), str) and engine["submodel"]:
+        return engine["submodel"]
+    base = instead.get("base")
+    doc = roster.get_agent(base) if isinstance(base, str) and base else None
+    if doc is None:
+        return None
+    base_engine = doc.get("engine")
+    if isinstance(base_engine, dict) and isinstance(base_engine.get("submodel"), str) and base_engine["submodel"]:
+        return base_engine["submodel"]
+    entry = roster.model_entry(doc) or {}
+    return entry.get("cli_model") or entry.get("default_submodel") or None
+
+
+def _as_quota_stand_in(row: dict[str, Any], until: str) -> dict[str, Any]:
+    """거절 때문에 대신 서던 줄을 `until` 까지의 한도 대신 서기 줄로 바꾼다."""
+    return {**{k: v for k, v in row.items() if k not in _REFUSAL_KEYS}, "until": until}
+
+
+def _stand_in_refusal(row: Any, limited: dict[str, Any]) -> Optional[tuple[str, datetime, bool]]:
+    """대신 서기 줄이 거절 때문이면 `(제 계정 instance, 거절 시각, 사용량으로 풀 수 있는가)`, 아니면 None.
+    제 계정에 거절이 아닌 한도 기록이 살아 있으면 거절 복구 대상이 아니다."""
+    if not isinstance(row, dict) or row.get("refused") is not True:
+        return None
+    home, at = row.get("home"), _instant(row.get("refused_at"))
+    if not isinstance(home, str) or not home or at is None:
+        return None
+    by_usage = row.get("by_usage") is not False
+    lim = limited.get(home)
+    if isinstance(lim, dict):
+        if lim.get("refused") is not True:
+            if _limited(limited, home, _stand_in_home_model(row)):
+                return None
+        else:
+            lim_at = _instant(lim.get("at"))
+            if lim_at is not None and lim_at > at:
+                at = lim_at
+            if lim.get("by_usage") is False:
+                by_usage = False
+    return home, at, by_usage
+
+
+def _recover_from_usage(doc: dict[str, dict[str, Any]], usage_snap: Optional[dict[str, Any]] = None) -> dict[str, dict[str, Any]]:
+    """거절된 뒤에 사용량이 다시 읽힌 계정은 하루를 기다리지 않고 거절을 푼다(D906).
+    다시 읽힌 사용량의 창이 다 차 있으면 풀리는 때까지 한도로 다루고, 사용량을 읽지 못하면 지금 자리를 유지한다."""
+    candidates: set[str] = set()
+    for inst, row in doc["limited"].items():
+        if row.get("refused") is True and row.get("by_usage") is not False and _instant(row.get("at")) is not None:
+            candidates.add(inst)
+    for row in doc["stand_ins"].values():
+        info = _stand_in_refusal(row, doc["limited"])
+        if info is not None and info[2]:
+            candidates.add(info[0])
+    if not candidates:
+        return doc
+    if usage_snap is None:
+        try:
+            snap = usage.snapshot(cached_only=True)
+        except Exception:
+            return doc
+    else:
+        snap = usage_snap
+    if not isinstance(snap, dict):
+        return doc
+    by_instance = _instance_agents()
+    closed = chat_engines.closed_accounts()
+    reads: dict[str, tuple[datetime, list[dict[str, Any]]]] = {}
+    for inst in candidates:
+        aids = by_instance.get(inst)
+        if not aids or _refused_by_engine(aids, closed):
+            continue
+        when, windows = _usage_read(aids, snap)
+        if when is not None:
+            reads[inst] = (when, windows)
+    if not reads:
+        return doc
+    now = _now()
+    limited_actions: dict[str, tuple[datetime, Optional[dict[str, Any]]]] = {}
+    for inst, row in doc["limited"].items():
+        if inst in reads and row.get("refused") is True and row.get("by_usage") is not False:
+            at = _instant(row.get("at"))
+            if at is not None and reads[inst][0] > at:
+                limited_actions[inst] = (reads[inst][0], _account_limit(reads[inst][1], now))
+    effective_limited = dict(doc["limited"])
+    for inst, (_, quota_lim) in limited_actions.items():
+        if quota_lim is None:
+            effective_limited.pop(inst, None)
+        else:
+            effective_limited[inst] = quota_lim
+    stand_in_actions: dict[str, tuple[str, datetime, Optional[str]]] = {}
+    for key, row in doc["stand_ins"].items():
+        info = _stand_in_refusal(row, doc["limited"])
+        if info is not None and info[2] and info[0] in reads and reads[info[0]][0] > info[1]:
+            home = info[0]
+            read_at, windows = reads[home]
+            model = _stand_in_home_model(row)
+            quota_lim = _window_limit(windows, model, now, assume_unseen=True)
+            if quota_lim is None and _limited(effective_limited, home, model):
+                quota_lim = effective_limited[home]
+            stand_in_actions[key] = (home, read_at, quota_lim["until"] if quota_lim is not None else None)
+    if not limited_actions and not stand_in_actions:
+        return doc
+
+    def apply(target: dict[str, dict[str, Any]]) -> bool:
+        changed = False
+        prev_limited = dict(target["limited"])
+        for inst, (read_at, quota_lim) in limited_actions.items():
+            row = target["limited"].get(inst)
+            if (isinstance(row, dict) and row.get("refused") is True and row.get("by_usage") is not False
+                    and (at := _instant(row.get("at"))) is not None and read_at > at):
+                if quota_lim is None:
+                    target["limited"].pop(inst, None)
+                else:
+                    target["limited"][inst] = quota_lim
+                target["reopened"][inst] = {"until": row["until"], "refused_at": row["at"]}
+                changed = True
+        for key, (home, read_at, quota_until) in stand_in_actions.items():
+            row = target["stand_ins"].get(key)
+            info = _stand_in_refusal(row, prev_limited)
+            if info is not None and info[0] == home and info[2] and read_at > info[1]:
+                if quota_until is None:
+                    target["stand_ins"].pop(key, None)
+                else:
+                    target["stand_ins"][key] = _as_quota_stand_in(row, quota_until)
+                    if home not in target["limited"] and (acct_lim := _account_limit(reads[home][1], now)) is not None:
+                        target["limited"][home] = acct_lim
+                if home not in target["reopened"]:
+                    target["reopened"][home] = {"until": row["until"], "refused_at": row["refused_at"]}
+                changed = True
+        return changed
+
+    result: Optional[dict[str, dict[str, Any]]] = None
+
+    def edit(live: dict[str, dict[str, Any]]) -> bool:
+        nonlocal result
+        changed = apply(live)
+        result = live
+        return changed
+
+    with contextlib.suppress(OSError):
+        _change_doc(edit)
+    if result is not None:
+        return result
+    fallback = {k: dict(v) for k, v in doc.items()}
+    apply(fallback)
+    return fallback
+
+
+def _turn_account_instance(instance_id: str, driver: Optional[str], agent_id: Optional[str], path: Path) -> Optional[str]:
+    """끝난 차례가 실제로 돈 계정의 엔진 이름. 특화 에이전트·팀이면 지금 그 에이전트가 서 있는 계정이다."""
+    if agent_id is None:
+        return None if instance_id.startswith(chat_engine.NABLA_INSTANCE_PREFIX) else instance_id
+    if not chat_engines._same_folder(str(path.parent), str(_path().parent)):
+        return None
+    item = chat_engine.find(agent_id)
+    if item is None or item.assistant is not None:
+        return None
+    if driver is not None and item.summary.get("baseDriver") != driver:
+        return None
+    return _instance_of(item)
+
+
+def note_completed_turn(
+    instance_id: str,
+    *,
+    driver: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    started_at: Optional[datetime] = None,
+    data_root: Optional[Path] = None,
+) -> bool:
+    """거절된 뒤에 시작해 끝까지 간 차례는 그 계정이 다시 답한다는 증거다(D906). 거절과 그 거절 때문에 대신 서던 에이전트를 푼다."""
+    if started_at is None or not isinstance(instance_id, str) or not instance_id:
+        return False
+    started = started_at if started_at.tzinfo is not None else started_at.replace(tzinfo=timezone.utc)
+    path = _path() if data_root is None else (Path(data_root) / "config" / FILE)
+    if not path.is_file():
+        return False
+    doc = _read_doc(path)
+    if not (
+        any(row.get("refused") is True for row in doc["limited"].values())
+        or any(row.get("refused") is True for row in doc["stand_ins"].values())
+        or doc["reopened"]
+    ):
+        return False
+    account_instance = _turn_account_instance(instance_id, driver, agent_id, path)
+    if account_instance is None:
+        return False
+    lim_row = doc["limited"].get(account_instance)
+    lim_hit = isinstance(lim_row, dict) and lim_row.get("refused") is True and (at := _instant(lim_row.get("at"))) is not None and started > at
+    stand_hit = any(
+        (info := _stand_in_refusal(row, doc["limited"])) is not None and info[0] == account_instance and started > info[1]
+        for row in doc["stand_ins"].values()
+    )
+    reopen_row = doc["reopened"].get(account_instance)
+    reopen_hit = isinstance(reopen_row, dict) and ((ref_at := _instant(reopen_row.get("refused_at"))) is None or started > ref_at)
+    if not (lim_hit or stand_hit or reopen_hit):
+        return False
+
+    changed = False
+
+    def edit(live: dict[str, dict[str, Any]]) -> bool:
+        nonlocal changed
+        prev_limited = dict(live["limited"])
+        lim = live["limited"].get(account_instance)
+        if isinstance(lim, dict) and lim.get("refused") is True:
+            at = _instant(lim.get("at"))
+            if at is not None and started > at:
+                live["limited"].pop(account_instance, None)
+                changed = True
+        for key in list(live["stand_ins"]):
+            info = _stand_in_refusal(live["stand_ins"].get(key), prev_limited)
+            if info is not None and info[0] == account_instance and started > info[1]:
+                live["stand_ins"].pop(key, None)
+                changed = True
+        reopened = live["reopened"].get(account_instance)
+        if isinstance(reopened, dict):
+            refused_at = _instant(reopened.get("refused_at"))
+            if refused_at is None or started > refused_at:
+                live["reopened"].pop(account_instance, None)
+                changed = True
+        return changed
+
+    with contextlib.suppress(OSError):
+        _change_doc(edit, path)
+    return changed
+
+
 def standing() -> dict[str, dict[str, Any]]:
     """지금 다른 계정으로 도는 에이전트들 - id → 줄. 사람이 끄면 모두 곧바로 제 계정으로 돌아온다."""
-    rows = _read()["stand_ins"]
-    return rows if rows and switched_on() else {}
+    if not switched_on():
+        return {}
+    doc = _read_doc()
+    if not doc["stand_ins"]:
+        return {}
+    return _recover_from_usage(doc)["stand_ins"]
 
 
 def _limited(limits: dict[str, Any], instance: str, model: Optional[str]) -> bool:
@@ -213,6 +505,47 @@ def _asked(body: Any) -> Asked:
                  chat_engine._optional_text(body, "accountVersion", slug, "an account fingerprint"), body.get("refused") is True)
 
 
+def _seat_limit(seat: Seat, limits: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
+    return (
+        limits.get(seat.instance)
+        or _window_limit(_windows(seat.doc, snap), seat.model, _now(), assume_unseen=True)
+        or {"until": (_now() + UNSEEN).isoformat(), "scope": None}
+    )
+
+
+def _same_placement(a: Any, b: Any) -> bool:
+    return (
+        isinstance(a, dict)
+        and isinstance(b, dict)
+        and a.get("base_agent") == b.get("base_agent")
+        and a.get("engine") == b.get("engine")
+        and a.get("instead") == b.get("instead")
+    )
+
+
+def _move_seat(
+    seat: Seat,
+    asked: Asked,
+    before: Optional[str],
+    limits: dict[str, Any],
+    snap: dict[str, Any],
+    current_limit: dict[str, Any],
+    written: Optional[dict[str, Any]],
+) -> Optional[dict[str, Any]]:
+    for place in _places(seat, asked, limits, snap):
+        if seat.move is None:
+            return _answer(asked, before, place.instance, place)
+        try:
+            row = seat.move(place)
+        except EngineError:
+            continue                                        # 거기서는 이 에이전트의 권한이나 앱을 지키지 못한다
+        until = written["until"] if seat.standing and isinstance(written, dict) else current_limit["until"]       # 돌아갈 때는 늘 제 계정이 풀리는 때다
+        refusal = _stand_in_refusal_fields(written if seat.standing else None, seat, current_limit)
+        _stand_in(seat.key, {"until": until, "at": _now().isoformat(), **refusal, **row}, written if seat.standing else seat.written)
+        return None
+    return _stay("no_room", seat)
+
+
 def begin(body: Any) -> dict[str, Any]:
     """한도에 닿은 차례를 어디서 이을지 - `{next: {instanceId, model, effort} | null, why, from, to}`. `next` 가 없으면 `why` 가 까닭의 낱말이다."""
     asked = _asked(body)
@@ -220,6 +553,7 @@ def begin(body: Any) -> dict[str, Any]:
         return _stay("off")
     if _of_a_task(asked.thread):
         return _stay("task")
+    returned_home = False
     with read_scope.scope():
         seat = _seat(asked)
         if seat is None:
@@ -229,28 +563,37 @@ def begin(body: Any) -> dict[str, Any]:
         changed = asked.agent is not None and asked.account_version is not None and asked.account_version != seat.account_version
         ran = _opened_seat(asked) if changed else seat
         before = ran.instance if ran else None
+        asked_at = _now()
         snap = _snapshot()
-        limit = _limit(ran, asked, snap) if ran else None
+        reopened = _read_doc()["reopened"]
+        limit = _limit(ran, asked, snap, asked_at=asked_at, reopened=reopened) if ran else None
         if limit is not None:
-            _change(lambda doc: doc["limited"].update({before: limit}))
+            _record_limit(before, limit)
         elif not changed:
             return _stay("not_confirmed", seat)
-        limits = _read()["limited"]
-        if changed and not _limited(limits, seat.instance, seat.model):
-            return _answer(asked, before, seat.instance)
-        current_limit = limits[seat.instance] if changed else limit
-        for place in _places(seat, asked, limits, snap):
-            if seat.move is None:
-                return _answer(asked, before, place.instance, place)
-            try:
-                row = seat.move(place)
-            except EngineError:
-                continue                                        # 거기서는 이 에이전트의 권한이나 앱을 지키지 못한다
-            until = seat.written["until"] if seat.standing else current_limit["until"]       # 돌아갈 때는 늘 제 계정이 풀리는 때다
-            _stand_in(seat.key, {"until": until, "at": _now().isoformat(), **row}, seat.written)
-            break
+        after = _recover_from_usage(_read_doc(), snap["usage_snapshot"])
+        limits = after["limited"]
+        if seat.standing and seat.key not in after["stand_ins"]:
+            returned_home = True
         else:
-            return _stay("no_room", seat)
+            if changed and not _limited(limits, seat.instance, seat.model) and _room(seat.doc, seat.model, snap)[0] != "exhausted":
+                return _answer(asked, before, seat.instance)
+            current_limit = _seat_limit(seat, limits, snap) if changed else limit
+            live_written = after["stand_ins"].get(seat.key) if seat.standing else None
+            written = live_written if _same_placement(live_written, seat.written) else seat.written
+            done = _move_seat(seat, asked, before, limits, snap, current_limit, written)
+            if done is not None:
+                return done
+    if returned_home:
+        with read_scope.scope():
+            moved = _seat(asked)
+            if moved is None:
+                return _stay("unknown", seat)
+            if not _limited(limits, moved.instance, moved.model) and _room(moved.doc, moved.model, snap)[0] != "exhausted":
+                return _answer(asked, before, moved.instance)
+            done = _move_seat(moved, asked, before, limits, snap, _seat_limit(moved, limits, snap), moved.written)
+            if done is not None:
+                return done
     with read_scope.scope():                                    # 방금 적은 줄로 다시 읽는다
         moved = _seat(asked)
         return _answer(asked, before, moved.instance) if moved is not None and moved.standing else _stay("unknown", seat)
@@ -387,6 +730,30 @@ def _moved(own: EngineAgent, setting: dict[str, Any], place: Place) -> dict[str,
             "effort": move.effort, "instead": _runs_on(own.doc, setting.get("base_agent"))}
 
 
+def _record_limit(instance: str, limit: dict[str, Any]) -> None:
+    def edit(doc: dict[str, dict[str, Any]]) -> None:
+        doc["limited"][instance] = limit
+        doc["reopened"].pop(instance, None)
+        if limit.get("refused") is not True:
+            for key, row in list(doc["stand_ins"].items()):
+                if isinstance(row, dict) and row.get("refused") is True and row.get("home") == instance:
+                    if _limited({instance: limit}, instance, _stand_in_home_model(row)):
+                        doc["stand_ins"][key] = _as_quota_stand_in(row, limit["until"])
+
+    _change_doc(edit)
+
+
+def _stand_in_refusal_fields(written: Optional[dict[str, Any]], seat: Seat, current_limit: dict[str, Any]) -> dict[str, Any]:
+    if seat.standing:
+        return {k: written[k] for k in _REFUSAL_KEYS if k in (written or {})}
+    if current_limit.get("refused") is True and seat.home:
+        fields: dict[str, Any] = {"refused": True, "home": seat.home, "refused_at": current_limit["at"]}
+        if current_limit.get("by_usage") is False:
+            fields["by_usage"] = False
+        return fields
+    return {}
+
+
 def _stand_in(key: str, row: dict[str, Any], written: Optional[dict[str, Any]]) -> None:
     def edit(doc: dict[str, dict[str, Any]]) -> None:
         if doc["stand_ins"].get(key) == written:                 # 같은 에이전트의 다른 대화가 그 사이 먼저 옮겼으면 그것을 따른다
@@ -401,13 +768,31 @@ def _windows(doc: dict[str, Any], snap: dict[str, Any]) -> list[dict[str, Any]]:
     return [window for window in (row.get("quota") or {}).get("all_windows") or [] if isinstance(window.get("percent"), (int, float))]
 
 
-def _limit(seat: Seat, asked: Asked, snap: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """`{until, scope}`. 회사가 풀리는 때를 말했으면 한도이고, 말하지 않았으면 남은 양을 읽어 확인한다 - 잠깐 몰린 것(429)을 한도로 적어 하루 종일 피하지 않는다."""
-    now, reset_at = _now(), asked.reset_at
-    if asked.refused:
-        return {"until": (now + REFUSED).isoformat(), "scope": None}
-    windows = [{**window, "ends": ends} for window in _windows(seat.doc, snap) if (ends := _instant(window.get("resets_at"))) is not None and ends > now]
-    full = [window for window in windows if window["percent"] >= FULL and usage.window_applies(window, seat.model)]
+def _live_windows(raw: list[dict[str, Any]], now: datetime, *, assume_unseen: bool = False) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for window in raw:
+        if not isinstance(window, dict) or not isinstance(window.get("percent"), (int, float)):
+            continue
+        resets = window.get("resets_at")
+        ends = _instant(resets)
+        if ends is not None:
+            if ends > now:
+                out.append({**window, "ends": ends})
+        elif assume_unseen and resets is None:
+            out.append({**window, "ends": now + UNSEEN})
+    return out
+
+
+def _window_limit(
+    raw: list[dict[str, Any]],
+    model: Optional[str],
+    now: datetime,
+    *,
+    reset_at: Optional[datetime] = None,
+    assume_unseen: bool = False,
+) -> Optional[dict[str, Any]]:
+    windows = _live_windows(raw, now, assume_unseen=assume_unseen)
+    full = [window for window in windows if window["percent"] >= FULL and usage.window_applies(window, model)]
     ends = [window["ends"] for window in full if window["percent"] >= SPENT]
     if reset_at is not None and reset_at > now:
         ends.append(reset_at if full else min(reset_at, now + UNSEEN))
@@ -420,6 +805,42 @@ def _limit(seat: Seat, asked: Asked, snap: dict[str, Any]) -> Optional[dict[str,
     shared = [window for window in windows if usage.window_applies(window, None)]
     only = scoped[0] if scoped and shared and all(window["percent"] < FULL for window in shared) else None
     return {"until": min(max(ends), now + LONGEST).isoformat(), "scope": {key: only.get(key) for key in ("scope_model", "scope_families")} if only else None}
+
+
+def _account_limit(raw: list[dict[str, Any]], now: datetime) -> Optional[dict[str, Any]]:
+    """계정의 창 전체에서 지금 한도에 닿은 부분의 `{until, scope}`. 공통 창이 찼으면 계정 전체, 모델 창만 찼으면 그 모델만이다."""
+    shared_limit = _window_limit(raw, None, now, assume_unseen=True)
+    if shared_limit is not None:
+        return shared_limit
+    windows = _live_windows(raw, now, assume_unseen=True)
+    scoped = [window for window in windows if window.get("scope_model") or window.get("scope_families")]
+    full_scoped = [window for window in scoped if window["percent"] >= FULL]
+    if not full_scoped:
+        return None
+    shared = [window for window in windows if usage.window_applies(window, None)]
+    if not shared and len(full_scoped) == len(scoped):
+        ends = [window["ends"] for window in full_scoped if window["percent"] >= SPENT] or sorted(window["ends"] for window in full_scoped)[:1]
+        return {"until": min(min(ends), now + LONGEST).isoformat(), "scope": None}
+    only = full_scoped[0]
+    scope = {key: only.get(key) for key in ("scope_model", "scope_families")}
+    same = [window for window in full_scoped if {key: window.get(key) for key in ("scope_model", "scope_families")} == scope]
+    ends = [window["ends"] for window in same if window["percent"] >= SPENT] or sorted(window["ends"] for window in same)[:1]
+    return {"until": min(max(ends), now + LONGEST).isoformat(), "scope": scope}
+
+
+def _limit(seat: Seat, asked: Asked, snap: dict[str, Any], *,
+           asked_at: Optional[datetime] = None, reopened: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """`{until, scope}`. 회사가 풀리는 때를 말했으면 한도이고, 말하지 않았으면 남은 양을 읽어 확인한다 - 잠깐 몰린 것(429)을 한도로 적어 하루 종일 피하지 않는다."""
+    now, reset_at = _now(), asked.reset_at
+    if asked.refused:
+        row: dict[str, Any] = {"until": (now + REFUSED).isoformat(), "scope": None, "refused": True, "at": now.isoformat()}
+        read_at, _ = _usage_read({seat.doc["id"]}, snap["usage_snapshot"])
+        # 거절 직후에도 사용량이 읽히거나, 사용량만 보고 한 번 열어 본 뒤 곧바로 다시 거절된 계정은
+        # 사용량만으로 다시 열지 않는다(계속 거절되는 계정과 오가는 되풀이 방지, D906).
+        if (reopened and seat.instance in reopened) or (read_at is not None and read_at >= (asked_at or now)):
+            row["by_usage"] = False
+        return row
+    return _window_limit(_windows(seat.doc, snap), seat.model, now, reset_at=reset_at)
 
 
 # ── 어디로 가나 ──────────────────────────────────────────────────────────────

@@ -933,6 +933,62 @@ it.effect("rechecks run ownership immediately before calling the provider", () =
   }).pipe(Effect.provide(layerRunExecutionTest)),
 );
 
+it.effect("tells the provider which message resumed the turn", () =>
+  Effect.gen(function* () {
+    const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+    const resumed = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2ResumeTurnInput>();
+    const threadId = ThreadId.make("thread:run-execution-resumed-by");
+    const providerInstanceId = ProviderInstanceId.make("claudeAgent");
+    const attemptId = RunAttemptId.make("attempt:run-execution-resumed-by");
+    const message = {
+      messageId: MessageId.make("message:run-execution-resumed-by"),
+      text: "",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "mobile",
+    } as const;
+
+    yield* runExecution.startRootRun({
+      commandId: CommandId.make("command:run-execution-resumed-by"),
+      appThread: rootAppThread(threadId),
+      providerSessionId: ProviderSessionId.make("session:run-execution-resumed-by"),
+      session: {
+        events: Stream.never,
+        startTurn: () => Effect.die("A native resume must not send a prompt."),
+        resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+          Deferred.succeed(resumed, input),
+      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      run: {
+        id: RunId.make("run:run-execution-resumed-by"),
+        threadId,
+        ordinal: 2,
+        providerInstanceId,
+      } as OrchestrationV2Run,
+      rootNode: {
+        id: NodeId.make("node:run-execution-resumed-by"),
+      } as OrchestrationV2ExecutionNode,
+      checkpointScope: {
+        id: CheckpointScopeId.make("checkpoint-scope:run-execution-resumed-by"),
+      } as OrchestrationV2CheckpointScope,
+      providerThread: {
+        id: ProviderThreadId.make("provider-thread:run-execution-resumed-by"),
+        driver,
+      } as OrchestrationV2ProviderThread,
+      attempt: { id: attemptId, providerTurnId: null } as OrchestrationV2RunAttempt,
+      attemptId,
+      providerTurnOrdinal: 2,
+      resume: true,
+      message,
+      modelSelection: { instanceId: providerInstanceId, model: "claude-opus-5-6" },
+      runtimePolicy: { runtimeMode: "auto", interactionMode: "default", cwd: process.cwd() },
+    });
+
+    const input = yield* Deferred.await(resumed);
+    assert.equal(input.messageId, message.messageId);
+    assert.deepEqual(input.resumedBy, message);
+  }).pipe(Effect.provide(layerRunExecutionTest)),
+);
+
 it.effect("passes the thread's MCP app context to the provider under a safe key", () =>
   Effect.gen(function* () {
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;

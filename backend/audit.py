@@ -860,8 +860,30 @@ def _reverse_lines(path: Path):
             yield tail
 
 
+_EARLY_STOP_SLACK = timedelta(minutes=2)
+
+
+def _utc_stamp(value: str | None) -> datetime | None:
+    """ISO 8601 시각 문자열을 UTC datetime 으로 바꾼다. 읽지 못하면 None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def read(*, since=None, until=None, agent=None, agent_id=None, run=None, kind=None, category=None, node=None,
-         limit=100, data_root: Path | None = None) -> list[dict]:
+         limit=100, data_root: Path | None = None, early_stop: bool = False) -> list[dict]:
+    """감사 원장을 최신 순으로 읽는다.
+
+    `early_stop=True` 는 화면 읽기(Activity 탭 등, D927)만 쓴다: 뒤에서 읽다가 `since` 나 채워진 `limit` 의
+    가장 오래된 행보다 2분 넘게 앞선 줄을 만나면 그 파일 읽기를 멈춘다(늦게 덧붙인 줄을 위해 2분 여유를 둔다).
+    판정 · 과금처럼 모든 줄이 필요한 호출자는 기본값(`False`)으로 전량 읽는다.
+    """
     from backend import api_auth, tracking_kinds
 
     flush(timeout=1.0)
@@ -869,6 +891,13 @@ def read(*, since=None, until=None, agent=None, agent_id=None, run=None, kind=No
     rows = []
     cap = min(500, max(1, limit))
     order = 0
+    since_cutoff = None
+    if early_stop and isinstance(since, str):
+        parsed_since = _utc_stamp(since)
+        if parsed_since is not None:
+            since_cutoff = parsed_since - _EARLY_STOP_SLACK
+    oldest_ts: str | None = None
+    oldest_cutoff: datetime | None = None
     for path in sorted(folder.glob("*.jsonl"), reverse=True):
         if path.is_symlink() or not _DAY.fullmatch(path.name):
             continue
@@ -876,13 +905,30 @@ def read(*, since=None, until=None, agent=None, agent_id=None, run=None, kind=No
             continue
         try:
             for line in _reverse_lines(path):
+                if not line:
+                    continue
                 try:
                     doc = json.loads(line)
                 except (ValueError, UnicodeError):
                     continue
                 if not isinstance(doc, dict) or not isinstance(doc.get("ts"), str):
                     continue
-                if since and doc["ts"] < since or until and doc["ts"] > until:
+                ts = doc["ts"]
+                if early_stop and (since_cutoff is not None or len(rows) >= cap):
+                    doc_dt = _utc_stamp(ts)
+                    if doc_dt is not None:
+                        if since_cutoff is not None and doc_dt < since_cutoff:
+                            break
+                        if len(rows) >= cap:
+                            if rows[0][0] != oldest_ts:
+                                oldest_ts = rows[0][0]
+                                parsed_oldest = _utc_stamp(oldest_ts)
+                                oldest_cutoff = (
+                                    parsed_oldest - _EARLY_STOP_SLACK if parsed_oldest is not None else None
+                                )
+                            if oldest_cutoff is not None and doc_dt < oldest_cutoff:
+                                break
+                if since and ts < since or until and ts > until:
                     continue
                 wanted_agent = agent_id if agent_id is not None else agent
                 if wanted_agent is not None and wanted_agent not in (doc.get("agent_id"), doc.get("agent")):
@@ -898,7 +944,7 @@ def read(*, since=None, until=None, agent=None, agent_id=None, run=None, kind=No
                 if category and category not in (doc.get("categories") or []):
                     continue
                 # 동시 작성자는 시각을 찍은 순서와 파일 잠금을 얻는 순서가 다를 수 있다.
-                item = (doc["ts"], -order, doc)
+                item = (ts, -order, doc)
                 order += 1
                 if len(rows) < cap:
                     heapq.heappush(rows, item)

@@ -23,10 +23,10 @@ export const HUB_FACE = 48
 
 // 카드의 상태 `{ label, el }` - 준비됐으면 없다(null). 도는 중 · 사람을 기다림이 먼저이고, 그다음이 막힌 까닭이다. `label` 은 카드의 툴팁에도 선다.
 // 아직 모르는 것(`Checking…` · `Not checked yet`)은 툴팁에만 있다 - 카드의 한 줄은 그대로 모델이다
-export function cardState(id, status, act, readiness = undefined) {
+export function cardState(id, status, act, readiness = undefined, account = null) {
   if (act === 'busy') return { label: 'Working', el: <StateWord tone="live">Working</StateWord> }
   if (act === 'waiting') return { label: 'Needs approval', el: <StateWord tone="waiting">Needs approval</StateWord> }
-  const { state, label } = readinessDot(readiness !== undefined ? { readiness } : status)
+  const { state, label } = readinessDot(readiness !== undefined ? { readiness } : status, account)
   if (state === 'ready') return null
   return { label, el: state === 'unknown' ? null : <StateWord tone={state === 'failing' ? 'err' : 'warn'} data-testid={`agent-state-${id}`} data-state={state}>{label}</StateWord> }
 }

@@ -48,12 +48,15 @@ export function resolveActiveThreadRun(projection: Pick<Projection, "runs">): Ru
 /**
  * A successfully finished provider turn remains in `waiting` while its
  * checkpoint is captured. Keep that newest turn available for merge-back
- * instead of falling through to an older fully checkpointed run.
+ * instead of falling through to an older fully checkpointed run. Nabla: a turn
+ * that ran beside the conversation is none of its turns.
  */
 export function resolveLatestMergeBackRun(projection: Projection): Run | null {
   const latestProviderFinishedRun = projection.runs.reduce<Run | null>(
     (latest, run) =>
-      MERGE_BACK_RUN_STATUSES.has(run.status) && (latest === null || run.ordinal > latest.ordinal)
+      run.besideConversation !== true &&
+      MERGE_BACK_RUN_STATUSES.has(run.status) &&
+      (latest === null || run.ordinal > latest.ordinal)
         ? run
         : latest,
     null,

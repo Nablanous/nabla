@@ -207,12 +207,27 @@ export function workflowDocument({ id, name, description, steps }) {
   const doc = blankTeam(name)
   Object.assign(doc.meta, { id, description })
   const checks = new Set(steps.filter((step) => step.sendBack).map((step) => step.id))
-  const nodes = steps.map((step) => ({ id: step.id, kind: 'agent', agent_ref: step.agent, role: { title: step.name }, role_prompt: step.task, ...(step.sendBack && CHECK_NODE) }))
+  const decisions = new Set(steps.filter((step) => step.decision).map((step) => step.id))
+  const nodes = steps.map((step) => ({
+    id: step.id, kind: 'agent', agent_ref: step.agent, role: { title: step.name }, role_prompt: step.task,
+    ...(step.sendBack && CHECK_NODE),
+    ...(step.decision && { decision: step.decision, output_contract: 'structured_json' }),
+  }))
+  // 카드 복구에서도 입력으로 받은 임의의 식을 엣지에 싣지 않는다.
+  const routes = new Map(['yes', 'no', 'unsure'].map((answer) => [answer, `output.route == '${answer}'`]))
+  for (const step of steps) {
+    const gated = step.after.some((from) => decisions.has(from))
+    if ((gated && step.after.length !== 1) || (step.when !== undefined && (!gated || !routes.has(step.when))) ||
+        (step.decision && (step.sendBack || (step.decision.input === 'handoff' && !step.after.length)))) {
+      throw new Error('Check the Decision step and its route.')
+    }
+  }
   const edges = steps.flatMap((step) => [
     ...step.after.map((from, index) => ({
       from, to: step.id,
       transfer: { mode: 'relay', payload: 'full', ...((checks.has(from) || step.sendBack) && { cap: CHECKED_WORK_CHARS }) },
       ...(checks.has(from) && { condition: "output.verdict == 'pass'" }),
+      ...(decisions.has(from) && { condition: routes.get(step.when ?? 'yes') }),
       // 들어오는 엣지마다 달면 엣지마다 묻는다 - 마지막 하나에만 단다
       ...(step.approval && index === step.after.length - 1 && { approval: true, handoff: { goal: step.approval } }),
     })),
@@ -225,11 +240,12 @@ export function workflowDocument({ id, name, description, steps }) {
   // 그룹은 통째로만 건너뛸 수 있어 조건 엣지를 받지 못한다 - 검사를 기다리는 단계는 하나씩 돈다
   const { layer } = computeLayers(nodes, edges)
   const columns = []
-  for (const { id, after } of steps) if (!after.some((from) => checks.has(from))) (columns[layer[id]] ??= []).push(id)
+  for (const { id, after } of steps) if (!after.some((from) => checks.has(from) || decisions.has(from))) (columns[layer[id]] ??= []).push(id)
   const parallel_groups = columns.filter((ids) => ids.length > 1).map((ids, index) => ({ id: `together_${index + 1}`, nodes: ids }))
   const last = nodes.at(-1).id
   // 검사를 끝내 통과하지 못한 실행의 답은 멈춘 검사의 것이다 - 출력이 있는 첫 후보가 답이라 뒤의 검사부터 적는다
-  const stops = [...checks].filter((check) => check !== last).reverse()
+  const stops = steps.filter((step) => step.id !== last &&
+    (step.sendBack || step.decision || step.after.some((from) => decisions.has(from)))).map((step) => step.id).reverse()
   doc.graph = { nodes, edges, parallel_groups, final_output: last, ...(stops.length ? { final_outputs: [last, ...stops] } : {}) }
   return doc
 }
@@ -252,7 +268,6 @@ export function sameEngineAgent(row, savedRoster, savedPrompt, planned) {
     && trimmed(savedPrompt) === trimmed(planned.instructions)
     && ceilingOf(row) === ceilingOf(planned)
     && (row.runtimeModeCeiling === 'auto') === (planned.runtimeModeCeiling === 'auto')
-    && Boolean(row.delegatable) === Boolean(planned.delegatable)
     && sameList(normalizeSkills(savedRoster.harness?.skills), normalizeSkills(planned.skills))
     && sameList(normalizeIds(savedRoster.harness?.mcp), normalizeIds(planned.mcp))
 }
@@ -277,7 +292,7 @@ export function holds(saved, planned) {
   if (typeof planned === 'string') return typeof saved === 'string' && saved.trim() === planned.trim()
   if (planned === null || typeof planned !== 'object') return saved === planned
   if (Array.isArray(planned) && saved?.length !== planned.length) return false
-  return Object.entries(planned).every(([key, value]) => value === undefined || SAVE_COUNTS.has(key) || holds(saved?.[key], value))
+  return Object.entries(planned).every(([key, value]) => value === undefined || (SAVE_COUNTS.has(key) && !(key === 'version' && planned.tool)) || holds(saved?.[key], value))
 }
 
 // ── 스웜 카드(D808) ── 카드의 낱말(access · doneWhen · pieces · specialists · atOnce)과 서버의 것(permission · done · items · experts · max_workers)을 잇는다. tools(D805)와 사람이 정한 모델(chosen)은 두 쪽이 같다
@@ -451,6 +466,7 @@ export function savedBuild(doc) {
     nodes: [...members].sort((a, b) => layer[a.id] - layer[b.id]).map((node) => {
       const into = fwd.filter((edge) => edge.to === node.id)
       const gate = into.find((edge) => edge.approval)
+      const when = /^output\.route == '(yes|no|unsure)'$/.exec(into[0]?.condition)?.[1]
       // 조건이 없는 되돌림은 검사가 아니다(감독자 · 집계)
       const back = doc.graph.edges.find((edge, index) => loops.has(index) && edge.from === node.id && edge.condition)
       return {
@@ -458,6 +474,8 @@ export function savedBuild(doc) {
         agent: node.agent_ref || '',
         name: node.role?.title || node.id,
         after: into.map((edge) => edge.from),
+        ...(node.decision && { decision: node.decision }),
+        ...(when && { when }),
         ...(back && { sendBack: { to: back.to, rounds: back.max_iterations } }),
         ...(gate && { approval: gate.handoff?.goal || node.role?.title || node.id }),
       }

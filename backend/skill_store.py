@@ -619,6 +619,11 @@ _LOOSE_KEY_RE = re.compile(r"([A-Za-z][\w-]*)\s*:\s*(.*)")
 _BLOCK_MARKS = ("|", ">", "|-", ">-", "|+", ">+")
 
 
+def contains_secret(text: str) -> bool:
+    """경로와 경고 개수 제한에 관계없이 모든 줄에서 비밀을 찾는다."""
+    return any(pattern.search(line) for line in text.splitlines() for pattern in _SECRET_RES)
+
+
 def warnings_in(text: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for i, line in enumerate(text.split("\n"), 1):

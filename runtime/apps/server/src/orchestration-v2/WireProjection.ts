@@ -314,6 +314,12 @@ const CHAT_TOO_LONG_FOR_MODEL =
 const CHECK_LAUNCH_ARGUMENTS =
   "Claude Code cannot read its launch arguments. Fix them and try again.";
 
+/** How Claude says that the subscription itself is why it refuses, shared with NablaAccountRoom (D906). */
+export const CLAUDE_PLAN_REFUSAL_PREFIXES = [
+  "Claude Code can't use your Claude subscription",
+  "Claude Code isn't included in your plan",
+] as const;
+
 /**
  * Reasons the engine writes out in full for the log, by how they start, in the words for the
  * screen: what is wrong and what to do (Nabla D864). Without this they read "Something went wrong.
@@ -344,11 +350,11 @@ const WIRE_KNOWN_REASONS: ReadonlyArray<readonly [start: string, words: string]>
   ["The agent did not accept the model ", "Model unavailable. Choose another model."],
   // Claude billing and plan refusals: signing in again does not grant access.
   [
-    "Claude Code can't use your Claude subscription",
+    CLAUDE_PLAN_REFUSAL_PREFIXES[0],
     "Your Claude plan may have ended, or a payment is past due. Check Billing on claude.ai, then try again.",
   ],
   [
-    "Claude Code isn't included in your plan",
+    CLAUDE_PLAN_REFUSAL_PREFIXES[1],
     "Claude Code is not part of this account's plan. Upgrade the plan on claude.ai, or choose another account.",
   ],
   [

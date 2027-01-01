@@ -1,6 +1,6 @@
 // 레일 아래 묶음(RailFooter)의 순수 판정 - React 를 부르지 않는다(node 로 직접 읽는다: tests/surface/test_footer_status_logic.py).
 // 화면(SidebarUsage · UpdateBanner · AccountMenu)은 보이는 때 · 수 · 글 · 호 길이를 전부 여기서 받는다.
-import { PROVIDERS, SEVERITY_WARN, displayedPercent, formatAge, formatResetDuration, percentText, resetMs, sidebarLines, summaryText } from './usageBar.js'
+import { PROBLEM_LABEL, PROVIDERS, SEVERITY_WARN, displayedPercent, formatAge, formatResetDuration, percentText, resetMs, sidebarLines, summaryText } from './usageBar.js'
 
 /* ── 고리 호 - 사용률 고리와 업데이트 진행 고리가 나눠 쓴다 ── */
 
@@ -81,7 +81,11 @@ export function accountTip(row, now = Date.now()) {
   if (!row) return ''
   const shared = Array.isArray(row.agents) && row.agents.length > 1 ? `Shared by ${row.agents.join(', ')}` : ''
   const tail = (text) => (shared ? `${text} · ${shared}` : text)
-  if (!row.line) return tail((row.state && row.state.label) || 'No usage data yet')
+  if (!row.line) {
+    const label = (row.state && row.state.label) || 'No usage data yet'
+    const text = row.state?.reason && label === PROBLEM_LABEL['limit-reached'] ? `${label} · ${row.state.reason}` : label
+    return tail(text)
+  }
   const head = row.blocked ? 'All limits used' : `${percentText(row.percent, 'used')} used`
   const at = row.blocked ? row.usableAt : resetMs(row.shown)
   const reset = typeof at === 'number' && at > now ? `${row.blocked ? 'usable' : 'resets'} in ${formatResetDuration(at - now)}` : ''

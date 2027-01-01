@@ -24,7 +24,6 @@ import {
 
 import { hasUnseenCompletion, resolveSidebarRowStatus } from "../components/Sidebar.logic";
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
-import { Badge } from "../components/ui/badge";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../components/ui/menu";
 import { useSidebar } from "../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -33,7 +32,7 @@ import { cn } from "../lib/utils";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentScope } from "../state/session";
 import { AgentFace } from "./AgentFace";
-import { nablaRowTeam, nablaThreadAgent } from "./agentNames";
+import { nablaRowLines, nablaRowTeam, nablaRowTitle, nablaThreadAgent } from "./agentNames";
 import { useNablaEmbedded } from "./nablaEmbedded";
 import {
   activeNablaOrgs,
@@ -46,7 +45,6 @@ import {
   type NablaOrgView,
   nablaAwayHomes,
   nablaOrganizationById,
-  nablaOrgEntries,
   nablaOrgNeedYou,
   nablaOrgNeedYouInScope,
   nablaOrgRunningCount,
@@ -769,7 +767,7 @@ function RegionRow({
     <li
       className="list-none py-0.5"
       data-nabla-thread-item=""
-      data-nabla-two-lines={content.note === null ? "" : undefined}
+      {...nablaRowLines(nablaRowTitle(content.title, content.name) !== null, content.note !== null)}
     >
       <div
         {...rowHandlers(onClick, onMenu)}
@@ -811,7 +809,7 @@ function ThreadRow({
   const state = nablaThreadState(resolveSidebarRowStatus(thread));
   const unread = state === null && hasUnseenCompletion(thread);
   const word = state === "running" ? "Working" : state?.word;
-  const note = agent?.teamName ? nablaRowTeam(agent.teamName, thread.title) : project;
+  const note = agent?.teamName ? nablaRowTeam(agent.teamName, thread.title, name) : project;
   return (
     <RegionRow
       {...row}
@@ -829,40 +827,5 @@ function ThreadRow({
       end={<NablaRowStatus thread={thread} state={state} onSettle={onSettle} />}
       note={note ? <Quiet>{note}</Quiet> : null}
     />
-  );
-}
-
-/** Beside an organization thread's title: `<organization> · <project>` (interface 6). */
-export function NablaThreadOrgBadge({ threadRef }: { threadRef: ScopedThreadRef }) {
-  const embedded = useNablaEmbedded();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const orgs = activeNablaOrgs(useNablaOrgs());
-  if (!embedded || orgs === null) return null;
-  const { environmentId, threadId } = threadRef;
-  const entry = nablaOrgEntries(orgs, primaryEnvironmentId).entryFor({
-    id: threadId,
-    environmentId,
-  });
-  const organization = entry
-    ? orgs.organizations.find((candidate) => candidate.id === entry.orgId)
-    : undefined;
-  if (entry === undefined || organization === undefined) return null;
-  const label = `${organization.name} · ${entry.projectName}`;
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Badge
-            variant="outline"
-            // 기본 크기: sm(10px, 줄 높이 1)은 잘라내는 span 이 글자 아래를 자른다.
-            data-testid="nabla-thread-org"
-            className="max-w-48 min-w-0 shrink @max-md/header:hidden"
-          />
-        }
-      >
-        <span className="truncate">{label}</span>
-      </TooltipTrigger>
-      <TooltipPopup side="top">Organization project: {label}</TooltipPopup>
-    </Tooltip>
   );
 }

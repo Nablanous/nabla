@@ -4,7 +4,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import { IconCheck } from '../icons.jsx'
-import { soon } from '../Skeleton.jsx'
 import InfoTip from '../InfoTip.jsx'
 import StateWord from '../StateWord.jsx'
 import { useAsk } from '../AskBox.jsx'
@@ -20,6 +19,7 @@ import { extensionSlot } from '../../lib/extensions.js'
 import { useRouteOpen } from '../../lib/useRouteOpen.js'
 import { humanizeId } from '../../lib/format.js'
 import { errorText } from '../../lib/errorText.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { useLiveRegistry } from '../../lib/liveData.js'
 import { agentDisplayName, agentLabels } from '../../lib/nodeFamily.js'
 import { isConfigured } from '../../features/engine-chat/engineChat.js'
@@ -126,27 +126,36 @@ function pollIntervalLabel(seconds) {
   return `${seconds} seconds`
 }
 
+const APP_SETTINGS_KEY = 'settings:app-settings'
+const parseUsagePoll = (s) => ({
+  on: s?.usage_poll !== false,
+  forced: typeof s?.usage_poll_forced === 'boolean' ? s.usage_poll_forced : null,
+  interval: Number.isInteger(s?.usage_poll_interval_s) ? s.usage_poll_interval_s : 60,
+  intervalForced: Number.isInteger(s?.usage_poll_interval_forced) ? s.usage_poll_interval_forced : null,
+})
+
 export function UsagePolling() {
-  const [cfg, setCfg] = useState(null)       // {on, forced: bool | null, interval: number, intervalForced: number | null} — null 이면 읽는 중
+  const [cfg, setCfg] = useState(() => (lastSeen.has(APP_SETTINGS_KEY) ? parseUsagePoll(lastSeen.peek(APP_SETTINGS_KEY)) : null))
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
-  const load = () => {
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setCfg(null)
+  }), [])
+  const load = (force = false) => {
     setErr(null)
-    api.settings()
-      .then((s) => setCfg({
-        on: s?.usage_poll !== false,
-        forced: typeof s?.usage_poll_forced === 'boolean' ? s.usage_poll_forced : null,
-        interval: Number.isInteger(s?.usage_poll_interval_s) ? s.usage_poll_interval_s : 60,
-        intervalForced: Number.isInteger(s?.usage_poll_interval_forced) ? s.usage_poll_interval_forced : null,
-      }))
+    lastSeen.read(APP_SETTINGS_KEY, () => api.settings(), { scopes: ['local'], force })
+      .then((s) => setCfg(parseUsagePoll(s)))
       .catch((e) => setErr(e.message))
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => { load(false) }, [])
   // 바로 그리고(낙관), 저장이 실패하면 되돌린다
   const save = async (next) => {
     setBusy(true); setErr(null)
     setCfg((c) => ({ ...c, on: next }))
-    try { await api.saveSettings({ usage_poll: next }) }
+    try {
+      await api.saveSettings({ usage_poll: next })
+      lastSeen.patch(APP_SETTINGS_KEY, (s) => ({ ...(s || {}), usage_poll: next }), { scopes: ['local'] })
+    }
     catch (e) { setCfg((c) => ({ ...c, on: !next })); setErr(e.message) }
     finally { setBusy(false) }
   }
@@ -155,7 +164,10 @@ export function UsagePolling() {
     const prev = cfg.interval
     setBusy(true); setErr(null)
     setCfg((c) => ({ ...c, interval: next }))
-    try { await api.saveSettings({ usage_poll_interval_s: next }) }
+    try {
+      await api.saveSettings({ usage_poll_interval_s: next })
+      lastSeen.patch(APP_SETTINGS_KEY, (s) => ({ ...(s || {}), usage_poll_interval_s: next }), { scopes: ['local'] })
+    }
     catch (e) { setCfg((c) => ({ ...c, interval: prev })); setErr(e.message) }
     finally { setBusy(false) }
   }
@@ -201,23 +213,33 @@ export function UsagePolling() {
   )
 }
 
+const parseSourcesRefresh = (s) => ({
+  on: s?.refresh_sources_daily !== false,
+  forced: typeof s?.refresh_sources_daily_forced === 'boolean' ? s.refresh_sources_daily_forced : null,
+})
+
 // 모델 · 벤치마크 일일 갱신(OR2) — 설치본 창에서만 그린다. 하루 한 번 백그라운드에서 공개 모델 목록과 벤치마크 데이터셋을 새로 받는다(모델 호출 0).
 export function SourcesRefresh() {
-  const [cfg, setCfg] = useState(null)       // {on, forced: bool | null} — null 이면 읽는 중
+  const [cfg, setCfg] = useState(() => (lastSeen.has(APP_SETTINGS_KEY) ? parseSourcesRefresh(lastSeen.peek(APP_SETTINGS_KEY)) : null))
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
-  const load = () => {
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setCfg(null)
+  }), [])
+  const load = (force = false) => {
     setErr(null)
-    api.settings()
-      .then((s) => setCfg({ on: s?.refresh_sources_daily !== false,
-        forced: typeof s?.refresh_sources_daily_forced === 'boolean' ? s.refresh_sources_daily_forced : null }))
+    lastSeen.read(APP_SETTINGS_KEY, () => api.settings(), { scopes: ['local'], force })
+      .then((s) => setCfg(parseSourcesRefresh(s)))
       .catch((e) => setErr(e.message))
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => { load(false) }, [])
   const save = async (next) => {
     setBusy(true); setErr(null)
     setCfg((c) => ({ ...c, on: next }))
-    try { await api.saveSettings({ refresh_sources_daily: next }) }
+    try {
+      await api.saveSettings({ refresh_sources_daily: next })
+      lastSeen.patch(APP_SETTINGS_KEY, (s) => ({ ...(s || {}), refresh_sources_daily: next }), { scopes: ['local'] })
+    }
     catch (e) { setCfg((c) => ({ ...c, on: !next })); setErr(e.message) }
     finally { setBusy(false) }
   }
@@ -274,22 +296,30 @@ function normalizeEmbeddingCfg(d) {
   }
 }
 
-// 뜻으로 찾기(D798) - Saved memories · Your notes 와 같은 묶음의 한 줄이다. 켤 때만 주소 · 모델 · 키의 줄이 서고, 저장 줄은 저장할 것이 생겼을 때만 선다.
-// 바깥 서버의 모델은 비용 상한이 지켜지는 동안 멈춰 있다(Nebula N1b-1) - 고른 것은 그대로 두고 `Paused` 와 서버가 말한 까닭을 보인다
+const EMBEDDINGS_KEY = 'settings:memory-embeddings'
+const LOCAL_EMBEDS_KEY = 'settings:local-embed-models'
+
+// 뜻으로 찾기(D798 · D927) - 로컬 모델 탐색을 기다리지 않고 바로 선다. 행 높이를 고정해 탐색 결과가 늦게 와도 화면이 뛰지 않는다.
 export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
-  const [cfg, setCfg] = useState(null)
+  const initCfg = lastSeen.has(EMBEDDINGS_KEY) ? normalizeEmbeddingCfg(lastSeen.peek(EMBEDDINGS_KEY)) : null
+  const initSpec = initCfg ? (initCfg.defaults?.[initCfg.provider] || DEFAULT_EMBEDDING_SPECS[initCfg.provider]) : null
+  const [cfg, setCfg] = useState(() => initCfg)
   const [waiting, setWaiting] = useState(0)      // 켰지만 아직 뜻으로 찾지 못하는 기억의 수 - 서버가 뒤에서 채운다
-  const [provider, setProvider] = useState('none')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [model, setModel] = useState('')
+  const [provider, setProvider] = useState(() => initCfg?.provider || 'none')
+  const [baseUrl, setBaseUrl] = useState(() => initCfg?.base_url || initSpec?.base_url || '')
+  const [model, setModel] = useState(() => initCfg?.model || initSpec?.model || '')
   const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const [saved, setSaved] = useState(false)
-  const [localEmbeds, setLocalEmbeds] = useState([])
+  const [localEmbeds, setLocalEmbeds] = useState(() => (lastSeen.has(LOCAL_EMBEDS_KEY) ? lastSeen.peek(LOCAL_EMBEDS_KEY) : []))
   const { askConfirm, askEl } = useAsk()
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  // 기억한 답으로 세운 칸을 새 답이 오기 전에 사람이 고쳤으면 그 글을 덮지 않는다
+  const typed = useRef('')
+  typed.current = [provider, baseUrl, model, apiKey].join('\0')
+  const [shown] = useState(() => typed.current)
 
   const syncFrom = (raw) => {
     const next = normalizeEmbeddingCfg(raw)
@@ -301,16 +331,24 @@ export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
     setApiKey('')
   }
 
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) {
+      setCfg(null)
+      setLocalEmbeds([])
+    }
+  }), [])
+
   useEffect(() => {
     let live = true
-    const embedReq = api.memoryEmbeddings()
-      .then((d) => { if (live) syncFrom(d) })
+    if (lastSeen.has(EMBEDDINGS_KEY)) onReadyRef.current?.()
+    lastSeen.read(EMBEDDINGS_KEY, () => api.memoryEmbeddings(), { scopes: ['local'], force: false })
+      .then((d) => { if (live) { if (typed.current === shown) syncFrom(d); else setCfg(normalizeEmbeddingCfg(d)) } })
       .catch((e) => { if (live) setErr(errorText(e, { doing: 'load search by meaning' })) })
-    const localReq = api.discoverLocalModels()
-      .then((d) => { if (live) setLocalEmbeds(modelsOf(d).filter(canBeMemory)) })
+      .finally(() => { if (live) onReadyRef.current?.() })
+    // 이 컴퓨터의 로컬 모델 탐색은 뒤에서만 돌리고 섹션 준비(onReady)를 막지 않는다(D927)
+    lastSeen.read(LOCAL_EMBEDS_KEY, () => api.discoverLocalModels().then((d) => modelsOf(d).filter(canBeMemory)), { scopes: ['local'], force: false })
+      .then((list) => { if (live && Array.isArray(list)) setLocalEmbeds(list) })
       .catch(() => {})
-    // 이 컴퓨터의 모델을 찾는 일은 몇 초가 걸리기도 한다 - 잠깐만 기다린다
-    Promise.all([embedReq, soon(localReq)]).then(() => { if (live) onReadyRef.current?.() })
     return () => { live = false }
   }, [])
   const on = cfg?.status?.enabled === true
@@ -361,6 +399,7 @@ export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
         ...(provider === 'openai' && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
       }
       const res = await api.saveMemoryEmbeddings(payload)
+      lastSeen.set(EMBEDDINGS_KEY, res, { scopes: ['local'] })
       syncFrom(res)
       setSaved(true)
       return true
@@ -376,7 +415,9 @@ export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
     if (!(await askConfirm('Remove the saved key?', { hint: 'If the server needs a key, search by meaning stops until you paste one again.', confirmLabel: 'Remove key', danger: true }))) return
     setBusy(true); setErr(null); setSaved(false)
     try {
-      setCfg(normalizeEmbeddingCfg(await api.saveMemoryEmbeddings({ provider: cfg.provider, base_url: cfg.base_url, model: cfg.model, clear_api_key: true })))
+      const res = await api.saveMemoryEmbeddings({ provider: cfg.provider, base_url: cfg.base_url, model: cfg.model, clear_api_key: true })
+      lastSeen.set(EMBEDDINGS_KEY, res, { scopes: ['local'] })
+      setCfg(normalizeEmbeddingCfg(res))
     } catch (e) {
       setErr(errorText(e, { doing: 'remove the key' }))
     } finally {
@@ -393,7 +434,9 @@ export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
   const turnOn = async (item) => {
     setBusy(true); setErr(null); setSaved(false)
     try {
-      syncFrom(await api.saveMemoryEmbeddings(memoryBody(item)))
+      const res = await api.saveMemoryEmbeddings(memoryBody(item))
+      lastSeen.set(EMBEDDINGS_KEY, res, { scopes: ['local'] })
+      syncFrom(res)
       setSaved(true)
     } catch (e) {
       setErr(errorText(e, { doing: 'turn on search by meaning' }))
@@ -410,7 +453,7 @@ export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
 
   return (
     <div className="settings-group" data-testid="memory-embeddings-settings">
-      <div className="settings-row flex-wrap">
+      <div className="settings-row min-h-[4.25rem] flex-wrap">
         <span className="settings-row-text">
           <span className="settings-row-title">
             Search by meaning{' '}<InfoTip label="Search by meaning" text="Also finds memories that say it in other words. Off matches words only." />
@@ -478,16 +521,20 @@ export function MemoryEmbeddingSettings({ active = true, onReady = null }) {
   )
 }
 
-// 에이전트가 세션마다 곁에 두는 짧은 노트(core 블록, D546) - 접힌 줄은 누구의 어떤 노트인가만 말하고, 펴면 본문이 보인다. 지우기는 확인한 뒤다. 만들고 고치는 일은
-// 에이전트의 도구와 `/api/memory/core` 의 몫이다. 노트가 없으면 묶음이 서지 않는다
+const CORE_BLOCKS_KEY = 'settings:memory-core-blocks'
+
+// 에이전트가 세션마다 곁에 두는 짧은 노트(core 블록, D546 · D927)
 export function AgentNotes({ active = true, onReady = null }) {
-  const [blocks, setBlocks] = useState(null)
+  const [blocks, setBlocks] = useState(() => (lastSeen.has(CORE_BLOCKS_KEY) ? lastSeen.peek(CORE_BLOCKS_KEY) : null))
   const [err, setErr] = useState(null)
   const [deleting, setDeleting] = useState(null)
   const [places, setPlaces] = useState({})      // `ws_` → 조직 이름 - 같은 이름의 노트가 어느 Workspace 의 것인지 가른다. Workspace 노트가 있을 때만 읽는다(Free 에는 없다)
   const { askConfirm, askEl } = useAsk()
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setBlocks(null)
+  }), [])
   // 주인의 이름은 서버가 준 것(Chat 의 에이전트 · 개인 에이전트, D798) → 이미 읽어 둔 로스터 → id 를 사람 말로 푼 것(`humanizeId`)이다(D742). 이름이 같은 다른
   // 에이전트가 있으면 뒤에 id 를 붙인다 - 두 줄이 화면에서도 지우기 단추의 접근성 이름에서도 같아져 엉뚱한 주인의 노트(와 그 이력)를 지우지 않게
   const roster = useLiveRegistry().roster
@@ -497,13 +544,13 @@ export function AgentNotes({ active = true, onReady = null }) {
     ...(blocks || []).map((b) => ({ id: b.agent_id, name: humanizeId(b.agent_id) })),
   ]), [roster, blocks])
   const ownerName = (id) => owners.get(id)?.label || humanizeId(id)
-  const load = useCallback(() => {
-    api.memoryCoreBlocks()
-      .then((d) => { setBlocks(Array.isArray(d?.blocks) ? d.blocks : []); setErr(null) })
+  const load = useCallback((force = false) => {
+    lastSeen.read(CORE_BLOCKS_KEY, () => api.memoryCoreBlocks().then((d) => (Array.isArray(d?.blocks) ? d.blocks : [])), { scopes: ['local'], force })
+      .then((list) => { setBlocks(list); setErr(null) })
       .catch((e) => setErr(errorText(e, { doing: "load your agents' notes" })))
       .finally(() => onReadyRef.current?.())
   }, [])
-  useEffect(() => { if (active) load() }, [active, load])
+  useEffect(() => { if (active) { if (lastSeen.has(CORE_BLOCKS_KEY)) onReadyRef.current?.(); load(false) } }, [active, load])
   const placed = !!blocks?.some((b) => b.workspace_id)
   useEffect(() => {
     if (!placed) return undefined
@@ -518,7 +565,7 @@ export function AgentNotes({ active = true, onReady = null }) {
     setErr(null)
     setDeleting(id)
     api.deleteMemoryCoreBlock(id)
-      .then(load)
+      .then(() => load(true))
       .catch((e) => setErr(errorText(e, { doing: 'delete the note' })))
       .finally(() => setDeleting(null))
   }

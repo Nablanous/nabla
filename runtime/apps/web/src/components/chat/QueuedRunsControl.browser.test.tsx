@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@nabla-engine/client-runtime/state/threads";
-import { EnvironmentId, MessageId, ThreadId } from "@nabla-engine/contracts";
+import { EnvironmentId, MessageId, type RunId, ThreadId } from "@nabla-engine/contracts";
 import { serializeAssistantCitation } from "@nabla-engine/shared/assistantCitations";
 import {
   formatComposerContextReference,
@@ -419,6 +419,145 @@ it("leaves messages between agents to the agents while a turn runs", async () =>
   expect(document.body.innerText).not.toMatch(/Nabla Quality|#1714|NABLA-UNTRUSTED/);
   await page.getByRole("button", { name: "Send now", exact: true }).click();
   expect(state.sent).toEqual([{ threadId: "thread:test", runId: "run:om_1" }]);
+});
+
+it("keeps a long Nabla queue scrollable and reveals the row being edited", async () => {
+  setup();
+  setNablaEmbedded(true);
+  onTestFinished(() => setNablaEmbedded(false));
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: ["Log line\n".repeat(60), "Later"].map((text, index) => ({
+      run: { id: `run:${index}`, userMessageId: `message:${index}` },
+      text,
+      attachments: [],
+    })),
+  };
+  let handle: QueuedRunsControlHandle | null = null;
+  function Queue() {
+    const [editingRunId, setEditingRunId] = useState<RunId | null>(null);
+    return (
+      <div className="fixed inset-x-0 bottom-0">
+        <QueuedRunsControl
+          {...baseProps}
+          ref={(value) => {
+            handle = value;
+          }}
+          editingRunId={editingRunId}
+          onEditQueuedRun={({ runId }) => setEditingRunId(runId)}
+        />
+      </div>
+    );
+  }
+  await using _screen = await renderUi(
+    <AppAtomRegistryProvider>
+      <Queue />
+    </AppAtomRegistryProvider>,
+  );
+  const queue = page.getByRole("region", { name: "2 queued messages" }).element();
+  expect(queue.hasAttribute("data-nabla-queued-band")).toBe(true);
+  expect(queue.getBoundingClientRect().height).toBeLessThanOrEqual(window.innerHeight * 0.4);
+  const send = page.getByRole("button", { name: "Send now", exact: true }).first();
+  const button = send.element().getBoundingClientRect();
+  expect(button.top).toBeGreaterThanOrEqual(0);
+  expect(button.bottom).toBeLessThanOrEqual(window.innerHeight);
+  await send.click();
+  expect(state.sent).toEqual([expect.objectContaining({ queuedRunId: "run:0" })]);
+
+  await act(() => {
+    expect(handle!.editLatest(false)).toBe(true);
+  });
+  const cancel = page
+    .getByRole("button", { name: "Cancel editing queued message" })
+    .element()
+    .getBoundingClientRect();
+  const bounds = queue.getBoundingClientRect();
+  expect(cancel.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top));
+  expect(cancel.bottom).toBeLessThanOrEqual(Math.min(window.innerHeight, bounds.bottom));
+});
+
+it.each([317, 441, 800])("reveals only locally queued messages at %ipx", async (width) => {
+  setup();
+  const { innerWidth, innerHeight } = window;
+  await page.viewport(1280, 800);
+  onTestFinished(() => page.viewport(innerWidth, innerHeight));
+  setNablaEmbedded(true);
+  onTestFinished(() => setNablaEmbedded(false));
+  const queued = (id: string, text: string) => ({
+    run: { id: `run:${id}`, userMessageId: id },
+    text,
+    attachments: [],
+    message: { id, text, role: "user", createdAt: DateTime.makeUnsafe("2026-10-27T12:00:00Z") },
+  });
+  const long = queued("first", "Log line\n".repeat(60));
+  const local = queued("local", "Follow up");
+  const queue = (queuedRuns: ReturnType<typeof queued>[], pending?: typeof local) => {
+    state.workflow = { activeRun: { id: "run:active" }, canPromoteToSteer: true, queuedRuns };
+    return (
+      <AppAtomRegistryProvider>
+        <div className="@container/composer-surface fixed bottom-0" style={{ width }}>
+          <QueuedRunsControl
+            {...baseProps}
+            optimisticMessages={
+              pending
+                ? [
+                    {
+                      id: MessageId.make(pending.message.id),
+                      inputIntent: "queued_turn",
+                      text: pending.text,
+                    },
+                  ]
+                : []
+            }
+          />
+        </div>
+      </AppAtomRegistryProvider>
+    );
+  };
+  await using screen = await renderUi(queue([long]));
+  const viewport = document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+  expect(viewport.scrollTop).toBe(0);
+  const expectLocalVisible = () => {
+    const row = page.getByText(local.text).element().closest("li")!.getBoundingClientRect();
+    const bounds = viewport.getBoundingClientRect();
+    expect(row.top).toBeGreaterThanOrEqual(bounds.top - 1);
+    expect(row.bottom).toBeLessThanOrEqual(bounds.bottom + 1);
+  };
+
+  await screen.rerender(queue([long], local));
+  await expect.element(page.getByText("Saving")).toBeVisible();
+  expectLocalVisible();
+  await screen.rerender(queue([long, local]));
+  await expect.element(page.getByText("Saving")).not.toBeInTheDocument();
+  expectLocalVisible();
+
+  viewport.scrollTop = 42;
+  const third = queued("third", "Third");
+  const fourth = queued("fourth", "Fourth");
+  await screen.rerender(queue([long, local, third, fourth]));
+  expect(viewport.scrollTop).toBe(42);
+  await page.getByRole("button", { name: "Show all 4 queued" }).click();
+  await expect.element(page.getByText("Fourth")).toBeVisible();
+  expect(viewport.scrollTop).toBe(42);
+
+  await page.getByRole("button", { name: "Show fewer" }).click();
+  viewport.scrollTop = 0;
+  await screen.rerender(queue([third, long, local, fourth]));
+  await screen.rerender(queue([long, local, fourth]));
+  expect(viewport.scrollTop).toBe(0);
+
+  await screen.rerender(queue([local]));
+  await screen.rerender(queue([local], long));
+  const top = viewport.querySelector("li:last-child")!.getBoundingClientRect().top;
+  expect(top).toBeGreaterThanOrEqual(viewport.getBoundingClientRect().top - 1);
+  expect(top).toBeLessThan(viewport.getBoundingClientRect().bottom);
+
+  // The long message's run arrives before its message, and the first one leaves with the next update.
+  await screen.rerender(queue([local, long], long));
+  await screen.rerender(queue([long]));
+  expect(viewport.querySelectorAll("li")).toHaveLength(1);
 });
 
 it("stays inside the timeline scroller instead of growing the chat column", async () => {

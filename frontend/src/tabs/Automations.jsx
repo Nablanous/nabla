@@ -23,8 +23,11 @@ import Skeleton, { SkeletonLines } from '../components/Skeleton.jsx'
 import Switch from '../components/Switch.jsx'
 import Toast from '../components/Toast.jsx'
 import { IconClock, IconPlus, IconSearch, IconX } from '../components/icons.jsx'
+import { useConnectHosts } from '../lib/connectHosts.js'
 import RoutineEditor, { TASK_LIMIT } from '../components/automations/RoutineEditor.jsx'
+import { DecisionFacts } from '../components/automations/RoutineDecision.jsx'
 import RoutineHistory from '../components/automations/RoutineHistory.jsx'
+import { OtherRoutineDetail, OtherRoutineNav, useOtherRoutines } from '../components/automations/OtherRoutines.jsx'
 import RoutineList, { RoutineDetail, RoutineHeaderActions, RoutineNotice, RoutineTechnical } from '../components/automations/RoutineList.jsx'
 import { Notice } from '../components/ui/index.js'
 import AccountDependencyDialog from '../features/accounts/AccountDependencyDialog.jsx'
@@ -54,22 +57,27 @@ export default function Automations({ active = true, ownerRequest = null, focusR
   const rows = agentRoutineRows(data.definitions)
   const latest = useRef(rows)
   latest.current = rows
+  const connect = useConnectHosts()
+  const [otherId, setOtherId] = useState(null)          // 고른 다른 컴퓨터. 이 탭만의 고름이고 끊기면 이 PC 로 돌아온다(D919)
+  const other = connect.hosts.find((host) => host.id === otherId && !host.isSelf && host.connected) || null
   const [ownerFilter, setOwnerFilter] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [selection, setSelection] = useState(null)
   const [pane, setPane] = useState('list')
+  const remote = useOtherRoutines(other, active, { search, setPane })
   const [editor, setEditor] = useState(null)
   const [history, setHistory] = useState(null)
   const [technical, setTechnical] = useState(null)
   const [removing, setRemoving] = useState(null)
   const [rowBusy, setRowBusy] = useState(() => new Set())
   const [notices, setNotices] = useState(() => new Map())
+  const [review, setReview] = useState(null)
   const [toast, setToast] = useState(null)
   const [assistedRoutine, setAssistedRoutine] = useState(null)
   const assistedCreate = useAssistedCreateAvailable()
   const [orphanDialogOpen, setOrphanDialogOpen] = useState(false)
-  const orphans = useAccountOrphans(active)
+  const orphans = useAccountOrphans(active && !other)
   const busyRows = useRef(new Set())
   const searchField = useRef(null)
   const selectedRef = useRef(null)
@@ -95,9 +103,11 @@ export default function Automations({ active = true, ownerRequest = null, focusR
     writeStored(selectionKey, id)
     setPane(id ? 'detail' : 'list')
   }
+  useEffect(() => { if (otherId && !other) setOtherId(null) }, [otherId, other])
   useEffect(() => { if (searchOpen) searchField.current?.focus() }, [searchOpen])
   useEffect(() => {
     if (!ownerRequest) return
+    setOtherId(null)
     if (ownerRequest.newTeamRoutine) {
       setOwnerFilter('')
       setSearch('')
@@ -118,6 +128,7 @@ export default function Automations({ active = true, ownerRequest = null, focusR
   }, [ownerRequest])
   useEffect(() => {
     if (!focusRequest) return
+    setOtherId(null)
     setOwnerFilter('')
     setSearch('')
     select(focusRequest.id)
@@ -149,7 +160,8 @@ export default function Automations({ active = true, ownerRequest = null, focusR
   }
   // 화면에 선 줄의 것을 누른다 - 그사이 에이전트가 하는 일을 바꿨으면 서버가 거절하고(D823), 다시 읽은 새 내용이 선다
   const press = (request) => request.catch((error) => { refreshAgentRoutines(true); throw error })
-  const toggle = (row, enabled) => rowAction(row.id, 'change this routine', async () => {
+  const toggle = (row, enabled) => enabled && row.definition.condition ? setReview(row) : changeEnabled(row, enabled)
+  const changeEnabled = (row, enabled) => rowAction(row.id, 'change this routine', async () => {
     commitAgentRoutine(row.id, await press(api.enableRoutine(row.id, enabled, undefined, row.definition.consent)))
   })
   const runNow = (row) => rowAction(row.id, 'start this routine', async (fresh) => {
@@ -243,32 +255,42 @@ export default function Automations({ active = true, ownerRequest = null, focusR
     if (searchOpen) setSearch('')
     setSearchOpen(!searchOpen)
   } }
+  const navActions = other ? [searchAction] : [searchAction, { id: 'new', label: 'New routine', icon: IconPlus, onClick: newRoutine }]
   const nav = <>
-    <SplitNavHeader title="Routines" actions={[searchAction, { id: 'new', label: 'New routine', icon: IconPlus, onClick: newRoutine }]} />
+    <SplitNavHeader title="Routines" actions={navActions} />
     <div className="px-2 space-y-2">
       <div className="flex items-center">
-        <HostSelector compact openInChatOnRemoteSelect testId="routines-host-selector" />
+        <HostSelector hideIfSingle compact className="min-w-0" testId="routines-host-selector"
+          value={other?.id || connect.hosts.find((host) => host.isSelf)?.id || ''}
+          onChange={(id, host) => {
+            setOtherId(host.isSelf ? null : id)
+            setOwnerFilter('')
+            setSearch('')
+            setPane('list')
+          }} />
       </div>
       {searchOpen && <SearchField inputRef={searchField} label="Search routines" value={search} onChange={setSearch} />}
-      {ownerFilter && <button type="button" className="chip-button" aria-label={`Clear ${filterLabel(ownerFilter)} filter`} onClick={() => setOwnerFilter('')}>
+      {!other && ownerFilter && <button type="button" className="chip-button" aria-label={`Clear ${filterLabel(ownerFilter)} filter`} onClick={() => setOwnerFilter('')}>
         {filterLabel(ownerFilter)} <IconX size={12} />
       </button>}
     </div>
     <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1">
-      {loadError && <div className="p-2 space-y-2" data-testid="automations-error">
-        <ErrorLine text={loadError.text} raw={loadError.detail} />
-        <Button variant="secondary" size="sm" onClick={() => refreshAgentRoutines(true)}>Retry</Button>
-      </div>}
-      {data.loading ? <div role="status" className="space-y-1">
-        <span className="sr-only">Loading routines</span>
-        {Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="h-11" />)}
-      </div> : <RoutineList groups={[[ 'On', on ], [ 'Off', off ]]} roster={roster} teams={teams} selected={current?.id}
-        onSelect={select} actions={actions} busy={rowBusy} />}
+      {other ? <OtherRoutineNav remote={remote} /> : <>
+        {loadError && <div className="p-2 space-y-2" data-testid="automations-error">
+          <ErrorLine text={loadError.text} raw={loadError.detail} />
+          <Button variant="secondary" size="sm" onClick={() => refreshAgentRoutines(true)}>Retry</Button>
+        </div>}
+        {data.loading ? <div role="status" className="space-y-1">
+          <span className="sr-only">Loading routines</span>
+          {Array.from({ length: 5 }, (_, index) => <Skeleton key={index} className="h-11" />)}
+        </div> : <RoutineList groups={[[ 'On', on ], [ 'Off', off ]]} roster={roster} teams={teams} selected={current?.id}
+          onSelect={select} actions={actions} busy={rowBusy} />}
+      </>}
     </div>
   </>
 
   return <div className="h-full flex flex-col" data-testid="automations-tab">
-    {orphans.counts.routines > 0 && (
+    {!other && orphans.counts.routines > 0 && (
       <Notice
         tone="warn"
         surface="strip"
@@ -278,7 +300,9 @@ export default function Automations({ active = true, ownerRequest = null, focusR
       />
     )}
     <SplitView nav={nav} pane={pane} onBack={() => setPane('list')} backLabel="Back to routines" navLabel="Routine list">
-      {current ? <>
+      {other ? (
+        <OtherRoutineDetail host={other} remote={remote} filtered={Boolean(query)} onClearSearch={() => setSearch('')} />
+      ) : current ? <>
         <div className="pane-header gap-3">
           <h1 className="pane-title min-w-0 flex-1 truncate">{routineTitle(current)}</h1>
           <Switch checked={current.enabled} aria-label="Routine on" aria-busy={rowBusy.has(current.id) || undefined}
@@ -315,6 +339,15 @@ export default function Automations({ active = true, ownerRequest = null, focusR
     {history && <RoutineHistory routineId={history.id} name={routineTitle(history)}
       onOpenRun={onOpenRun} onClose={() => setHistory(null)} />}
     {technical && <RoutineTechnical row={technical} onClose={() => setTechnical(null)} />}
+    {review && <Modal onClose={() => setReview(null)} label="Turn on routine" size="sm" padded>
+      <ModalHeader title={routineTitle(review)} onClose={() => setReview(null)} />
+      <dl className="max-h-[60vh] overflow-y-auto"><DecisionFacts definition={review.definition} review /></dl>
+      <ModalActions>
+        <Button onClick={() => setReview(null)}>Cancel</Button>
+        <Button variant="primary" disabled={!review.definition.condition_display?.destination}
+          onClick={() => { setReview(null); changeEnabled(review, true) }}>Turn on</Button>
+      </ModalActions>
+    </Modal>}
     {removingRow && <Modal onClose={closeRemove} label={`Delete ${routineTitle(removingRow)}?`} size="sm" padded boxTestId="routine-delete-confirm">
       <ModalHeader title={`Delete ${routineTitle(removingRow)}?`} onClose={removingBusy ? undefined : closeRemove} />
       <p className="text-sm text-mut">{removingRow.enabled ? `It's on. Nabla turns it off, then deletes it. ${kept}` : kept}</p>
@@ -336,9 +369,11 @@ export default function Automations({ active = true, ownerRequest = null, focusR
         }}
       />
     )}
-    {active && <Toast message={toast} onClose={() => setToast(null)} action={toast?.runId && onOpenRun
-      ? { label: 'Open run', onClick: () => { onOpenRun(toast.runId); setToast(null) } }
-      : toast?.threadId ? { label: 'Open in Chat', onClick: () => { openInChat(toast.threadId); setToast(null) } }
-      : toast?.retry ? { label: 'Try again', onClick: () => { setRemoving(toast.id); setToast(null) } } : null} />}
+    {active && (other
+      ? <Toast message={remote.toast} onClose={remote.clearToast} />
+      : <Toast message={toast} onClose={() => setToast(null)} action={toast?.runId && onOpenRun
+        ? { label: 'Open run', onClick: () => { onOpenRun(toast.runId); setToast(null) } }
+        : toast?.threadId ? { label: 'Open in Chat', onClick: () => { openInChat(toast.threadId); setToast(null) } }
+        : toast?.retry ? { label: 'Try again', onClick: () => { setRemoving(toast.id); setToast(null) } } : null} />)}
   </div>
 }

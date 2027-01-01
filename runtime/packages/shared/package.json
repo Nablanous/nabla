@@ -215,6 +215,10 @@
       "types": "./src/telemetryId.ts",
       "import": "./src/telemetryId.ts"
     },
+    "./fileContentRevision": {
+      "types": "./src/fileContentRevision.ts",
+      "import": "./src/fileContentRevision.ts"
+    },
     "./relayAuth": {
       "types": "./src/relayAuth.ts",
       "import": "./src/relayAuth.ts"
@@ -423,6 +427,10 @@
       "types": "./src/nablaProviderSafety.ts",
       "import": "./src/nablaProviderSafety.ts"
     },
+    "./nablaProcessPriority": {
+      "types": "./src/nablaProcessPriority.ts",
+      "import": "./src/nablaProcessPriority.ts"
+    },
     "./nablaProviderEnvironment": {
       "types": "./src/nablaProviderEnvironment.ts",
       "import": "./src/nablaProviderEnvironment.ts"
@@ -430,6 +438,10 @@
     "./nablaRemoteAccess": {
       "types": "./src/nablaRemoteAccess.ts",
       "import": "./src/nablaRemoteAccess.ts"
+    },
+    "./nablaSideWakes": {
+      "types": "./src/nablaSideWakes.ts",
+      "import": "./src/nablaSideWakes.ts"
     },
     "./devProxy": {
       "types": "./src/devProxy.ts",
@@ -640,6 +652,7 @@
     "rehype-raw": "catalog:",
     "rehype-sanitize": "catalog:",
     "remark-breaks": "catalog:",
+    "remark-cjk-friendly": "catalog:",
     "remark-gfm": "catalog:",
     "remark-math": "6.0.0",
     "remark-parse": "catalog:",

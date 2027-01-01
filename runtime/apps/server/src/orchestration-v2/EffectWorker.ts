@@ -13,7 +13,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
-import { internalSteerFollowUp } from "../nabla/stoppedChat.ts";
+import { internalSteerFollowUp, steerCreationSource } from "../nabla/stoppedChat.ts";
 import {
   increment,
   metricAttributes,
@@ -410,8 +410,7 @@ export const layerExecutor: Layer.Layer<
                           type: queued ? "queue_after_active" : "start_immediately",
                         },
                         createdBy: message.createdBy,
-                        // Redispatch strips guest attribution, so this retry must not look like a direct send.
-                        creationSource: message.context?.guest ? "server" : message.creationSource,
+                        creationSource: steerCreationSource(message),
                         ...(message.delegatedCompletion === undefined
                           ? {}
                           : { delegatedCompletion: message.delegatedCompletion }),

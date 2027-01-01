@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from backend import atomic_io, filelock, safepath, storage, workspace
+from backend import atomic_io, filelock, read_scope, safepath, storage, workspace
 
 
 class ProjectError(ValueError):
@@ -387,7 +387,10 @@ def _find(doc: dict[str, Any], ref: str) -> dict[str, Any]:
 
 
 def list_projects(*, include_hidden: bool = False) -> list[dict[str, Any]]:
-    return [_view(p) for p in _read(_registry_path())["projects"] if include_hidden or not p["hidden"]]
+    path = _registry_path()
+    # 같은 요청 범위 안에서 파일 stat 이 그대로이면 `projects.json` 과 클론 경로 검증을 한 번만 돌린다(D927)
+    doc = read_scope.once(("projects.read", str(path), _stamp(path)), lambda: _read(path))
+    return [_view(p) for p in doc["projects"] if include_hidden or not p["hidden"]]
 
 
 def project_keys() -> frozenset[str]:

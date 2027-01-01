@@ -194,12 +194,18 @@ def _referenced_structures(struct: dict[str, Any], lookup) -> dict[str, dict[str
 
 
 def _strip_for_cmp(s: dict[str, Any]) -> dict[str, Any]:
-    """구조 동일성 비교용 — 로컬 계산·시각 필드 제거."""
+    """구조 동일성 비교용 — 내보낼 때 빼는 칸과 시각 제거."""
     s = json.loads(json.dumps(s))
-    m = s.get("meta") or {}
-    for k in ("stats", "created_at"):
-        m.pop(k, None)
+    _drop_local_meta(s)
+    (s.get("meta") or {}).pop("created_at", None)
     return s
+
+
+def _drop_local_meta(struct: dict[str, Any]) -> None:
+    """실행 전적과 만든 비서의 연결 정보는 이 PC에만 둔다."""
+    meta = struct.get("meta") or {}
+    for key in ("stats", "created_by"):
+        meta.pop(key, None)
 
 
 @repository_edit.reading
@@ -209,13 +215,12 @@ def build_bundle_zip(structure_id: str) -> bytes:
     if struct is None:
         raise KeyError(structure_id)
     struct = json.loads(json.dumps(struct))  # deep copy — 원본 불변
-    # stats 는 로컬 runs/ 집계 계산 필드 — 다른 인스턴스에선 무의미/오도라 싣지 않음
-    (struct.get("meta") or {}).pop("stats", None)
+    _drop_local_meta(struct)
 
     # 조직 블록 재귀 폐포(M4) — 하위 조직 없이는 번들이 대상 인스턴스에서 즉사
     nested = _referenced_structures(struct, storage.get_structure)
     for s in nested.values():
-        (s.get("meta") or {}).pop("stats", None)
+        _drop_local_meta(s)
     all_structs = [struct] + list(nested.values())
     try:
         repository_assets = repository_portable.export(all_structs)
@@ -517,7 +522,7 @@ def _import_bundle_zip(
         shape = _doc_shape_problem(struct, "structure.json")
         if shape:
             raise ValueError(shape)
-        struct["meta"].pop("stats", None)  # 외부 번들 방어 — 전적은 로컬 계산 필드
+        _drop_local_meta(struct)
 
         models_required: list[dict[str, Any]] = []
         if "models_required.json" in members:
@@ -561,7 +566,7 @@ def _import_bundle_zip(
                     raise ValueError(
                         f"Member '{name}': meta.id '{sub['meta'].get('id')}' does not match "
                         "the file name")
-                sub["meta"].pop("stats", None)
+                _drop_local_meta(sub)
                 nested_entries[sid] = sub
                 continue
             if name.startswith("registry/"):

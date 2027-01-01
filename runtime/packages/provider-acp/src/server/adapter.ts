@@ -521,6 +521,7 @@ export interface AcpAdapterV2Flavor {
   readonly permissionDisposition?: (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
+    listedTools?: ReadonlySet<string>,
   ) => AcpPermissionDisposition | undefined;
   /** Nabla: what an approval asks for, where the agent names it in fields of its own. */
   readonly describeApproval?: (
@@ -963,6 +964,8 @@ function negotiatedCapabilities(
 }
 
 interface AcpMcpContext {
+  readonly listedTools?: McpProviderSession.McpProviderSessionConfig["listedTools"];
+  readonly syncToolListing?: McpProviderSession.McpProviderSessionConfig["syncToolListing"];
   readonly servers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -1011,6 +1014,8 @@ function acpMcpContext(
             },
           ]
         : [],
+    listedTools: session.listedTools,
+    syncToolListing: session.syncToolListing,
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     processEnvironment: {
@@ -2182,6 +2187,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             : flavor.extractSubagentUpdate?.(tool);
         let turnAttached = yield* Deferred.make<boolean>();
         const activeSessionId = yield* Ref.make<string | null>(null);
+        // MCP issues a different providerSessionId from the adapter's. Bind the live reader
+        // supplied at activation, since reading the thread again could find another credential.
+        let activeListing:
+          | {
+              sessionId: string;
+              read: AcpMcpContext["listedTools"];
+              sync: AcpMcpContext["syncToolListing"];
+            }
+          | undefined;
+        const bindListing = (sessionId: string, context: AcpMcpContext) => {
+          activeListing = {
+            sessionId,
+            read: context.listedTools,
+            sync: context.syncToolListing,
+          };
+        };
         const contextUsageBySessionId = yield* Ref.make(
           new Map<string, ThreadTokenUsageSnapshot>(),
         );
@@ -7264,8 +7285,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 request: EffectAcpSchema.RequestPermissionRequest = params,
               ) => {
                 const disposition =
-                  flavor.permissionDisposition?.(policy, request) ??
-                  acpPermissionDisposition(policy, request, announced);
+                  flavor.permissionDisposition?.(
+                    policy,
+                    request,
+                    activeListing?.sessionId === params.sessionId
+                      ? activeListing.read?.()
+                      : undefined,
+                  ) ?? acpPermissionDisposition(policy, request, announced);
                 return disposition === "ask" && covered !== undefined && allowedForChat.has(covered)
                   ? "allow"
                   : disposition;
@@ -7656,6 +7682,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return mcpBridge;
         });
 
+        // The CLI can list during startup. Clearing at bind time would lose that answer.
+        const mcpForNewProcess = (threadId: ThreadId | null) =>
+          readMcpContext(threadId).pipe(
+            Effect.tap((context) =>
+              driver === "antigravity"
+                ? (context.syncToolListing?.(latestRuntimePolicy, true) ?? Effect.void)
+                : Effect.void,
+            ),
+          );
+
         const spawnAcpRuntime = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
           resumeSessionId?: string,
@@ -7664,7 +7700,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Scope.close(runtimeScope, Exit.void);
           }
           runtimeScope = yield* Scope.make();
-          const mcpContext = yield* readMcpContext(threadId);
+          const mcpContext = yield* mcpForNewProcess(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
@@ -7679,6 +7715,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
+          return mcpContext;
         });
 
         const startAcpRuntime = Effect.fnUntraced(function* (
@@ -7686,9 +7723,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           resumeSessionId?: string,
         ) {
           const startup = Effect.gen(function* () {
-            yield* spawnAcpRuntime(threadId, resumeSessionId);
+            const mcpContext = yield* spawnAcpRuntime(threadId, resumeSessionId);
             yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
             const started = yield* runtime.start();
+            bindListing(started.sessionId, mcpContext);
             noteNativeSession(started.sessionId, resumeSessionId === undefined);
             return started;
           });
@@ -7743,7 +7781,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             });
           let replacementMcpBridge: AcpMcpOverAcpBridge | undefined;
           const startup = Effect.gen(function* () {
-            const mcpContext = yield* readMcpContext(threadId);
+            const mcpContext = yield* mcpForNewProcess(threadId);
             replacementMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, replacementScope);
             const replacementRuntime = yield* flavor
               .makeRuntime(
@@ -7767,7 +7805,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
             yield* wireAcpRuntimeMcpHandlers(replacementRuntime, replacementMcpBridge);
             const started = yield* replacementRuntime.start();
-            return { replacementRuntime, started };
+            return { replacementRuntime, started, mcpContext };
           });
           const replacementExit = yield* Effect.exit(
             (flavor.withRuntimeStartup?.(startup) ?? startup).pipe(
@@ -7820,6 +7858,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     replacementExit.value.started.sessionId,
                   );
                   yield* wireAcpRuntimeTerminalHandlers(replacementExit.value.replacementRuntime);
+                  bindListing(
+                    replacementExit.value.started.sessionId,
+                    replacementExit.value.mcpContext,
+                  );
                   yield* commitSessionState(replacementExit.value.started);
                   while (true) {
                     const buffered = stagedSessionUpdates.splice(0, stagedSessionUpdates.length);
@@ -7976,6 +8018,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   driver,
                   detail: `ACP driver cannot load or resume session ${sessionId}`,
                 });
+          bindListing(activated.sessionId, mcpContext);
           noteNativeSession(activated.sessionId, false);
           rememberTerminalEnvironment(activated.sessionId, yield* readMcpContext(threadId));
           return activated;
@@ -8674,7 +8717,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
           yield* (
             options.testHooks?.onDeferredFinalizeScheduled?.(ACP_DEFERRED_FINALIZE_DEBOUNCE) ??
-              Effect.void
+            Effect.void
           );
         });
 
@@ -9013,6 +9056,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           restartKeepsNotes = false;
           yield* restartAcpRuntime(threadId);
           yield* Ref.set(runtimeRestartRequired, false);
+          activeListing = undefined;
           yield* Ref.set(activeSessionId, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* Ref.set(activeSelection, null);
@@ -9046,6 +9090,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               turnInput.runtimePolicy.interactionMode !== latestRuntimePolicy.interactionMode
             ) {
               allowedForChat.clear();
+              if (driver === "antigravity" && activeListing?.sync) {
+                yield* activeListing.sync(turnInput.runtimePolicy);
+              }
             }
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
@@ -10312,6 +10359,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       sessionId,
                       acpMcpActivation(mcpContext),
                     );
+                    bindListing(activated.sessionId, mcpContext);
                     noteNativeSession(activated.sessionId, false);
                     rememberTerminalEnvironment(
                       activated.sessionId,
@@ -10450,6 +10498,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     acpMcpActivation(mcpContext),
                     forkMeta,
                   );
+                  bindListing(forked.sessionId, mcpContext);
                   noteNativeSession(forked.sessionId, false);
                   rememberTerminalEnvironment(
                     forked.sessionId,

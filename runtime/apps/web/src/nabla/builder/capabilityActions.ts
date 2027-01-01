@@ -5,8 +5,8 @@ import {
   type CapabilityHost,
 } from "@nabla-engine/shared/nablaCapabilityActions";
 
-import { stepsInOrder } from "./buildCard.logic";
 import type { AgentModel, NablaBuilder } from "./builderHost";
+import { stepsInOrder } from "./stepsInOrder";
 
 type Agent = Parameters<NablaBuilder["saveAgent"]>[0];
 
@@ -20,13 +20,9 @@ export async function registerAgent(
   return receipt;
 }
 
-export function saveTeam(
-  builder: NablaBuilder,
-  team: NablaBuildTeamInput,
-  opens: ReadonlyArray<string> = [],
-) {
+export function saveTeam(builder: NablaBuilder, team: NablaBuildTeamInput) {
   const { workflow: _workflow, ...dynamic } = team;
-  return builder.saveTeam({ ...dynamic, mode: "dynamic" }, opens);
+  return builder.saveTeam({ ...dynamic, mode: "dynamic" });
 }
 
 export const plannedWorkflow = (workflow: NablaBuildWorkflowInput) => ({

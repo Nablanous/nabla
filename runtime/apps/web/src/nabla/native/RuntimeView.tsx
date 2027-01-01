@@ -7,9 +7,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { AppRoot } from "../../AppRoot";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { getRouter } from "../../router";
+import { getRouter, type AppRouter } from "../../router";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { type NablaTitlebarState, readNablaHost } from "./host";
 import { readNativeRuntime } from "./runtime";
@@ -38,7 +37,7 @@ export function RuntimeView(props: RuntimeViewProps) {
   );
 }
 
-function ChatView({ router }: { readonly router: Parameters<typeof AppRoot>[0]["router"] }) {
+function ChatView({ router }: { readonly router: AppRouter }) {
   const titlebar = readNablaHost()?.titlebar;
   const state = useSyncExternalStore(
     titlebar?.subscribe ?? noSubscription,
@@ -46,7 +45,11 @@ function ChatView({ router }: { readonly router: Parameters<typeof AppRoot>[0]["
   );
   return (
     <RuntimeContainer kind="chat" titlebar={state}>
-      <AppRoot router={router} />
+      <I18nProvider>
+        <AppAtomRegistryProvider>
+          <RouterProvider router={router} />
+        </AppAtomRegistryProvider>
+      </I18nProvider>
     </RuntimeContainer>
   );
 }

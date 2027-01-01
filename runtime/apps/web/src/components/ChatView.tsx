@@ -44,7 +44,6 @@ import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
-import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@nabla-engine/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@nabla-engine/shared/threadPullRequests";
@@ -102,7 +101,6 @@ import {
 } from "@nabla-engine/client-runtime/state/thread-workflows";
 import { compactionBlocksSteering } from "@nabla-engine/client-runtime/state/composer-dispatch";
 import { resolvePendingHandoff } from "@nabla-engine/client-runtime/handoff";
-import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
   codexFeedbackMessage,
   deriveWorkspaceMutationId,
@@ -133,7 +131,7 @@ import {
   useState,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
-import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
+import { WorkspaceMutationIdContext } from "../nabla/workspaceMutationIdContext";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -180,10 +178,8 @@ import {
 } from "../rightPanelStore";
 import { isPreviewSupportedInRuntime, useThreadPreviewState } from "../previewStateStore";
 import { previewRuntimeTabId } from "../browser/previewRuntimeTabId";
-import {
-  ThreadPreviewMiniPlayer,
-  useThreadPreviewCanvasSource,
-} from "./preview/ThreadPreviewMiniPlayer";
+import { LazyThreadPreviewMiniPlayer } from "../nabla/LazyThreadPreviewMiniPlayer";
+import type { ChatCanvasPreview } from "./chat/chatCanvasLayout";
 import { createChatCanvasStore, resolveChatCanvasModel } from "./chat/canvasStore";
 import { usePreviewSession } from "./preview/usePreviewSession";
 import { getConfiguredPreviewUrls } from "./preview/previewEmptyStateLogic";
@@ -334,7 +330,7 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { findThreadErrorRowId } from "./chat/ThreadFailureNotice";
-import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
+import type { QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
@@ -382,7 +378,7 @@ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
-import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { laterPart } from "../nabla/laterPart";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow } from "./chat/ThreadNow";
@@ -413,6 +409,24 @@ import { useLimitStays } from "../nabla/useLimitStays";
 import { NablaThreadRequests } from "../nabla/NablaThreadRequests";
 import { NablaFolderTrustCard } from "../nabla/NablaFolderTrust";
 import { useFolderQuestion } from "../nabla/folderTrust";
+
+// Nabla: these stay out of the Chat's first load (D927).
+const QueuedRunsControl = laterPart(
+  () => import("./chat/QueuedRunsControl").then((module) => module.QueuedRunsControl),
+  { ahead: 1 },
+);
+const RightPanelSurfaceContent = laterPart(
+  () => import("./chat/RightPanelSurfaceContent").then((module) => module.RightPanelSurfaceContent),
+  { ahead: 2 },
+);
+const ChatRightPanel = laterPart(
+  () => import("./chat/ChatRightPanel").then((module) => module.ChatRightPanel),
+  { ahead: 2 },
+);
+const HandoffRow = laterPart(
+  () => import("./chat/V2LifecycleRow").then((module) => module.HandoffRow),
+  { ahead: 2 },
+);
 
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
@@ -2075,7 +2089,7 @@ export default function ChatView(props: ChatViewProps) {
     (activePreviewMiniPlayer.source.kind === "device" || canOperatePreview)
       ? activePreviewMiniPlayer
       : null;
-  const canvasPreview = useThreadPreviewCanvasSource(activeThreadRef, shownPreviewMiniPlayer);
+  const [canvasPreview, setCanvasPreview] = useState<ChatCanvasPreview | null>(null);
   const nablaDetailsView = useNablaDetailsView(
     insideNabla ? activeThreadRef : null,
     insideNabla && !embedded && isServerThread ? routeThreadDetailRef : null,
@@ -3192,6 +3206,7 @@ export default function ChatView(props: ChatViewProps) {
           editingRunId={queuedRunEdit.editingRunId}
           editBlockedReason={queuedRunEditBlockedReason({
             openQuestionCount: pendingUserInputs.length,
+            otherEditOpen: queuedRunEdit.isEditing,
           })}
           onEditQueuedRun={queuedRunEdit.beginEdit}
           onCancelEdit={queuedRunEdit.cancelEdit}
@@ -3745,7 +3760,11 @@ export default function ChatView(props: ChatViewProps) {
                       onStop={onInterruptStable}
                     />
                     <ChildThreadApprovals threadRef={activeThreadRef} />
-                    <NablaThreadRequests threadRef={activeThreadRef} live={isWorking} />
+                    <NablaThreadRequests
+                      threadRef={activeThreadRef}
+                      live={isWorking}
+                      showAssistants={nablaAgentsHidden && !embedded && isServerThread}
+                    />
                     <NablaFolderTrustCard question={folderQuestion} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
@@ -4033,11 +4052,13 @@ export default function ChatView(props: ChatViewProps) {
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser && !embedded ? (
               <PreviewSessionSync threadRef={activeThreadRef} />
             ) : null}
-            {activeThreadRef && shownPreviewMiniPlayer && !embedded ? (
-              <ThreadPreviewMiniPlayer
+            {activeThreadRef && shownPreviewMiniPlayer ? (
+              <LazyThreadPreviewMiniPlayer
                 key={`${activeThreadKey}:${previewMiniPlayerSourceKey(shownPreviewMiniPlayer.source)}`}
                 threadRef={activeThreadRef}
                 miniPlayer={shownPreviewMiniPlayer}
+                renderPlayer={!embedded}
+                onCanvasPreview={setCanvasPreview}
               />
             ) : null}
 

@@ -31,11 +31,16 @@ export default function Notice({ tone = 'info', surface = 'box', title = null, d
       </div>
       {actions.length > 0 && (
         <div className="notice-actions">
-          {actions.map((a, i) => (
+          {actions.map((a, i) => (a.href ? (
+            <a key={a.testId || i} href={a.href} target="_blank" rel="noopener noreferrer"
+              className={`btn-${a.kind || 'secondary'} btn-sm`} onClick={a.onClick} data-testid={a.testId}>
+              {a.label}
+            </a>
+          ) : (
             <button key={a.testId || i} type="button" className={`btn-${a.kind || 'secondary'} btn-sm`} disabled={a.disabled} onClick={a.onClick} data-testid={a.testId}>
               {a.label}
             </button>
-          ))}
+          )))}
         </div>
       )}
       {onClose && <IconButton label="Dismiss" icon={IconX} onClick={onClose} />}

@@ -642,6 +642,11 @@ def _call(method: str, path: str, *, body: Any = None, params: Optional[dict[str
     return doc
 
 
+def _post_turn(path: str, body: dict[str, Any], *, timeout: float = CALL_TIMEOUT) -> dict[str, Any]:
+    chat_engine.refresh_stand_ins()
+    return _call("POST", path, body=body, timeout=timeout)
+
+
 def _bad(what: str) -> EngineError:
     return EngineError(502, "engine_bad_answer", f"The chat engine answered without {what}.")
 
@@ -944,7 +949,7 @@ def start(*, caller_kind: str, caller_key: Optional[str], sender: str, target: T
             **({"projectTitle": resolved_project_title} if resolved_project_title else {})}
     _notify(thread_id)
     try:
-        answer = _created(_call("POST", THREADS_PATH, body=body, timeout=CREATE_TIMEOUT), thread_id)
+        answer = _created(_post_turn(THREADS_PATH, body, timeout=CREATE_TIMEOUT), thread_id)
     except EngineError as exc:
         if definitive(exc):
             close(thread_id, reason=exc.code)
@@ -1055,7 +1060,7 @@ def send(thread_id: str, *, text: str, sender: str, caller_key: Optional[str] = 
             **({"routine": {"id": caller["key"], **({"freshSession": True} if fresh else {})}} if caller["kind"] == "routine" else {})}
     _notify(thread_id)
     try:
-        doc = _call("POST", f"{THREADS_PATH}/{thread_id}/messages", body=body)
+        doc = _post_turn(f"{THREADS_PATH}/{thread_id}/messages", body)
     except EngineError as exc:
         if definitive(exc):
             _refused(thread_id, step["step"], exc.code)
@@ -1666,11 +1671,12 @@ def archive_thread(thread_id: str, *, archived: bool, command: str) -> dict[str,
     return {"threadId": thread_id, "archived": doc["archived"], "replayed": doc.get("replayed") is True}
 
 
-def stop_thread(thread_id: str, *, command: str, reason: str) -> dict[str, Any]:
-    """기록이 없는 스레드의 Stop(`interrupt` 의 `stop: true` - 도는 차례 · 대기열 · 위임한 일). 답 `{runId, status}`."""
+def stop_thread(thread_id: str, *, command: str, reason: str, run_id: Optional[str] = None) -> dict[str, Any]:
+    """기록이 없는 스레드의 Stop(`interrupt` 의 `stop: true` - 도는 차례 · 대기열 · 위임한 일). 답 `{runId, status}`. `run_id` 를 주면 그 차례가 아직
+    도는 차례일 때만 멈춘다 - 그사이 다른 차례가 시작했으면 엔진이 409 `thread_not_interruptible` 로 거절한다."""
     thread_id = engine_id(thread_id)
     note = _clean(reason, 500)
-    body = {"commandId": command, "stop": True, **({"reason": note} if note else {})}
+    body = {"commandId": command, "stop": True, **({"runId": engine_id(run_id)} if run_id is not None else {}), **({"reason": note} if note else {})}
     doc = _call("POST", f"{THREADS_PATH}/{quote(thread_id, safe='')}/interrupt", body=body)
     return {"runId": _opt_text(doc, "runId", chat_engine._RUN_RE), "status": _opt_text(doc, "status")}
 
@@ -1682,7 +1688,7 @@ def person_message(thread_id: str, *, text: str, command: str, message_id: str, 
         raise _invalid("mode must be auto, queue, steer or restart")
     text = _check_text(text, required=True)
     body = {"commandId": command, "messageId": message_id, "sender": "person", "text": text, "attachments": [], "mode": mode}
-    doc = _call("POST", f"{THREADS_PATH}/{quote(thread_id, safe='')}/messages", body=body)
+    doc = _post_turn(f"{THREADS_PATH}/{quote(thread_id, safe='')}/messages", body)
     return {"messageId": message_id, "runId": _opt_text(doc, "runId", chat_engine._RUN_RE), "status": _opt_text(doc, "status"),
             "delivery": _opt_text(doc, "delivery"), "replayed": doc.get("replayed") is True}
 
@@ -1720,7 +1726,7 @@ def agent_message(thread_id: str, *, text: str, source: dict[str, Any], mail_id:
     body = {"commandId": "nabla:" + hashlib.sha256(f"network:{mail_id}".encode("utf-8")).hexdigest()[:40], "messageId": message_id,
             "sender": "agent", "from": source, "networkMessageId": mail_id, "text": text, "mode": "auto",
             **({"inReplyTo": reply_to} if reply_to else {}), **({"answer": True} if answer else {})}
-    doc = _call("POST", f"{THREADS_PATH}/{quote(thread_id, safe='')}/messages", body=body)
+    doc = _post_turn(f"{THREADS_PATH}/{quote(thread_id, safe='')}/messages", body)
     return {"messageId": message_id, "runId": _opt_text(doc, "runId", chat_engine._RUN_RE), "status": _opt_text(doc, "status"),
             "delivery": _opt_text(doc, "delivery"), "replayed": doc.get("replayed") is True}
 
@@ -1740,7 +1746,7 @@ def run_message(thread_id: str, *, text: str, outcome: str, summary: str, run_id
     message_id = derived_uuid(f"run:{thread_id}:{run_id}:message")
     body = {"commandId": "nabla:" + hashlib.sha256(f"run:{thread_id}:{run_id}".encode("utf-8")).hexdigest()[:40], "messageId": message_id, "sender": "run",
             "text": _check_text(text, required=True), "notice": {"outcome": outcome, "summary": summary}}
-    doc = _call("POST", f"{THREADS_PATH}/{quote(thread_id, safe='')}/messages", body=body)
+    doc = _post_turn(f"{THREADS_PATH}/{quote(thread_id, safe='')}/messages", body)
     return {"messageId": message_id, "runId": _opt_text(doc, "runId", chat_engine._RUN_RE), "status": _opt_text(doc, "status"),
             "delivery": _opt_text(doc, "delivery"), "replayed": doc.get("replayed") is True}
 
@@ -1774,7 +1780,7 @@ def person_thread(*, thread_id: str, command: str, message_id: Optional[str], ta
             "model": model, "effort": effort, "message": first,
             **({"projectTitle": resolved_project_title} if resolved_project_title else {})}
     try:
-        return _created(_call("POST", THREADS_PATH, body=body, timeout=CREATE_TIMEOUT), thread_id)
+        return _created(_post_turn(THREADS_PATH, body, timeout=CREATE_TIMEOUT), thread_id)
     except EngineError as exc:
         raise _private(exc, home=target.body.get("homePath"), workspace=workspace.get("path")) from None
 

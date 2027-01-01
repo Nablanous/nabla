@@ -180,7 +180,8 @@ HOLDS = {
     "thread_not_found": "the chat engine no longer has it",
     "thread_above_sender": "it runs with broader permissions than your thread",
     "sender_unavailable": "your thread cannot start work in another one",
-    "not_delegatable": "its agent does not take work from other agents",
+    "not_delegatable": "its agent is unavailable or requires a person to start it",
+    "person_key": "only a person can start it because it uses their API key",
     "stale": "the chat engine did not take it for several hours",
 }
 HELD_OTHER = "the chat engine refused it"
@@ -257,10 +258,10 @@ def name_key(value: Any) -> str:
     return _NAME_GAPS.sub(" ", text.casefold()).strip()
 
 
-def parse_recipient(value: Any) -> tuple[str, str]:
+def parse_recipient(value: Any, *, bot_keys: frozenset[str] = frozenset()) -> tuple[str, str]:
     """받는 이 하나 — 주소면 `parse_address` 그대로, 주소 꼴이 아니고 이름 꼴이면 ("name", 열쇠)(D741). 그 밖의 꼴은 400."""
     if (isinstance(value, str) and value == value.strip() and value != "owner" and not value.startswith(_RESERVED[1:])
-            and not value.startswith((_SID, _PA, _THREAD)) and _NAME.fullmatch(value)):
+            and not value.startswith((_SID, _PA, _THREAD)) and (_NAME.fullmatch(value) or name_key(value) in bot_keys)):
         return "name", name_key(value)
     return parse_address(value)
 
@@ -366,7 +367,7 @@ def _append(path: Path, rows: list[dict[str, Any]]) -> None:
     with path.open("ab") as handle:
         handle.write(data)
         handle.flush()
-        if rows[0].get("t") in ("intent", "msg", "replied", "sent"):
+        if rows[0].get("t") in ("intent", "msg", "replied", "sent", "unconfirmed", "confirmed"):
             os.fsync(handle.fileno())  # 다음 파일을 쓰기 전에 앞 단계부터 확정한다.
 
 
@@ -458,6 +459,10 @@ def _fold(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 m["hold"] = row.get("why")
             for key in ("handed_at", "via", "turn", "deliveries", "legacy_deliveries", "inbox_committed", "run_id", "landed"):
                 m.pop(key, None)
+        elif kind == "forwarded":
+            m["forwarded_at"] = at
+        elif kind == "withdrawn":
+            m.update(state="withdrawn", withdrawn_at=at)
         elif kind == "replied":
             m.update(state="replied", replied_at=at, replied_by=row.get("by"))
             for key in ("deliveries", "legacy_deliveries", "inbox_committed"):
@@ -522,10 +527,10 @@ def _compact_box_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif state == "read":
             out.append({"t": "read", "id": m["id"], "at": m.get("read_at"),
                         **({"run_id": m["run_id"]} if m.get("run_id") else {})})
-        elif state == "replied":
+        elif state in ("replied", "withdrawn"):
             if m.get("read_at"):
                 out.append({"t": "read", "id": m["id"], "at": m.get("read_at")})
-            out.append({"t": "replied", "id": m["id"], "at": m.get("replied_at"),
+            out.append({"t": state, "id": m["id"], "at": m.get(f"{state}_at"),
                         **({"by": m["replied_by"]} if m.get("replied_by") else {})})
     return out
 
@@ -533,7 +538,7 @@ def _compact_box_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _trim_settled(messages: list[dict[str, Any]], *, max_count: int, max_bytes: int) -> tuple[list[dict[str, Any]], bool]:
     """완료된(`read` · `replied` · 엔진이 받은) 오래된 메일부터 걷어 상자 수와 바이트 상한을 지킨다. 안 읽은(`queued` · `handed`) 메일은 버리지 않는다."""
     def settled(m: dict[str, Any]) -> bool:
-        return m.get("state") in ("read", "replied") or _landed(m)
+        return m.get("state") in ("read", "replied", "withdrawn") or _landed(m)
 
     kept = list(messages)
     changed = False
@@ -555,9 +560,11 @@ def _trim_settled(messages: list[dict[str, Any]], *, max_count: int, max_bytes: 
 
 
 def _tidy(path: Path, rows: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
-    """잠금 안. 보존 기한을 넘은 메일(과 그 사건)을 걷어 파일을 다시 쓰고, 기한을 넘은 넘겨줌을 되돌리며, 상자 크기 · 줄 수를 상한 안으로 압축한다."""
+    """잠금 안. 보존 기한을 넘은 메일과 확정되지 않은 비서의 답을 그 사건과 함께 걷어 파일을 다시 쓰고, 기한을 넘은 넘겨줌을 되돌리며, 상자 크기 · 줄 수를 상한 안으로 압축한다.
+    비서의 답(D925)은 `unconfirmed` 줄을 앞세워 적고, 같은 상자에 `confirmed` 줄이 와야 온 것이다. 앞의 줄이 없는 메일은 적힌 때에 온 것이다 - 이 줄들이 없던 판이 적은 답도 그렇다."""
     cutoff = now - timedelta(days=RETENTION_DAYS)
     old = {r.get("id") for r in rows if r.get("t") == "msg" and (_parse(r.get("sent_at")) or now) < cutoff}
+    old |= {r.get("id") for r in rows if r.get("t") == "unconfirmed"} - {r.get("id") for r in rows if r.get("t") == "confirmed"}
     rewrote = False
     if old:
         rows = [r for r in rows if r.get("id") not in old]
@@ -725,6 +732,8 @@ def auto_execute_allowed(sender: dict[str, Any], recipient: dict[str, Any]) -> b
 
 def display_name(conn: Any) -> str:
     """연결의 화면 이름 — 그 연결에 묶인 개인 에이전트의 이름(사람이 정한다), 없으면 아는 비서의 이름(D909), 그것도 없으면 연결 id. 화면에만 쓴다(모델용 렌더에는 id 만)."""
+    if isinstance(conn, dict) and conn.get("_scope"):
+        return conn["name"]
     from backend import chat_operate
 
     try:
@@ -739,12 +748,13 @@ def display_name(conn: Any) -> str:
 # ── 받는 이 판정 ───────────────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class Target:
-    kind: str                      # "chat" · "pa" · "thread"
+    kind: str                      # "chat" · "pa" · "thread" · "work"(PC Home 비서)
     ident: str                     # sid · 연결 id · 스레드 id
     principal: str                 # 짝 상한의 상대 — 봇 대화는 그 운영 연결 id, 메일함은 그 연결 id, 스레드는 그 주소
     tier: str                      # "turn" · "pull" · "push"(받는 스레드의 차례를 연다, D759)
     since: Optional[str] = None    # `pa:` 받는 연결의 `created_at`
     circle: bool = False           # 구역을 넘는다(D741) - 주인의 테두리 안에서 신뢰 정책이 연 받는 이
+    work: Optional[dict[str, Any]] = None
     why: Optional[str] = None      # 스레드인데 차례를 열지 않는 까닭(`HOLDS` · `SESSION_ROW`, D759)
 
 
@@ -883,7 +893,7 @@ MULTI_NOTE = ("One message per recipient. Each recipient reads it on its own tur
               "Follow them with message_status")
 
 
-def recipients(value: Any) -> list[str]:
+def recipients(value: Any, *, bot_keys: frozenset[str] = frozenset()) -> list[str]:
     """`to` → 받는 이 목록(순서 유지 · 중복 제거, 1~`RECIPIENTS_MAX`). 글자 하나에 쉼표 · 세미콜론 · 줄바꿈으로 여럿을 적거나 REST 에서는 글자 목록을 준다.
     한 조각 안의 공백은 이름의 일부다(`Claude Duet`) - 단 그 조각의 낱말이 모두 주소(`pa:` · `chat:`)면 공백으로도 나눈다. 꼴이 틀린 받는 이가 하나라도 있으면
     400 이고 아무것도 보내지 않는다(`parse_recipient`). 이름이 누구인지는 보낼 때 잰다(`resolve`)."""
@@ -912,7 +922,7 @@ def recipients(value: Any) -> list[str]:
     if len(out) > RECIPIENTS_MAX:
         raise tasks.Invalid(TOO_MANY)
     for part in out:
-        parse_recipient(part)
+        parse_recipient(part, bot_keys=bot_keys)
     return out
 
 
@@ -1496,6 +1506,42 @@ def _who(addr: Any) -> dict[str, Any]:
     return {"address": str(addr), "kind": "unknown", "name": ""}
 
 
+# 엔진의 nablaNetworkMessageText. messages_page 는 보낸 주소를 따로 주지 않으므로, 부르는 쪽이 메일 id 로 Nabla 가 넣은 말인지 가린다.
+_TURN_HEADER = re.compile(
+    r"^\[Nabla network\] Message from another agent of your owner, ((?:pa|chat|thread):[^\s,]+)"
+    r"(?:, in reply to your nm_[0-9A-HJKMNP-TV-Z]{26})?\. The text between the marks is that agent's\.\n"
+    r"<<<(nm_[0-9A-HJKMNP-TV-Z]{26})>>>\n"
+)
+
+
+def turn_message(text: str, *, truncated: bool) -> Optional[tuple[str, dict[str, Any]]]:
+    """주인의 세션 칸에 실을 에이전트의 말 `(메일 id, {text, by, from})`. 본문 안의 다른 표지는 글 그대로 둔다."""
+    match = _TURN_HEADER.match(text)
+    if not match:
+        return None
+    addr, mid = match.groups()
+    body = text[match.end():]
+    closing = f"<<<end {mid}>>>"
+    words, end, tail = body.rpartition("\n" + closing)
+    if not end:
+        if not truncated:
+            return None
+        # 닫는 표지 한가운데서 잘렸으면 그 줄만 걷는다.
+        before, newline, last = body.rpartition("\n")
+        words = (before if newline and closing.startswith(last) else body) + "…"
+    elif not truncated and (not tail.startswith("\n") or "\n" in tail[1:]):
+        return None
+    sender = _who(addr)
+    if sender["kind"] == "unknown":
+        return None
+    name = sender["name"]
+    if sender["kind"] == "agent" and not name:
+        name = assistants.TITLES.get(sender["connection"], "Assistant")
+    elif sender["kind"] == "thread" and name == addr.removeprefix(_THREAD):
+        name = "Session"
+    return mid, {"text": words, "by": "agent", "from": {"address": addr, "name": name}}
+
+
 def activity(conn_id: Any, limit: Any = ACTIVITY_DEFAULT) -> dict[str, Any]:
     """연결 하나가 Nabla network 에서 보내고 받은 메시지 — 사람의 화면(Agent Hub › 에이전트 활동)이 한 줄씩 그린다. 상태를 바꾸지 않는다.
 
@@ -1904,7 +1950,7 @@ def _thread_directory(index: dict[str, dict[str, Any]], wanted: Iterable[str] = 
     줄마다 색인의 칸에 `status` · `workspace`(폴더 이름만) · `listed`(목록에 보이는가) · `why`(메일이 차례를 열지 못하는 까닭 - None 이면 연다)를 더한다. 여기의 판정은
     보내는 이에게 미리 말하는 것이고, 마지막 판정은 메일을 받는 엔진이 한다. 엔진이 답하지 않으면 색인의 스레드를 그대로 두고 배달이 다시 한다. `wanted` 는 보낼
     주소들이다 - 엔진의 목록이 잘렸으면(최근 200) 그 스레드가 있는지 따로 묻는다."""
-    from backend import agent_trust, chat_engine, engine_threads
+    from backend import agent_trust, chat_engine, chat_engines, engine_threads
 
     rows = {tid: {**meta, "listed": True, "why": SESSION_ROW if meta.get("session") else None} for tid, meta in index.items()}
     mine = [row for row in rows.values() if row["why"] is None]
@@ -1924,6 +1970,11 @@ def _thread_directory(index: dict[str, dict[str, Any]], wanted: Iterable[str] = 
     for row in live:
         agent = agents.get(row["agentId"]) or {}
         name = agent.get("name") or row["agentId"] or chat_engine.basic_name(row["driver"] or row["instanceId"])
+        why = off
+        if not why and chat_engines.persons_only(row["instanceId"], row["driver"]) is not None:
+            why = "person_key"
+        if not why and row["agentId"] and agent.get("delegatable") is not True:
+            why = "not_delegatable"
         rows[row["threadId"]] = {
             "thread_id": row["threadId"],
             "title": text_clean.one_line(row["title"], TITLE_CHARS) or row["threadId"],
@@ -1932,8 +1983,7 @@ def _thread_directory(index: dict[str, dict[str, Any]], wanted: Iterable[str] = 
             "status": "waiting_for_owner" if row["pendingRequest"] else "running" if engine_threads.turn_in_flight(row) else "idle",
             "workspace": text_clean.one_line(PureWindowsPath(row["workspacePath"] or "").name, NAME_CHARS),
             "listed": True,
-            # 위임을 끈 특화 에이전트는 다른 에이전트의 말로 차례를 열지 않는다 - 비용 문(D649)이 그 차례를 거절한다
-            "why": off or ("not_delegatable" if row["agentId"] and agent.get("delegatable") is not True else None),
+            "why": why,
         }
     shown = {row["threadId"] for row in live}
     for row in mine:
@@ -1989,7 +2039,7 @@ def _engine_resolve_name(
 ) -> tuple[str, str] | Refusal:
     hits: list[tuple[str, str]] = []
     for conn in owner_conns:
-        if key in _name_keys(conn):
+        if key in ({name_key(conn["name"])} if conn.get("_bot") else _name_keys(conn)):
             hits.append(("pa", conn["id"]))
     for tid, meta in known_threads.items():
         if tid == thread_id:
@@ -2008,9 +2058,10 @@ def _engine_resolve(
     *,
     known_threads: dict[str, dict[str, Any]],
     owner_conns: list[dict[str, Any]],
+    bot_keys: frozenset[str] = frozenset(),
     session: bool = False,
 ) -> Target | Refusal:
-    kind, ident = parse_recipient(to)
+    kind, ident = parse_recipient(to, bot_keys=bot_keys)
     if kind == "reserved":
         return Refusal("unsupported", UNSUPPORTED)
     if kind == "name":
@@ -2030,6 +2081,8 @@ def _engine_resolve(
         other = next((c for c in owner_conns if c.get("id") == ident), None)
         if other is None:
             return Refusal("out_of_scope", OUT_OF_SCOPE)
+        if other.get("_scope"):
+            return Target("work", ident, ident, "pull", work=other)
         return Target("pa", ident, ident, "pull", other.get("created_at"), circle=other.get("tenant") is not None)
     doc = sessions.load_doc(ident)
     shape = chat_kind(doc)
@@ -2056,6 +2109,7 @@ def engine_team(
     agent_id: Any = None,
     title: Any = None,
     filter_text: Any = None,
+    at_home: bool = False,
     session: bool = False,
 ) -> dict[str, Any]:
     """코딩 스레드용 `list_team` — 자기 줄, 주인의 개인 에이전트(`pa:<id>`), 봇 대화(`chat:<sid>`), 최근의 다른 코딩 스레드(`thread:<id>`) 순이다.
@@ -2101,13 +2155,17 @@ def engine_team(
         }
 
     def hit(row: dict[str, Any]) -> bool:
-        return any(needle in str(row.get(k) or "").lower() for k in ("address", "name", "agent", "run_by", "workspace"))
+        return any(needle in str(row.get(k) or "").lower() for k in ("address", "name", "agent", "run_by", "workspace", "service", "strengths"))
 
     threads = [thread_row(tid, meta) for tid, meta in sorted(
         directory.items(), key=lambda item: str(item[1].get("updated_at") or ""), reverse=True) if meta["listed"] and tid != thread_id]
     members: list[dict[str, Any]] = [thread_row(thread_id, directory.get(thread_id) or self_meta)]
     for conn in sorted(owner_conns, key=lambda c: str(c.get("id") or "")):
         members.append({"address": _PA + conn["id"], "kind": "agent", "name": display_name(conn), "tier": "pull", "you": False})
+    if at_home and not session:
+        from backend import assistant_work
+
+        members.extend(assistant_work.member(row) for row in assistant_work.directory() if row["id"] not in owner_by_id)
     for doc, op in chats:
         members.append({
             "address": _SID + doc["id"],
@@ -2145,6 +2203,7 @@ def engine_send(
     *,
     agent_id: Any = None,
     title: Any = None,
+    at_home: bool = False,
     session: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """코딩 스레드용 `send_message` — 다른 코딩 스레드(`thread:`) · 개인 에이전트(`pa:` · 이름) · 봇 대화(`chat:`)로 보낸다. 엔진의 스레드로 보낸 메일은
@@ -2153,15 +2212,22 @@ def engine_send(
         raise tasks.Invalid("threadId must be a valid Nabla thread id")
     until = time.monotonic() + SEND_BUDGET
     parsed = _body(body)
-    entries = recipients(parsed["to"])
+    from backend import assistant_work
+
+    owner_conns = _owner_reachable_connections()
+    if at_home and not session:
+        local = {c["id"] for c in owner_conns}
+        owner_conns.extend(row for row in assistant_work.directory() if row["id"] not in local)
+    # D925. 이 PC 의 엔진이 실제로 본 비서의 이름만 다른 문자로도 쓸 수 있다.
+    bot_keys = frozenset(name_key(c["name"]) for c in owner_conns if c.get("_scope") and name_key(c["name"]))
+    entries = recipients(parsed["to"], bot_keys=bot_keys)
     text, stripped = clean_body(parsed["message"])
     reply = parsed.get("reply_to")
     self_meta = register_engine_thread(thread_id, agent_id=agent_id, title=title, session=session)
-    owner_conns = _owner_reachable_connections()
-    directory = _thread_directory(_known_threads(), [ident for kind, ident in map(parse_recipient, entries) if kind == "thread"])
+    directory = _thread_directory(_known_threads(), [e[len(_THREAD):] for e in entries if e.startswith(_THREAD)])
     plan: list[tuple[str, str, Target | Refusal]] = []
     for entry in entries:
-        target = _engine_resolve(thread_id, entry, known_threads=directory, owner_conns=owner_conns, session=session)
+        target = _engine_resolve(thread_id, entry, known_threads=directory, owner_conns=owner_conns, bot_keys=bot_keys, session=session)
         key = address(target.kind, target.ident) if isinstance(target, Target) else entry
         if all(key != seen for _, seen, _ in plan):
             plan.append((entry, key, target))
@@ -2170,6 +2236,10 @@ def engine_send(
     # 비서의 주소만으로는 사람이 누구인지 모른다 - 보낸 대화의 줄이 이 이름을 적는다(D909)
     called = {key: {"to_name": display_name(c)} for _, key, t in plan if isinstance(t, Target) and t.kind == "pa"
               for c in owner_conns if c.get("id") == t.ident}
+    for _, key, target in plan:
+        if isinstance(target, Target) and target.kind == "work":
+            row = next(c for c in owner_conns if c["id"] == target.ident)
+            called[key] = {"to_name": row["name"]}
     if len(plan) == 1:
         entry, key, target = plan[0]
         out, created = _engine_send_one(thread_id, self_meta, entry, target, text, stripped, parsed["request_id"], reply)
@@ -2231,6 +2301,13 @@ def _delivered(rows: list[dict[str, Any]], *, wakes_me: bool, until: float) -> l
     return out
 
 
+def _work_receipt(receipt: dict[str, Any], target: Target | Refusal) -> dict[str, Any]:
+    from backend import assistant_work
+
+    out = _receipt_view(receipt)
+    return {**out, **assistant_work.delivery(target.work)} if isinstance(target, Target) and target.work else out
+
+
 def _engine_send_one(
     thread_id: str,
     self_meta: dict[str, Any],
@@ -2257,8 +2334,12 @@ def _engine_send_one(
         if seen is not None:
             if seen.get("digest") != digest:
                 raise tasks.Conflict(REQUEST_REUSED)
+            if (seen.get("box") or [None])[0] == "work" and isinstance(target, Refusal):
+                return {"to": entry, "state": "refused", "code": target.code, "note": target.note}, False
+            if (seen.get("box") or [None])[0] == "work" and (target.kind != "work" or seen["to"] != to):
+                raise tasks.Conflict(REQUEST_REUSED)
             if seen["t"] == "sent":
-                return _receipt_view(seen), False
+                return _work_receipt(seen, target), False
             if isinstance(target, Target):
                 if seen.get("to_since") != target.since or seen.get("principal") != target.principal:
                     raise tasks.Conflict(REQUEST_REUSED)
@@ -2345,7 +2426,7 @@ def _engine_send_one(
             if original is not None and original.get("replied_by") != mid:
                 _append(_box_path("thread", thread_id), [{"t": "replied", "id": reply, "at": row["sent_at"], "by": mid}])
             _append(rpath, [{**receipt, "t": "sent"}])
-            out = _receipt_view(receipt)
+            out = _work_receipt(receipt, target)
     if out["state"] == "refused":
         audit.record("network_message_refused", "A coding thread's message was refused", data_root=storage.root(), actor=actor,
                      detail={"to": to, "code": out["code"]})
@@ -2359,12 +2440,24 @@ def _engine_send_one(
     return out, True
 
 
+def _thread_messages(rows: list[dict[str, Any]], at_home: bool) -> list[dict[str, Any]]:
+    """비서의 답은 보낸 짝과 앱이 여전히 열려 있을 때 이 PC 의 엔진만 읽는다."""
+    messages = _fold(rows)
+    if not any(m.get("assistant_work") for m in messages):
+        return messages
+    from backend import assistant_work
+
+    active = {r["address"] for r in assistant_work.directory()} if at_home else set()
+    return [m for m in messages if not m.get("assistant_work") or m["from"] in active]
+
+
 def engine_take_inbox(
     thread_id: Any,
     ack: Any = None,
     *,
     agent_id: Any = None,
     title: Any = None,
+    at_home: bool = False,
     session: bool = False,
 ) -> dict[str, Any]:
     """코딩 스레드용 `check_inbox` — `ack` 의 id 를 읽음으로 적고 안 읽은 메일을 오래된 순으로 최대 `BATCH` 통 돌려준다. 엔진이 이미 이 스레드의 차례로
@@ -2380,7 +2473,7 @@ def engine_take_inbox(
         path, rows = _box("thread", thread_id, now)
         if path is None:
             return {"self_address": _THREAD + thread_id, "messages": [], "unread": 0, "note": ENGINE_INBOX_NOTE}
-        folded = {m["id"]: m for m in _fold(rows)}
+        folded = {m["id"]: m for m in _thread_messages(rows, at_home and not session)}
         events = [
             {"t": "read", "id": mid, "at": _iso(now)}
             for mid in acks
@@ -2389,7 +2482,7 @@ def engine_take_inbox(
         if events:
             _append(path, events)
             rows = rows + events
-            folded = {m["id"]: m for m in _fold(rows)}
+            folded = {m["id"]: m for m in _thread_messages(rows, at_home and not session)}
         arriving = thread_delivery.delivering(thread_id)
         waiting = [m for m in folded.values() if m.get("state") in ("queued", "handed") and not _landed(m) and not (arriving and _claimed(m))]
         batch = waiting[:BATCH]
@@ -2408,11 +2501,21 @@ def engine_take_inbox(
         }
 
 
-def engine_status(thread_id: Any, ids: Any) -> dict[str, Any]:
+def engine_status(thread_id: Any, ids: Any, *, at_home: bool = False) -> dict[str, Any]:
     """코딩 스레드용 `message_status` — 자기가 보낸 메일의 전달 · 읽음 · 답장 상태를 조회한다."""
     if not valid_thread_id(thread_id):
         raise tasks.Invalid("threadId must be a valid Nabla thread id")
-    return _sent_status(ids, lambda now: _thread_receipts(thread_id, now))
+
+    def visible(now: datetime) -> list[dict[str, Any]]:
+        rows = _thread_receipts(thread_id, now)
+        if not any((r.get("box") or [None])[0] == "work" for r in rows):
+            return rows
+        from backend import assistant_work
+
+        active = {r["address"] for r in assistant_work.directory()} if at_home else set()
+        return [r for r in rows if (r.get("box") or [None])[0] != "work" or r["to"] in active]
+
+    return _sent_status(ids, visible)
 
 
 def _follow_turns(turns: list[tuple[dict[str, Any], str, str]]) -> None:
@@ -2444,13 +2547,14 @@ def _follow_turns(turns: list[tuple[dict[str, Any], str, str]]) -> None:
                 row.update(state="read", read_at=_iso(now))
 
 
-def engine_counts(thread_id: Any) -> dict[str, Any]:
+def engine_counts(thread_id: Any, *, at_home: bool = False) -> dict[str, Any]:
     """코딩 스레드의 안 읽은 메일 수(상태 변경 없음)."""
     if not valid_thread_id(thread_id):
         raise tasks.Invalid("threadId must be a valid Nabla thread id")
     with _lock():
         now = _now()
-        unread = sum(1 for m in _fold(_box("thread", thread_id, now)[1]) if m.get("state") == "queued" or _claimed(m))
+        unread = sum(1 for m in _thread_messages(_box("thread", thread_id, now)[1], at_home)
+                     if m.get("state") == "queued" or _claimed(m))
     return {"self_address": _THREAD + thread_id, "unread": unread}
 
 
@@ -2492,7 +2596,7 @@ def claim_push(thread_id: str) -> Optional[dict[str, Any]]:
             return None
         events: list[dict[str, Any]] = []
         found = None
-        for m in _fold(rows):
+        for m in _thread_messages(rows, True):
             if not _claimed(m) and not _pushable(m):
                 continue
             if (now - (_parse(m.get("sent_at")) or now)).total_seconds() > PUSH_STALE:

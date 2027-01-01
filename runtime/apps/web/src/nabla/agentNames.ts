@@ -193,9 +193,31 @@ export function nablaChatAgent(
   return lead === null ? agent : { ...lead, teamName: agent.name };
 }
 
-/** The team a row names below its title: none where the title is the team's own name. */
-export function nablaRowTeam(team: string | undefined, title: string): string | null {
-  return team && team !== title ? team : null;
+/** `text` says nothing that `name` has not said: `Nabla Engine` under `Nabla Engine Lead`. */
+function repeatsName(text: string, name: string): boolean {
+  const words = (value: string) => value.trim().toLocaleLowerCase().split(/\s+/);
+  const said = words(name);
+  return words(text).every((word, index) => word === said[index]);
+}
+
+/** The title a row shows below its agent: none where it only repeats the agent's name. */
+export function nablaRowTitle(title: string, agentName: string): string | null {
+  return repeatsName(title, agentName) ? null : title;
+}
+
+/** The team a row names last: none where the title or the agent's name says it already. */
+export function nablaRowTeam(
+  team: string | undefined,
+  title: string,
+  agentName: string,
+): string | null {
+  return team && team !== title && !repeatsName(team, agentName) ? team : null;
+}
+
+/** A row's mark for its height: three lines, or fewer where one has nothing to add. */
+export function nablaRowLines(hasTitle: boolean, hasNote: boolean) {
+  if (hasTitle && hasNote) return {};
+  return hasTitle || hasNote ? { "data-nabla-two-lines": "" } : { "data-nabla-one-line": "" };
 }
 
 type AgentThread = Pick<

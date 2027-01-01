@@ -33,11 +33,11 @@ def _connection(conn_id: str) -> dict[str, Any]:
 
 
 @router.get("/connections/{conn_id}/overview")
-async def overview(conn_id: str, request: Request):
-    """`workspace_overview` - 계정 · 컴퓨터 · 열린 일 · 새로 만들 때의 기본값을 한 번에(D870)."""
+async def overview(conn_id: str, request: Request, check: bool = False, setup: bool = False):
+    """`workspace_overview` - 계정 · 컴퓨터 · 열린 일 · 새로 만들 때의 기본값을 한 번에(D870 · D926)."""
     try:
         conn = await asyncio.to_thread(_connection, conn_id)
-        return JSONResponse(await workspace_overview.read(conn, auth=getattr(request.state, "nabla_auth", None)), headers={"Cache-Control": "no-store"})
+        return JSONResponse(await workspace_overview.read(conn, auth=getattr(request.state, "nabla_auth", None), check=check, setup=setup), headers={"Cache-Control": "no-store"})
     except tasks.TaskError as exc:
         raise _http(exc) from None
 
@@ -58,6 +58,21 @@ async def create_agent(conn_id: str, body: Any = Body(None)):
     try:
         conn = await asyncio.to_thread(_connection, conn_id)
         out, created = await agent_directory.create_async(conn, body)
+    except pa_confirmation.ConfirmationRequired as exc:
+        return exc.response
+    except tasks.TaskError as exc:
+        raise _http(exc) from None
+    return JSONResponse(out, status_code=201 if created else 200)
+
+
+@router.post("/connections/{conn_id}/agents/teams")
+async def create_team(conn_id: str, body: Any = Body(None)):
+    """`team_create` - 켜진 에이전트들로 동적 팀을 만들어 바로 쓴다(같은 이름이면 있는 것, 200)."""
+    try:
+        conn = await asyncio.to_thread(_connection, conn_id)
+        out, created = await agent_directory.create_team_async(conn, body)
+    except pa_confirmation.ConfirmationRequired as exc:
+        return exc.response
     except tasks.TaskError as exc:
         raise _http(exc) from None
     return JSONResponse(out, status_code=201 if created else 200)

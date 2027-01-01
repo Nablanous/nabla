@@ -122,7 +122,12 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'copy-url',
       link: 'https://chatgpt.com/plugins',
     }),
-    steps: Object.freeze(['Open chatgpt.com/plugins → + → Add custom MCP server → Paste URL → Choose OAuth', 'Ask ChatGPT to call Nabla once to confirm.']),
+    steps: Object.freeze([
+      'Open chatgpt.com/plugins → + → Add custom MCP server → Paste URL → Choose OAuth',
+      'Create as a plugin → Install → Sign in with Google',
+      'OpenAI lists custom MCP servers for ChatGPT Business, Enterprise and Edu on the web.',
+      'Ask ChatGPT to call Nabla once to confirm.',
+    ]),
   }),
   Object.freeze({
     id: 'gemini',
@@ -132,7 +137,11 @@ export const MCP_QUICK_APPS = Object.freeze([
       kind: 'copy-url',
       link: 'https://gemini.google.com/apps',
     }),
-    steps: Object.freeze(['Settings → Connected Apps → Custom apps → Add → Paste URL', 'Gemini offers custom apps in the US, in English, with a personal Google account.', 'Ask Gemini to call Nabla once to confirm.']),
+    steps: Object.freeze([
+      'Settings → Connected Apps → Custom apps → Add → Paste URL',
+      'Use Gemini in English with a personal Google account and History on. You must be 18 or older and in the US.',
+      'Ask Gemini to call Nabla once to confirm.',
+    ]),
   }),
   Object.freeze({
     id: 'grok-bot',

@@ -232,3 +232,26 @@ def test_a_human_rejection_prints_an_ok_line_with_the_decision(isolated, capsys,
     assert run["status"] == "stopped"
     assert run["node_states"]["gate"]["reason"] == "rejected"
     assert not any(e["node"] == "impl" for e in run["node_executions"])
+
+
+def test_mock_decision_runs_the_yes_branch_without_a_tool(isolated, monkeypatch, capsys):
+    from _m2_helpers import edge, node, registry_with_claude, team
+    from backend import studio_tools
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("mock must not read or call a saved tool")
+
+    monkeypatch.setattr(studio_tools, "read", forbidden)
+    monkeypatch.setattr(studio_tools, "call", forbidden)
+    registry = registry_with_claude(isolated / "with-claude")
+    monkeypatch.setattr(storage, "registry_dir", lambda: registry)
+    spec = {"tool": "bug", "version": "a" * 64, "input": "query"}
+    first = node("triage", agent_ref="claude", output_contract="structured_json", decision=spec)
+    plan = team([first, node("fix")], [edge("triage", "fix", condition="output.route == 'yes'")], "fix")
+    code = cli.main(["run", _write(isolated, plan), "q", "--mock", "--json"])
+    result = capsys.readouterr()
+    assert code == 0, result.err
+    run = json.loads(result.out)
+    check, fix = run["node_executions"]
+    assert check["output_parsed"] == {"route": "yes"} and fix["node"] == "fix"
+    assert check["decision"]["mock"] is True and not run.get("decision_steps")

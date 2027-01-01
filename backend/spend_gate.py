@@ -1499,6 +1499,8 @@ ENTRANCES: dict[str, Entrance] = {
                                   "기억의 임베딩 - 종량 · 모름 제공자는 소스에서 닫힌다(키워드로 떨어진다)"),
     "tool.local_model": Entrance("", "source_closed", (("backend/model_tools.py", "run"),), ("backend.model_tools", "COST_DOOR"),
                                  "로컬 모델 도구 - 이 PC 의 루프백 모델 서버만 부르고 키를 쓰지 않는다"),
+    "tool.decision": Entrance("", "direct", (("backend/decision_tools.py", "run"),), ("backend.spend_decisions", "reserve_decision_cost"),
+                              "Decision 도구 - 네 회사의 공통 하루 한도와 전체 하루 상한 안에서 요청별 최대 비용을 예약한다"),
 
     # 채팅 엔진(D648 · D649) - 엔진은 Node 에서 벤더 CLI 를 직접 띄우므로 그 모델 호출 자리는 이 저장소 밖이다. 엔진의 입구 넷은 모두 Nabla 의 엔진 비용 문
     # (`POST /api/connections/{conn_id}/engine/admit`)을 지나고, 이 줄은 그 판정(`spend_chat_engine.admit` - 결제 영역의 보호 경로)과 문이 걸렸는지 읽는 칸

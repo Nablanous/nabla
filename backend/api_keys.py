@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from backend import model_catalog, storage
+from backend.decision_providers import PROVIDERS
 from backend.env import is_owned_name, mask_secret as _mask, parse_dotenv as _parse, read_dotenv
 
 # registry 밖에서 쓰는 키 — 모델이 아니라 벤치마크 미러(aa_bench)용이라 카탈로그에 안 잡힌다.
@@ -176,6 +177,18 @@ def slots() -> list[dict[str, Any]]:
     return out
 
 
+def secure_slots() -> list[dict[str, Any]]:
+    """옛 파일 쓰기의 허용 목록(`slots`)은 늘리지 않는다. 키링 화면과 저장만 Decision 칸을 더 본다."""
+    by_name = {s["env"]: dict(s) for s in slots()}
+    for provider, p in PROVIDERS.items():
+        slot = by_name.setdefault(p.slot, {"env": p.slot, "label": p.name, "purpose": "Decision API", "docs_url": p.docs,
+                                           "models": [], "hide_tail": True, "mcp": False})
+        slot["mcp_only"] = False
+        slot["decision"] = {"provider": provider, "model": p.model, "destination": p.name,
+                            "max_usd_milli": p.cost(p.window)}
+    return list(by_name.values())
+
+
 def list_keys() -> list[dict[str, Any]]:
     """슬롯 + 설정 상태. **값은 절대 포함하지 않는다.**
 
@@ -190,9 +203,10 @@ def list_keys() -> list[dict[str, Any]]:
     from backend import provider_keys
 
     file_keys = _read()
-    secure = provider_keys.stored() | provider_keys.stored(app=provider_keys.MCP_APP)
+    api_stored = provider_keys.stored()
+    secure = api_stored | provider_keys.stored(app=provider_keys.MCP_APP)
     out = []
-    for s in slots():
+    for s in secure_slots():
         name = s["env"]
         in_file = bool(file_keys.get(name))
         # 값과 출처는 한 짝으로 읽는다(`provider_keys.process_copy`, #293 리뷰) — 따로 읽으면 그 사이의 넣기 · 끊기가 키링 값을 셸 값으로 보이게 해 꼬리가 샌다
@@ -212,6 +226,7 @@ def list_keys() -> list[dict[str, Any]]:
             configured, source = True, ("file" if file_keys.get(alias) else "env")
         out.append({
             **s,
+            **({"decisionConfigured": name in api_stored} if s.get("decision") else {}),
             "configured": configured,
             "masked": _mask(tail) if tail and source != "keyring" and alias is None and not s.get("hide_tail") else None,
             "source": source,

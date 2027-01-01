@@ -674,6 +674,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),
+  /** The user's description of a specialist's work. */
+  about: Schema.optional(Schema.String),
   models: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -804,7 +806,12 @@ export type OrchestratorMcpListScheduledTasksInput =
   typeof OrchestratorMcpListScheduledTasksInput.Type;
 
 export const OrchestratorMcpListScheduledTasksResult = Schema.Struct({
-  tasks: Schema.Array(OrchestratorMcpScheduledTask),
+  tasks: Schema.Array(
+    Schema.Struct({
+      ...OrchestratorMcpScheduledTask.fields,
+      lastRunError: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export type OrchestratorMcpListScheduledTasksResult =
   typeof OrchestratorMcpListScheduledTasksResult.Type;

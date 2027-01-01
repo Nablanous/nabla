@@ -1,21 +1,25 @@
 // 런타임의 `/nabla/inbox` · `/nabla/tasks` · `/nabla/team/<id>` · `/nabla/channel/<id>` 페이지에 놓이는 Nabla 의 보기(D660 · D675 · D910 - 계약 6절 「Native host API」의 `views`).
 // Nabla 의 React 트리 안이라 App 의 문맥(로그인 상태 · run 열기 · 터미널 칸)과 저장소(저장하지 않은 작업 · 열린 부탁 · 토스트)를 그대로 쓴다 - 옛 틀 안의
 // 화면이 셸에 맡기던 동작은 없다. 고른 항목과 입구는 App 이 `ChatViewProps` 로 내려 준다 - 전체 화면 Inbox · Tasks 와 같은 상태다.
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useSyncExternalStore } from 'react'
 import AgentAvatar, { OtherPictures } from '../../components/AgentAvatar.jsx'
 import SavedTeamIcon from '../../components/cards/SavedTeamIcon.jsx'
 import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import ErrorBoundary from '../../components/ErrorBoundary.jsx'
 import HarnessLogo from '../../components/HarnessLogo.jsx'
-import SenderFace from '../../components/inbox/SenderFace.jsx'
+import { AssistantIconView } from '../../components/inbox/SenderFace.jsx'
 import { extensionSlot } from '../../lib/extensions.js'
 import { lazyComponent } from '../../lib/lazyComponent.jsx'
-import { useLivePersonalAgents, useLiveRegistry } from '../../lib/liveData.js'
+import { useLiveRegistry } from '../../lib/liveData.js'
+import BotFace from '../../components/BotFace.jsx'
+import { botChats } from './runtimeHost.js'
 import { facedAgent } from './facedAgent.js'
+import { SharedViewSlot } from './sharedViewPortal.jsx'
 
 const Inbox = lazyComponent(() => import('../../tabs/Inbox.jsx'))
 const Tasks = lazyComponent(() => import('../../tabs/Tasks.jsx'))
 const BotChat = lazyComponent(() => import('../bot-chats/BotChat.jsx'))
+const ThreadWork = lazyComponent(() => import('../assistant-work/ThreadWork.jsx'))
 const TeamRun = lazyComponent(() => import('./TeamRunView.jsx'))
 
 /** App 이 내려 주는 보기들의 props - `{ chatVisible, inbox: {selected, onSelect, …}, tasks: {…}, onOpenProject(id) }` */
@@ -24,21 +28,45 @@ export const ChatViewProps = createContext(null)
 function InboxView({ shown }) {
   const props = useContext(ChatViewProps)
   if (!props) return null
+  const active = shown && props.chatVisible
   return (
-    <ErrorBoundary label="Inbox">
-      <Inbox embedded {...props.inbox} active={shown && props.chatVisible} />
-    </ErrorBoundary>
+    <SharedViewSlot
+      view="inbox"
+      embedded
+      active={active}
+      fallback={(
+        <ErrorBoundary label="Inbox">
+          <Inbox embedded {...props.inbox} active={active} />
+        </ErrorBoundary>
+      )}
+    />
   )
 }
 
 function TasksView({ shown }) {
   const props = useContext(ChatViewProps)
   if (!props) return null
+  const active = shown && props.chatVisible
   return (
-    <ErrorBoundary label="Tasks">
-      <Tasks embedded {...props.tasks} active={shown && props.chatVisible} />
-    </ErrorBoundary>
+    <SharedViewSlot
+      view="tasks"
+      embedded
+      active={active}
+      fallback={(
+        <ErrorBoundary label="Tasks">
+          <Tasks embedded {...props.tasks} active={active} />
+        </ErrorBoundary>
+      )}
+    />
   )
+}
+
+// chat: 주소는 대화 목록에서 이미 읽은 그 봇의 사진과 서비스로 그린다.
+function ChatBotIcon({ address, name, size }) {
+  const rows = useSyncExternalStore(botChats.subscribe, botChats.current, botChats.current)
+  const row = rows.find((item) => item.id === address.slice(5))
+  if (!row) return <AssistantIconView address={address} name={name} size={size} />
+  return <BotFace face={{ name: row.botName, url: row.botAvatarSrc, service: row.botService, connectionId: row.connectionId }} size={size} />
 }
 
 function BotChatView({ sessionId }) {
@@ -89,15 +117,6 @@ function AgentIconView({ agentId, picture = null, driver = null, profileIcon = n
   return away ? <OtherPictures.Provider value={picturesOf([look])}>{face}</OtherPictures.Provider> : face
 }
 
-/** 비서의 얼굴(D909) - 대화의 줄은 그 비서의 주소(`pa:<연결 id>`)와 이름만 안다. 어느 서비스인지는 Agent Hub 의 목록이 말하고, 목록을 아직 읽지 못했거나 거기 없는 비서는
- *  연결 id 와 이름으로 그린다 */
-function AssistantIconView({ address, name, size = 20 }) {
-  const { rows } = useLivePersonalAgents()
-  const connection = address.startsWith('pa:') ? address.slice(3) : ''
-  const known = connection && Array.isArray(rows) ? rows.find((row) => row.connection === connection) : null
-  return <SenderFace agent={known || (connection ? { connection } : null)} name={name} size={size} />
-}
-
 /** 본인의 다른 컴퓨터가 보낸 얼굴들. 이 PC 에 같은 id 가 있어도 그 사진을 읽지 않게 `OtherPictures` 에 넣는다(D886) */
 const picturesOf = (looks) => new Map(looks.filter((look) => look.profileIcon).map((look) => [look.agentId, { icon: look.profileIcon, color: look.profileColor, head: look.profileHead }]))
 
@@ -132,8 +151,9 @@ export const RUNTIME_VIEWS = Object.freeze({
   channelHead: ChannelHead && ChannelHeadPane,
   agentIcon: AgentIconView,
   agentMark: AgentMarkView,
-  assistantIcon: AssistantIconView,
+  assistantIcon: (props) => props.address.startsWith('chat:') ? <ChatBotIcon {...props} /> : <AssistantIconView {...props} />,
   teamIcon: TeamIconView,
   teamRun: TeamRunPane,
+  assistantWork: (props) => <ErrorBoundary label="Assistants"><ThreadWork {...props} /></ErrorBoundary>,
   threadRequests: ThreadRequests && ThreadRequestsView,
 })

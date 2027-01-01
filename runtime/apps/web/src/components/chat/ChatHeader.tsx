@@ -50,7 +50,6 @@ import { useNablaThreadAgent } from "../../nabla/useNablaThreadAgent";
 import { NablaLeadLabel, NablaThreadAgentBadge } from "../../nabla/NablaAgentBadge";
 import { NablaHeaderContextTrigger } from "../../nabla/NablaChatChrome";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
-import { NablaThreadOrgBadge } from "../../nabla/NablaOrgRegion";
 import { NABLA_PROJECT_ADDING_LABEL, useNablaProjectAdding } from "../../nabla/nablaProjectAdd";
 import { openNablaProjectPicker } from "../../nabla/nablaProjectPicker";
 import type { DraftId } from "../../composerDraftStore";
@@ -512,9 +511,6 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
           {renamingTitle === null && isServerThread && agent && !lead ? (
             <NablaThreadAgentBadge threadRef={activeThreadRef} agent={agent} />
-          ) : null}
-          {renamingTitle === null && isServerThread ? (
-            <NablaThreadOrgBadge threadRef={activeThreadRef} />
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>

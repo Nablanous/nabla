@@ -121,6 +121,16 @@ const mine = roomMemory()
 const latest = (before, doc) => (doc.unchanged ? before : doc)
 const needsReplies = (doc) => doc?.engine?.state === 'ok' && Array.isArray(doc.sessions) && doc.sessions.length > 0 && doc.sessions.every((s) => !s?.reply) && doc.sessions.some((s) => s?.status === 'completed')
 
+/** 한가한 시간에 방 하나를 roomMemory 에 미리 담아 둔다(waitMs=0, D927) */
+export async function prefetchProjectRoom(host, projectId) {
+  if (!host || !projectId) return null
+  const key = hostKey(host, projectId)
+  if (!key || mine.get(key)) return mine.get(key) || null
+  const doc = await host.projectRoom(projectId, { after: '', waitMs: 0 })
+  if (doc && !doc.unchanged) mine.put(key, doc)
+  return doc
+}
+
 /** `{status: 'loading' | 'ok' | 'error' | 'access_lost', doc, error, code, refresh}` - `doc` 은 서버의 답 그대로고 `code` 는 실패의 낱말이다 */
 export function useRoom(projectId, active = true, scope) {
   const host = useHostApi()

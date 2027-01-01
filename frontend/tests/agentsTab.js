@@ -38,9 +38,10 @@ export const agentInstructions = (id, extra = {}) => ({ agent_id: id, name: 'Cla
 // `keys` 는 id → `{issued_at, rotated_at}`, `remote` 는 목록 응답의 `remote_mcp`(dot 의 OAuth 설정을 읽는다 - 없으면 설정 안 됨), `limits` 는 범위를 좁혀 둔 연결의 수다(D813).
 // failList 가 참이면 목록 읽기가 500 이다.
 // 실제 연결 · 열쇠 · 에이전트는 건드리지 않는다.
-export async function stubConnections(page, { connections = [], keys = {}, contacts = {}, limits = {}, failList = false, remote = null } = {}) {
+export async function stubConnections(page, { connections = [], keys = {}, contacts = {}, checks = undefined, limits = {}, failList = false, remote = null } = {}) {
   const state = {
     connections: Object.fromEntries(connections.map((c) => [c.id, c])), keys: { ...keys }, contacts: { ...contacts },
+    checks: checks !== undefined ? { ...checks } : undefined,
     limits: { ...limits }, urls: [], puts: [], issued: [], rotated: [], keyRevoked: [], revoked: [], failList,
     remote: remote || { configured: false, url: null, source: null, oauth_connections: [] },
   }
@@ -55,7 +56,13 @@ export async function stubConnections(page, { connections = [], keys = {}, conta
     const method = request.method()
     if (!id) {
       if (state.failList) return route.fulfill({ status: 500, json: { detail: 'down' } })
-      return route.fulfill({ json: { connections: Object.values(state.connections), contacts: state.contacts, limits: state.limits, remote_mcp: state.remote } })
+      return route.fulfill({ json: {
+        connections: Object.values(state.connections),
+        contacts: state.contacts,
+        ...(state.checks !== undefined ? { checks: state.checks } : {}),
+        limits: state.limits,
+        remote_mcp: state.remote,
+      } })
     }
     if (!tail) {
       if (method === 'PUT') {
@@ -113,6 +120,39 @@ export async function openAdvanced(page, group = null) {
   return page.getByTestId(group || 'agent-advanced')
 }
 
+const sayings = new WeakMap()                    // page → 상태를 말하는 함수들. 나중에 건 것이 먼저 답한다
+
+/** 에이전트의 상태를 `say(id, url)` 이 답한다 - 하나씩 읽는 길(`roster/<id>/status`)과 묶어 읽는 길(`roster/statuses?ids=`, D927)이 같은 답을 받는다.
+ *  `undefined` 를 내면 앞서 건 함수가, 그것도 없으면 서버가 답한다. */
+export async function stubStatuses(page, say) {
+  if (sayings.has(page)) { sayings.get(page).unshift(say); return }
+  const says = [say]
+  sayings.set(page, says)
+  const said = async (id, url) => {
+    for (const one of says) {
+      const answer = await one(id, url)
+      if (answer !== undefined) return answer
+    }
+    return undefined
+  }
+  await page.route('**/api/registry/roster/*/status*', async (route) => {
+    const url = new URL(route.request().url())
+    const answer = await said(decodeURIComponent(url.pathname.split('/').at(-2)), url)
+    return answer === undefined ? route.fallback() : route.fulfill({ json: answer })
+  })
+  await page.route('**/api/registry/roster/statuses*', async (route) => {
+    const url = new URL(route.request().url())
+    const ids = (url.searchParams.get('ids') || '').split(',').filter(Boolean)
+    const answers = await Promise.all(ids.map((id) => said(id, url)))
+    const rest = ids.filter((_, i) => answers[i] === undefined)
+    url.searchParams.set('ids', rest.join(','))
+    const body = rest.length ? await (await route.fetch({ url: url.href })).json() : { missing: [], failed: [] }
+    const statuses = { ...body.statuses }
+    ids.forEach((id, i) => { if (answers[i] !== undefined) statuses[id] = answers[i] })
+    return route.fulfill({ json: { ...body, statuses } })
+  })
+}
+
 // personalAgents - Personal Agents 구역이 읽는 개요의 줄들(`GET /api/personal-agents?view=overview`). 기본은 빈 목록이라 이 기계에 등록된 실제 Personal agent 가 카드 수를
 // 세는 스펙(`agent-card-size`)을 흔들지 못한다. `null` 이면 서버가 오류(500)로 답한다. 부른 URL 을 `calls.personalUrls` 에 남긴다. 함수면 부를 때마다 `calls` 를 받는다.
 // 등록(PUT `/api/personal-agents/{id}` - MCP 봇 창의 Register)과 지우기(DELETE - 하네스 에이전트 상세의 Remove)는 `calls.personalWrites` 에 `{method, id, body}` 로 남고
@@ -122,7 +162,7 @@ export async function openAdvanced(page, group = null) {
 // theme - 설정 응답에 실을 판(`light` · `dark`). 두 판을 찍는 스펙이 준다 - 이 스텁이 설정 읽기를 답하므로 앞서 건 판의 손잡이는 받지 못한다.
 export async function stubAgentsTab(page, { roster, statuses = {}, usageAgents = [], models = [], delProfile = DEL_PROFILE, del = true,
                                             personalAgents = [], connections = {}, personalWrite = null, instructions = agentInstructions, theme = null, localModels = [] } = {}) {
-  const calls = { statusUrls: [], probes: 0, adoptAll: 0, logins: [], personalUrls: [], personalWrites: [] }
+  const calls = { statusUrls: [], bulkStatusUrls: [], probes: 0, adoptAll: 0, logins: [], personalUrls: [], personalWrites: [] }
   calls.connections = await stubConnections(page, connections)
   await stubIdentities(page)
   await page.route('**/api/personal-agents*', (r) => {
@@ -159,6 +199,19 @@ export async function stubAgentsTab(page, { roster, statuses = {}, usageAgents =
   await page.route('**/api/registry/roster/*/login', (r) => {
     calls.logins.push(new URL(r.request().url()).pathname.split('/').at(-2))
     return r.fulfill({ json: { opened: true } })
+  })
+  await page.route('**/api/registry/roster/statuses*', (r) => {
+    const url = new URL(r.request().url())
+    const entry = url.pathname + url.search
+    calls.bulkStatusUrls.push(entry)
+    calls.statusUrls.push(entry)
+    const ids = (url.searchParams.get('ids') || '').split(',').map((s) => s.trim()).filter(Boolean)
+    const body = {}
+    for (const id of ids) {
+      const st = typeof statuses === 'function' ? statuses(id, calls) : statuses[id]
+      body[id] = { id, ...(st || { installed: true }) }
+    }
+    return r.fulfill({ json: { statuses: body, missing: [], failed: [] } })
   })
   await page.route('**/api/registry/roster/*/status*', (r) => {
     const url = new URL(r.request().url())

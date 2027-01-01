@@ -12,6 +12,7 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { makeSessionListings } from "./McpToolExposure.ts";
 import * as McpProviderSession from "@nabla-engine/provider-core/server/mcpSession";
 
 export interface McpCredentialRequest {
@@ -40,6 +41,10 @@ export interface McpSessionRegistryShape {
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly syncThreadListings?: (
+    threadId: ThreadId,
+    access: McpProviderSession.McpListingAccess,
+  ) => Effect.Effect<void>;
   /**
    * Nabla: update effective read-only memory state for a thread's active credentials without
    * rotating tokens. Returns true and announces tools/list_changed only when the state changed.
@@ -74,6 +79,7 @@ interface CredentialRecord {
   readonly tokenHash: string;
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly lastAlive: AliveMark;
+  readonly listingAccess?: McpProviderSession.McpListingAccess;
   /** Set when a request finds the token idle; only `touch` clears it, whatever the clocks do. */
   readonly expired: boolean;
 }
@@ -119,6 +125,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
   const environmentId = yield* environment.getEnvironmentId;
   const httpServer = yield* HttpServer.HttpServer;
   const state = yield* SynchronizedRef.make<RegistryState>({ records: new Map() });
+  const listings = makeSessionListings();
+  const clock = yield* Clock.Clock;
   const { now } = options;
   const currentAliveMark: Effect.Effect<AliveMark> = now
     ? Effect.sync(() => {
@@ -132,6 +140,47 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         ),
       });
   const livenessWindowMs = options.livenessWindowMs ?? DEFAULT_LIVENESS_WINDOW_MS;
+  const isIdle = (record: CredentialRecord, alive: AliveMark) =>
+    idleMs(record.lastAlive, alive) > livenessWindowMs;
+  const currentCredential = (tokenHash: string) => {
+    const record = SynchronizedRef.getUnsafe(state).records.get(tokenHash);
+    if (!record || record.expired) return undefined;
+    const timestamp = now?.();
+    const alive = {
+      wallMs: timestamp ?? clock.currentTimeMillisUnsafe(),
+      monotonicMs: timestamp ?? Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n),
+    };
+    if (!isIdle(record, alive)) return record;
+    listings.forget(record.scope.thread.providerSessionId);
+    return undefined;
+  };
+  // A list already in flight holds the previous caller and must not repopulate the cache.
+  const withoutListing = (record: CredentialRecord): CredentialRecord => {
+    listings.forget(record.scope.thread.providerSessionId);
+    return { ...record, scope: { ...record.scope, thread: { ...record.scope.thread } } };
+  };
+  // The commit and the next turn can report the same change with a fresh list in between.
+  const syncListings = (
+    matches: (record: CredentialRecord) => boolean,
+    { runtimeMode, interactionMode }: McpProviderSession.McpListingAccess,
+    newProcess = false,
+  ) =>
+    SynchronizedRef.update(state, ({ records }) => {
+      const next = new Map(records);
+      for (const [key, record] of records) {
+        if (!matches(record)) continue;
+        const previous = record.listingAccess;
+        const narrower =
+          (runtimeMode !== "full-access" &&
+            (!previous || previous.runtimeMode === "full-access")) ||
+          (interactionMode === "plan" && previous?.interactionMode !== "plan");
+        next.set(key, {
+          ...(newProcess || narrower ? withoutListing(record) : record),
+          listingAccess: { runtimeMode, interactionMode },
+        });
+      }
+      return { records: next };
+    });
   const endpoint = NetAddress.isInetAddress(httpServer.address)
     ? `http://${getHttpMcpEndpointHost(httpServer.address.address)}:${httpServer.address.port}/mcp`
     : "http://127.0.0.1/mcp";
@@ -151,6 +200,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
+        recordListedTools: (caller, tools, stillVisible) => {
+          if (currentCredential(tokenHash)?.scope.thread === caller) {
+            listings.replace(providerSessionId, tools, stillVisible);
+          }
+        },
         thread: {
           threadId: ThreadId.make(request.threadId),
           providerSessionId,
@@ -179,6 +233,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       return {
         config: {
           environmentId,
+          listedTools: () => currentCredential(tokenHash) && listings.read(providerSessionId),
+          syncToolListing: (access, newProcess) =>
+            syncListings((record) => record.tokenHash === tokenHash, access, newProcess),
           threadId: scope.thread.threadId,
           providerSessionId,
           providerInstanceId: scope.thread.providerInstanceId,
@@ -200,8 +257,9 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       return yield* SynchronizedRef.modify(state, ({ records }) => {
         const record = records.get(tokenHash);
         if (!record || record.expired) return [undefined, { records }] as const;
-        if (idleMs(record.lastAlive, alive) > livenessWindowMs) {
+        if (isIdle(record, alive)) {
           const next = new Map(records);
+          listings.forget(record.scope.thread.providerSessionId);
           next.set(tokenHash, { ...record, expired: true });
           return [undefined, { records: next }] as const;
         }
@@ -219,7 +277,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         const next = new Map(records);
         for (const [tokenHash, record] of records) {
           if (record.scope.thread.threadId === threadId) {
-            next.set(tokenHash, { ...record, lastAlive: alive, expired: false });
+            const live = record.expired || isIdle(record, alive) ? withoutListing(record) : record;
+            next.set(tokenHash, { ...live, lastAlive: alive, expired: false });
           }
         }
         return { records: next };
@@ -253,6 +312,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
             record.scope.thread.nablaMemoryReadOnly !== readOnly
           ) {
             updated = true;
+            listings.forget(record.scope.thread.providerSessionId);
             next.set(tokenHash, {
               ...record,
               scope: {
@@ -273,14 +333,23 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     });
 
   const revokeWhere = (predicate: (record: CredentialRecord) => boolean) =>
-    SynchronizedRef.update(state, ({ records }) => ({
-      records: new Map(Array.from(records).filter(([, record]) => !predicate(record))),
-    }));
+    SynchronizedRef.update(state, ({ records }) => {
+      const next = new Map(records);
+      for (const [key, record] of records) {
+        if (!predicate(record)) continue;
+        listings.forget(record.scope.thread.providerSessionId);
+        next.delete(key);
+      }
+      return { records: next };
+    });
 
   return McpSessionRegistry.of({
     issue,
     resolve,
     touch,
+    syncThreadListings: Effect.fn("McpSessionRegistry.syncThreadListings")((threadId, access) =>
+      syncListings((record) => record.scope.thread.threadId === threadId, access),
+    ),
     setNablaMemoryReadOnly,
     registerListChangedAnnouncer,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
@@ -291,7 +360,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     revokeThread: Effect.fn("McpSessionRegistry.revokeThread")(function* (threadId) {
       yield* revokeWhere((record) => record.scope.thread.threadId === threadId);
     }),
-    revokeAll: SynchronizedRef.set(state, { records: new Map() }),
+    revokeAll: revokeWhere(() => true),
   });
 });
 

@@ -27,6 +27,7 @@ import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
 import { assetUrlName } from "../nabla/assetUrlName.ts";
+import { KeptPictures, layer as keptPicturesLayer } from "../nabla/keptPictures.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
@@ -1745,4 +1746,120 @@ describe("AssetAccess", () => {
       }
     }).pipe(Effect.provide(layerTest)),
   );
+
+  describe("kept-pictures fallback", () => {
+    const layerTestWithKept = keptPicturesLayer.pipe(Layer.provideMerge(layerTest));
+
+    it.effect("serves a kept copy with the original file name after the original is gone", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const kept = yield* KeptPictures;
+        const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "nabla-asset-kept-gone-" });
+        const originalPath = path.join(workDir, "temp shot.png");
+        yield* fs.writeFile(originalPath, screenshotPng);
+
+        const threadId = ThreadId.make("thread-kept-1");
+        yield* kept.keep({ threadId, path: originalPath });
+        yield* fs.remove(originalPath);
+
+        const issued = yield* issueAssetUrl({
+          resource: { _tag: "media-file", threadId, path: originalPath },
+        });
+        expect(issued.relativeUrl.endsWith(`/${encodeURIComponent("temp shot.png")}`)).toBe(true);
+        expect(issued.imageDimensions).toEqual({ width: 390, height: 844 });
+
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        const asset = yield* resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1));
+        expect(asset).toMatchObject({ kind: "file", mimeType: "image/png" });
+        if (asset?.kind !== "file") throw new Error("Expected resolved kept file");
+        const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset));
+        expect(new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()))).toEqual(
+          screenshotPng,
+        );
+
+        // Saving to disk (attachment disposition) also serves the kept copy with the original name.
+        const downloadIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId,
+            path: originalPath,
+            disposition: "attachment",
+          },
+        });
+        const dlSuffix = downloadIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const dlSep = dlSuffix.indexOf("/");
+        const dlAsset = yield* resolveAsset(dlSuffix.slice(0, dlSep), dlSuffix.slice(dlSep + 1));
+        expect(dlAsset).toMatchObject({
+          kind: "file",
+          download: true,
+          fileName: "temp shot.png",
+        });
+
+        // A different chat does not see thread-kept-1's copy.
+        const otherError = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-other"),
+            path: originalPath,
+          },
+        }).pipe(Effect.flip);
+        expect(otherError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }).pipe(Effect.provide(layerTestWithKept)),
+    );
+
+    it.effect(
+      "serves the original file itself when it still exists, even if a kept copy exists",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const kept = yield* KeptPictures;
+          const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "nabla-asset-kept-live-" });
+          const originalPath = path.join(workDir, "live.png");
+          const keptBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 1, 1]);
+          const liveBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2, 2, 2, 2]);
+          const threadId = ThreadId.make("thread-kept-live");
+
+          yield* fs.writeFile(originalPath, keptBytes);
+          yield* kept.keep({ threadId, path: originalPath });
+          yield* fs.writeFile(originalPath, liveBytes);
+          const canonicalOriginal = yield* fs.realPath(originalPath);
+
+          const issued = yield* issueAssetUrl({
+            resource: { _tag: "media-file", threadId, path: originalPath },
+          });
+          const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const separator = suffix.indexOf("/");
+          const asset = yield* resolveAsset(
+            suffix.slice(0, separator),
+            suffix.slice(separator + 1),
+          );
+          expect(asset).toMatchObject({ kind: "file", path: canonicalOriginal });
+          if (asset?.kind !== "file") throw new Error("Expected resolved live file");
+          const response = HttpServerResponse.toWeb(yield* assetFileResponse(asset));
+          expect(new Uint8Array(yield* Effect.promise(() => response.arrayBuffer()))).toEqual(
+            liveBytes,
+          );
+        }).pipe(Effect.provide(layerTestWithKept)),
+    );
+
+    it.effect("returns AssetWorkspaceAssetNotFoundError when gone with no kept copy", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "nabla-asset-kept-miss-" });
+        const missingPath = path.join(workDir, "missing.png");
+        const error = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-miss"),
+            path: missingPath,
+          },
+        }).pipe(Effect.flip);
+        expect(error._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }).pipe(Effect.provide(layerTestWithKept)),
+    );
+  });
 });

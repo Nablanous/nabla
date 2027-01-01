@@ -542,6 +542,9 @@ export function layerWithRegistry<Error>(
     ) => ProjectionStore.ProjectionStoreV2Shape;
     readonly managedPolicy?: ManagedPolicyDocument;
     readonly onStreamingTrace?: (entry: ReplayStreamingTraceEntry) => void;
+    readonly useThreadManagementService?: boolean;
+    /** Replaces the Git checkpoint store in tests whose turns need no Git processes. */
+    readonly layerCheckpointStore?: Layer.Layer<CheckpointStore.CheckpointStore>;
   } = {},
 ): Layer.Layer<
   | Orchestrator.OrchestratorV2
@@ -642,10 +645,12 @@ export function layerWithRegistry<Error>(
     Layer.provide(layerServerConfig),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  const layerCheckpointStore = CheckpointStore.layer.pipe(
-    Layer.provide(layerVcsDriverRegistry),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
+  const layerCheckpointStore =
+    options.layerCheckpointStore ??
+    CheckpointStore.layer.pipe(
+      Layer.provide(layerVcsDriverRegistry),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
   const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
     Layer.provide(Layer.mergeAll(layerCheckpointStore, IdAllocator.layer)),
   );
@@ -799,7 +804,7 @@ export function layerWithRegistry<Error>(
       ),
     ),
   );
-  const layerThreadManagementProvided = Layer.unwrap(
+  const layerThreadManagementMock = Layer.unwrap(
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       return Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -813,6 +818,18 @@ export function layerWithRegistry<Error>(
       });
     }),
   ).pipe(Layer.provide(layerOrchestratorProvided));
+  const layerThreadManagementProvided = options.useThreadManagementService
+    ? ThreadManagementService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerOrchestratorProvided,
+            layerProviderSessionManagerProvided,
+            layerServerSettings,
+            layerCommandReceiptStoreProvided,
+          ),
+        ),
+      )
+    : layerThreadManagementMock;
   const layerContinuationWorkerProvided =
     options.runContinuationWorker === true
       ? ProviderContinuationService.layer.pipe(

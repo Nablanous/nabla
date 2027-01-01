@@ -166,9 +166,14 @@ def test_only_the_status_screen_opens_a_display_read():
     scopes, stale, loose = _display_doors()
     assert loose == [], f"display_reads() outside a with-block hides the scope from this lock: {loose}"
     assert {k: sorted(v) for k, v in scopes.items()} == {
+        ("account_dependencies.py", "inspect_orphans"): ["_inspect_orphans"],    # 고아 배너 표시 읽기(D927)
         ("agent_status.py", "snapshot"): ["_snapshot"],                          # 상태 스냅숏의 화면 판(`purpose="screen"`)
+        ("away_agents.py", "_hub_agent_detail"): ["_hub_agent_detail_body"],     # 원격 Agent Hub 상세 표시 읽기(D927)
+        ("away_agents.py", "_hub_cards"): ["_hub_cards_body"],                   # 원격 Agent Hub 카드 표시 읽기(D927)
         ("harness_catalog.py", "adopt_all"): ["scan"],                           # 자동 등록과 들이기 - 로그인 답을 쓰지 않는다
         ("harness_catalog.py", "import_harness"): ["_import_harness"],
+        ("registry_api.py", "registry_models"): ["_models_response"],            # 주인 화면 모델 목록 표시 읽기(D927)
+        ("registry_api.py", "registry_roster"): ["_roster_response"],            # 주인 화면 로스터 목록 표시 읽기(D927)
         ("roster_api.py", "agent_status"): ["_agent_status"],                     # 화면의 상태 읽기(캐시 전용 판)
         ("roster_api.py", "_probe_entry"): ["_model_entry"],                      # 화면이 첫 답을 기다릴지와 사람이 돌아온 편의 확인 명령 - 모델 행만 읽는다
         ("roster_api.py", "setup_status"): ["_logged_in", "_model_entry", "get", "list_agents", "sorted", "str"],   # Setup 띠의 로그인 수

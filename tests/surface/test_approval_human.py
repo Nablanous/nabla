@@ -184,6 +184,7 @@ SESSION_ROUTES = {
     ("POST", "/api/setup-requests/{id}/decline"),
     ("POST", "/api/automations/routines"),
     ("PUT", "/api/automations/routines/{ident}"),
+    ("POST", "/api/automations/routines/{ident}/decision"),
     ("POST", "/api/automations/routines/{ident}/proposals/{proposal_id}/decide"),
     ("PUT", "/api/agent-catalog/accounts/{agent_id}/config_dir"),
     ("POST", "/api/hard-stop-approvals/{approval_id}/approve"),
@@ -232,8 +233,12 @@ SESSION_ROUTES = {
     # 개인 비서(PA) 확인 · 권한 단계 설정(D755) - 에이전트가 자기 연결의 확인 문을 스스로 끄거나 Full access 로 올리지 못하게 정책이 Off 여도 브라우저 세션만이다
     ("PUT", "/api/connections/{conn_id}/pa-mode"),
     ("PUT", "/api/connections/{conn_id}/permission-tier"),
+    ("PUT", "/api/connect/assistant-access"),
     ("PUT", "/api/connect/pc-home/callers/{caller_id}"),
     ("PUT", "/api/connect/pc-home/workspaces"),
+    ("PUT", "/api/assistant-work/assistants/{address}"),
+    ("POST", "/api/assistant-work/{work_id}/forwarded"),
+    ("POST", "/api/assistant-work/{work_id}/withdraw"),
     # 도구 서버의 등록과 연결 시험(D865) - 본문의 명령이 이 PC 에서 그대로 돌고 적힌 이름의 비밀이 함께 간다
     ("POST", "/api/mcp/servers"),
     ("POST", "/api/mcp/servers/probe"),
@@ -283,6 +288,8 @@ KEY_ONLY_ROUTES = {
     ("DELETE", "/api/connections/{conn_id}/engine/org/projects/{project_id}"),
     ("POST", "/api/connections/{conn_id}/engine/org/projects/{project_id}/restore"),
     ("PUT", "/api/connections/{conn_id}/engine/org/projects/{project_id}/threads/{thread_id}"),
+    # 본인의 승인된 다른 컴퓨터가 카드에서 부르는 Routine 설정 요청 승인(D918) - 이 PC 의 토큰과 브라우저 세션은 어느 정책에서도 403 이다. 기기 쪽은 `test_away_cards.py` · `test_connect_own.py` 가 잰다
+    ("POST", "/api/chat-cards/setup-requests/{ident}/approve"),
 }
 
 # 로컬 등록·수정은 기존 정책을 따르되 바깥 생성과 실행 설정의 쓰기는 빈 값도 항상 세션을 요구한다.
@@ -365,6 +372,7 @@ def send(client, method, path, headers=None):
         kwargs['json'] = {'type': 'custom'}
     elif path.startswith('/api/automations/routines'):
         kwargs['json'] = ({'action': 'pause'} if path.endswith('/original')
+                          else {'id': 'a' * 32, 'run': True} if path.endswith('/decision')
                           else {'decision': 'approve'} if path.endswith('/decide') else {})
     else:
         kwargs["json"] = {"confirm": True, "files": []} if path.endswith("/skills/import") else {"confirm": True}

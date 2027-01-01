@@ -20,6 +20,10 @@ export interface NativeSignInOptions {
   readonly ticket: () => Promise<string>;
   /** Whether this browser remembers enough of the engine to draw the chat before it answers. */
   readonly remembered: () => Promise<boolean>;
+  /** Lets primary environment discovery run in parallel with sign-in. */
+  readonly allowDiscovery?: () => void;
+  /** Warms lazy route chunks and locales in parallel with sign-in. */
+  readonly preload?: () => Promise<void>;
   /** Lets the primary connection start: the engine answers. */
   readonly allowConnection: () => void;
   /** Asks the waiting primary connection to try again now. */
@@ -180,11 +184,13 @@ export function createNativeSignIn(options: NativeSignInOptions): NativeSignIn {
   const ready = () => {
     if (loading === null) {
       const attempt = (async () => {
-        options.allowConnection();
+        options.allowDiscovery?.();
+        const preloaded = options.preload?.().catch(() => undefined);
         const gate = await resolveInitialServerAuthGateState();
         if (gate.status !== "authenticated") {
           throw new Error(gate.errorMessage ?? "Chat couldn't sign in.");
         }
+        options.allowConnection();
         options.signedIn();
         // A sign-in is a session check, and the watch starts with the first one.
         lastCheckAt = now();
@@ -194,6 +200,7 @@ export function createNativeSignIn(options: NativeSignInOptions): NativeSignIn {
         const waits = retryAfterGate || latest?.phase === "backoff";
         retryAfterGate = false;
         if (waits) options.retryConnection();
+        await preloaded;
         await loadOnce();
       })();
       loading = attempt;

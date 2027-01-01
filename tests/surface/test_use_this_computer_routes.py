@@ -23,6 +23,7 @@ AWAY = "https://my-pc.my-tailnet.ts.net:8443"
 TAILNET = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.101.102.103", "X-Forwarded-Host": "my-pc.my-tailnet.ts.net:8443", "X-Forwarded-Proto": "https",
            "Origin": AWAY, **SAME_ORIGIN}
 LINK, MAIN, NOTICE = "/api/connect/pc-home", "/api/connect/pc-home/main", "/api/connect/pc-home/notice"
+APP = LINK + "/apps/dot-editor"
 LINKED = {"status": "linked", "computers": [], "main": None, "asked_by": None}
 
 
@@ -54,6 +55,7 @@ def pressed(monkeypatch):
 
     note("connect", LINKED)
     note("make_main", LINKED)
+    note("remove_app", {**LINKED, "apps": {"limit": 8, "rows": []}})
     note("look", {"status": "not_linked", "computers": [], "main": None, "asked_by": None, "notice": "connect"})
     note("quiet", {"notice": None})
     return done
@@ -80,6 +82,9 @@ def test_the_owner_in_front_of_this_computer_presses(app, pressed):
     assert client.get(LINK, params={"notice": 1}, headers=mine).json()["notice"] == "connect"
     assert client.put(NOTICE, headers=mine, json={"kind": "connect"}).status_code == 200
     assert pressed == ["connect", "make_main", "look False", "look True", "quiet connect"]
+    removed = client.delete(APP, headers=mine)
+    assert removed.json() == {**LINKED, "here": True, "apps": {"limit": 8, "rows": []}}
+    assert pressed[-1] == "remove_app dot-editor"
 
 
 @pytest.mark.parametrize("mode", ["none", "all"])
@@ -94,6 +99,9 @@ def test_nothing_but_a_person_at_this_computer_can_press(app, pressed, mode):
     tasks.put_connection("helper", {"kind": "local", "service": "other", "can": {"chat_engine": True, "chat_operate": True}, "allow": {}}, create_only=True)
     key = {connection_keys.HEADER: connection_keys.issue("helper")["key"]}
     assert press(client, key) == [403, 403] and client.get(LINK, headers=key).status_code == 403
+    assert client.delete(APP).status_code == 401
+    for headers in (TOKEN, {**mine, **TOKEN}, key, {**mine, "Origin": "https://evil.example.test", "Sec-Fetch-Site": "cross-site"}):
+        assert client.delete(APP, headers=headers).status_code == 403
     assert client.put(NOTICE, headers=key, json={"kind": "connect"}).status_code == 403
     assert press(client, {**mine, "Origin": "https://evil.example.test", "Sec-Fetch-Site": "cross-site"}) == [403, 403]      # 다른 사이트가 시킨 요청이다
     assert pressed == []
@@ -103,7 +111,7 @@ def test_the_owner_on_another_device_sees_it_but_cannot_press(app, pressed):
     """주인의 휴대폰에서 연 이 컴퓨터의 화면이다 - 세션은 주인의 것이지만 이 컴퓨터 앞이 아니다."""
     phone = TestClient(app, **HERE)
     assert phone.post("/api/auth/bootstrap", headers=TAILNET).json() == {"ok": True}
-    for answer in (phone.post(LINK, headers=TAILNET), phone.put(MAIN, headers=TAILNET)):
+    for answer in (phone.post(LINK, headers=TAILNET), phone.put(MAIN, headers=TAILNET), phone.delete(APP, headers=TAILNET)):
         assert answer.status_code == 403 and "Open Nabla on this computer" in answer.text, answer.text
     assert phone.get(LINK, headers=TAILNET).json()["here"] is False
     assert phone.get(LINK, params={"notice": 1}, headers=TAILNET).json() == {"notice": None, "here": False}                    # 거기서는 알림도 뜨지 않는다
@@ -116,6 +124,7 @@ def test_a_session_that_did_not_come_from_this_computer_cannot_press(app, presse
     mine = session(TestClient(app, **HERE))
     away = TestClient(app, base_url=HERE["base_url"], client=client)
     assert all(status in (401, 403, 421) for status in press(away, {**mine, **trace})) and pressed == []
+    assert away.delete(APP, headers={**mine, **trace}).status_code in (401, 403, 421) and pressed == []
 
 
 def test_a_refusal_says_why_and_what_to_do(app, monkeypatch):
@@ -133,6 +142,7 @@ def test_a_computer_that_is_not_signed_in_stays_quiet(app):
     client = TestClient(app, **HERE)
     mine = session(client)
     assert client.get(LINK, headers=mine).json()["reason"] == "not_signed_in"
+    assert client.get(LINK, headers=mine).json()["apps"] is None
     assert client.get(LINK, params={"notice": 1}, headers=mine).json().get("notice") is None
     assert client.post(LINK, headers=mine).status_code == 409
     assert client.put(NOTICE, headers=mine, json={"kind": "everything"}).status_code == 400

@@ -759,6 +759,8 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
+  /** A woken session's turn beside the conversation, which goes on as if it never ran. */
+  besideConversation: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
 
@@ -1168,6 +1170,8 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String,
   runStatus: Schema.optional(Schema.String),
+  /** A user-role prompt supplied by automation or another session. */
+  automatedPrompt: Schema.optional(Schema.Boolean),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   itemId: TurnItemId,
@@ -1387,6 +1391,7 @@ export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction
 
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
+  wakeProviderThreadId: Schema.optional(ProviderThreadId),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A scheduled delivery that named no model; it runs on the thread's selection at start. */
@@ -1572,6 +1577,8 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** Nabla wrote `message` for people, so clients see it as it is, not a general sentence. */
   fromNabla: Schema.optional(Schema.Boolean),
+  /** Nabla: the person's instance whose account a saved agent's turn ran on, if known. */
+  accountInstanceId: Schema.optional(ProviderInstanceId),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 
@@ -3364,6 +3371,8 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
     notification: Schema.optional(OrchestrationV2Notification),
+    /** The session that requested this server- or provider-created notification. */
+    wakeProviderThreadId: Schema.optional(ProviderThreadId),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
     ...OrchestrationV2CreationFields,

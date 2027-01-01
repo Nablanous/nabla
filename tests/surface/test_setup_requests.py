@@ -1,5 +1,8 @@
 """D894. 승인하기 전에는 요청만 있고, 사람은 본 정의 한 벌만 저장한다."""
 import json
+import os
+import shutil
+import subprocess
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -7,10 +10,11 @@ from starlette.testclient import TestClient
 
 from _chat_engine_world import account, custom, engine_connection, saved_team, world
 from _paths import REPO_ROOT
-from backend import api_auth, approval_policy, atomic_io, chat_engine, chat_engine_leads, connection_keys, filelock, ingress, own_computers
+from backend import api_auth, approval_policy, atomic_io, away_cards, chat_engine, chat_engine_leads, connection_keys, filelock, ingress, own_computers
 from backend import route_capabilities, setup_requests as requests, storage
 from backend.automations import agent_authoring, authoring, schedule, setup_proposal, store, webhook
 from backend.connect_hooks import HookRequest
+from backend.executor.adapters.cli_common import clean_env
 from backend.hermes_import import service
 from backend.main import create_app
 from conftest import TEST_API_TOKEN, _human_headers
@@ -835,6 +839,37 @@ def test_changes_while_off_stay_marked_until_enabled(patch):
     assert "turned_off" not in authoring.turn("morning", True)
 
 
+@pytest.mark.parametrize("before,patch,marked", [
+    ({}, {"everyMinutes": 30}, True), ({"runsIn": "report", "permission": None}, {"task": "New work"}, True), ({}, {"name": "New name"}, False)])
+def test_changes_made_before_turning_off_are_marked_too(before, patch, marked):
+    """켜진 채 고친 뒤 까닭을 적어 끄면, 까닭만 보고 다시 켜지 않게 카드가 지금 설정도 보인다."""
+    chat_engine.routine_create({}, {**{key: value for key, value in {**BASE, **before}.items() if value is not None}, **CALLER, "ownerAgentId": "claude"})
+    authoring.turn("morning", True)
+    chat_engine.routine_update({}, "morning", {**CALLER, **patch})
+    chat_engine.routine_update({}, "morning", {**CALLER, "description": "Once a day"})
+    assert store.definition("morning")["enabled"] is True
+    chat_engine.routine_update({}, "morning", {**CALLER, "turnOff": "Pause"})
+    saved = store.definition("morning")
+    assert saved["turned_off"].get("changed", False) is marked and "edited" not in saved
+
+
+@pytest.mark.parametrize("seen", ["switch", "save", "approve"])
+def test_a_person_who_turned_it_on_saved_it_or_approved_it_has_seen_the_changes(seen):
+    running_in_chat()
+    chat_engine.routine_update({}, "morning", {**CALLER, "everyMinutes": 30})
+    assert store.definition("morning")["edited"] is True
+    if seen == "switch":
+        authoring.turn("morning", False)
+        authoring.turn("morning", True)
+    elif seen == "save":
+        authoring.update({**authoring.editable(store.definition("morning")), "name": "Mine"})
+    else:
+        approve(ask({"permission": "edits"}))
+    assert store.definition("morning")["enabled"] is True and "edited" not in store.definition("morning")
+    chat_engine.routine_update({}, "morning", {**CALLER, "turnOff": "Pause"})
+    assert "changed" not in store.definition("morning")["turned_off"]
+
+
 @pytest.mark.parametrize("reason", ["\u3164", "\u2800", "\u115f", "\u1160", "\uffa0", "\u0301" * 160, " \u2800\u0301 ", "\ufffc", "\u200d\u3000"],
                          ids=["hangul", "braille", "leading", "vowel", "halfwidth", "marks", "mixed", "object", "joiner"])
 def test_turn_off_needs_visible_text(reason):
@@ -1456,6 +1491,7 @@ def test_only_a_local_human_can_decide_even_with_policy_off(client, monkeypatch,
     remote = TestClient(own_computers._Asked(client.app, device), client=("127.0.0.1", 50001))
     preview = client.get(path, headers=owner, params=picked)
     assert preview.status_code == 200 and preview.json()["mark"] == seen
+    assert remote.get(URL).status_code == 403 and remote.get(path).status_code == 403
     for decision in ("approve", "decline"):
         target, body = f"{path}/{decision}", {"seen": seen}
         if picked and decision == "approve":
@@ -1566,3 +1602,64 @@ def test_turn_on_is_bound_even_if_the_routine_would_stay_on(root):
     with pytest.raises(requests.RequestError) as error:
         requests.approve(ident, card["mark"])
     assert error.value.status == 409 and files() == snapshot
+
+
+@pytest.mark.parametrize("picked", [None, {"permission": "edits", "runtime_seconds": 900}])
+def test_recheck_runs_inside_locks_and_writes_nothing_on_refusal(root, picked):
+    existing()
+    ident = ask({"permission": "auto", "limits": {"runtimeSeconds": 14400}})
+    card = requests.get(ident, picked=picked)
+    path = root / "config" / "setup-requests" / f"{ident}.json"
+    snapshot = [path.read_bytes(), *files()]
+    held = []
+
+    def refuse_approve():
+        # 정의 잠금과 대상 run.lock 둘 다 쥔 상태에서 첫 쓰기 직전에 불린다.
+        for lock_path in (storage.root() / "config/hermes-import.lock", store.path("state", "morning", "run.lock")):
+            with pytest.raises(TimeoutError):
+                with filelock.exclusive(lock_path, timeout=0):
+                    pass
+        held.append("approve")
+        raise PermissionError("withdrawn")
+
+    with pytest.raises(PermissionError, match="withdrawn"):
+        requests.approve(ident, card["mark"], picked=picked, recheck=refuse_approve)
+    assert held == ["approve"] and [path.read_bytes(), *files()] == snapshot
+    assert requests.get(ident)["state"] == "pending"
+
+    def refuse_decline():
+        with pytest.raises(TimeoutError):
+            with filelock.exclusive(storage.root() / "config/hermes-import.lock", timeout=0):
+                pass
+        held.append("decline")
+        raise PermissionError("withdrawn")
+
+    with pytest.raises(PermissionError, match="withdrawn"):
+        requests.decline(ident, recheck=refuse_decline)
+    assert held == ["approve", "decline"] and [path.read_bytes(), *files()] == snapshot
+    assert requests.get(ident)["state"] == "pending"
+
+
+def test_a_routine_shows_one_time_limit_here_there_and_in_its_request():
+    """다른 컴퓨터의 카드만 시간 제한을 늘 1시간으로 보였다. 사람은 그 글을 읽고 켠다."""
+    node = shutil.which("node")
+    if node is None:
+        stop = pytest.fail if os.environ.get("NABLA_REQUIRE_FRONTEND_TOOLS") else pytest.skip
+        stop("node 가 PATH 에 없다")
+    agent_authoring.create_routine({**BASE, "limits": {"runtimeSeconds": 14400}}, by="codex", origin=ORIGIN, now=NOW)
+    here = authoring.agent_view(store.definition("morning"))
+    there = away_cards._shown_routine("morning")["routine"]
+    asked = away_cards._shown_setup_request(ask({}), None)["request"]["after"]
+    script = """
+    import { readFileSync } from 'node:fs'
+    import { agentRoutineRows } from './frontend/src/lib/routinesCopy.js'
+    import { chatRoutine, chatSetup } from './frontend/src/lib/chatRoutine.js'
+    const [here, there, asked] = agentRoutineRows(JSON.parse(readFileSync(0, 'utf8')))
+    const card = (row) => chatRoutine(row).facts.find((fact) => fact.title === 'Time limit').text
+    const request = chatSetup(null, asked, [], {}, null).fields.find((field) => field.key === 'time_limit').after
+    console.log(JSON.stringify([card(here), card(there), request]))
+    """
+    shown = subprocess.run([node, "--input-type=module", "-e", script], cwd=REPO_ROOT, env=clean_env(),
+                           input=json.dumps([here, there, asked]), capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert shown.returncode == 0, shown.stderr
+    assert json.loads(shown.stdout) == ["4 hours"] * 3

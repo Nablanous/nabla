@@ -3,19 +3,16 @@
 // Primary path prefills a fresh Chat draft and focuses the composer WITHOUT auto-sending,
 // so the user can pick any model and effort level before pressing Enter.
 // The button beside it opens the existing manual setup form. The window asks one question and says nothing else.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ASSISTED_CREATE_SPEC,
-  isAssistedCreateAvailable,
   openAssistedCreateInChat,
-  subscribeAssistedCreate,
 } from '../features/chat/assistedCreateHandoff.js'
+import { useAssistedCreateAvailable } from '../lib/useAssistedCreateAvailable.js'
 import { IconChat } from './icons.jsx'
 import { Modal, ModalActions, ModalHeader, Notice } from './ui/index.js'
 
-export function useAssistedCreateAvailable() {
-  return useSyncExternalStore(subscribeAssistedCreate, isAssistedCreateAvailable, isAssistedCreateAvailable)
-}
+export { useAssistedCreateAvailable }
 
 export default function CreateWithAgentDialog({
   kind,

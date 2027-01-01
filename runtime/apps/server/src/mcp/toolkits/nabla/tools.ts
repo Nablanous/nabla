@@ -176,7 +176,7 @@ const SkillReadTool = Tool.make("nabla_skills_read", {
 const SkillSaveTool = Tool.make(NABLA_STUDIO_SAVE_TOOLS.skill, {
   ...shared,
   description:
-    "Save a reusable Studio skill for all workspace agents. Use a lowercase id, display name, description and Markdown instructions. Optionally attach to target_agent_id. Omit baseVersion to create privately. To edit, read first and use name as id, title as name, body as instructions and version as baseVersion. Never include secrets.",
+    "Save a reusable Studio skill for all workspace agents, unpublished. Search first: change the one that exists instead of adding another. Use a lowercase id, display name, description and Markdown instructions. Attach to target_agent_id only when asked. Omit baseVersion to create. To edit, read first and use name as id, title as name, body as instructions and version as baseVersion. Never include secrets.",
   parameters: NablaMcpSkillSaveInput,
   success: NablaSkillSaveResponse,
 })

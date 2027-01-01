@@ -8,13 +8,19 @@ const FRESH_MS = 30_000
 const keyOf = (service, name) => (service && name ? `${service}\n${name}` : '')
 const listeners = new Set()
 let pictures = new Map()
+let connections = new Map()
 let readAt = 0
 
 /** `callers` - 붙은 앱의 목록(`GET /api/connect/pc-home/callers`). 앱의 이름이 봇과 같으면 봇의 그림이다 */
 export function publishBotPictures(callers) {
   readAt = Date.now()
   pictures = new Map()
+  connections = new Map()
   for (const app of callers || []) {
+    if (app.id) {
+      const { service, name, picture } = app
+      connections.set(app.id, { service, name, picture, bots: app.bots?.map(({ name, picture }) => ({ name, picture })) })
+    }
     for (const { name, picture } of [...(app.bots || []), app]) {
       const key = keyOf(app.service, name)
       if (key && !pictures.has(key)) pictures.set(key, pictureUrl(picture))
@@ -44,4 +50,14 @@ export function useBotPicture(service, name) {
   const snapshot = () => pictures.get(key) || ''
   useEffect(() => { if (key) read() }, [key])
   return useSyncExternalStore(subscribe, snapshot, snapshot)
+}
+
+/** 한 앱의 봇끼리 그림을 빌리지 않는다. 이름은 메시지의 본문이 아니라 연결이 붙인 이름이다. */
+export function useBotCaller(id, name) {
+  const snapshot = () => connections.get(id) || null
+  useEffect(() => { if (id) read() }, [id])
+  const app = useSyncExternalStore(subscribe, snapshot, snapshot)
+  if (!app) return null
+  const bot = app.bots?.find((one) => one.name === name)
+  return { name, service: app.service, picture: bot ? bot.picture : app.name === name ? app.picture : null }
 }

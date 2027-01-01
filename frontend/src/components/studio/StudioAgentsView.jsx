@@ -18,30 +18,46 @@ import LibraryView, { useLibraryPick } from '../../features/studio/LibraryView.j
 import { isSpecialized } from '../../lib/agentCard.js'
 import { isStudioForm } from '../../lib/agentDetail.js'
 import { agentRuns, cardName, runsLine } from '../../lib/agentRuns.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { refreshRegistry } from '../../lib/liveData.js'
 import { studioError } from '../../lib/studioError.js'
 import { useDirtyGuard } from '../../lib/useDirtyGuard.js'
 
-/** 하네스 · 지식 파일 · 붙일 수 있는 서버. 보기를 열 때마다 다시 읽는다 - 그사이 CLI 를 깔았거나 서버를 더했을 수 있다 */
+const CATALOG_KEY = 'studio:harness-catalog'
+const specKey = (id) => (id ? `studio:harness-agent:${id}` : '')
+
+/** 하네스 · 지식 파일 · 붙일 수 있는 서버. 기억한 답을 바로 내고 보기를 열 때마다 뒤에서 다시 읽는다(D927) */
 function useCatalog(active) {
-  const [read, setRead] = useState({ catalog: null, error: null })
-  const load = () => api.studioHarnessCatalog().then((catalog) => setRead({ catalog, error: null }), (err) => setRead((now) => ({ ...now, error: studioError(err, { doing: 'load the options' }) })))
-  useEffect(() => { if (active) load() }, [active])
-  return { ...read, load }
+  const [read, setRead] = useState(() => ({ catalog: lastSeen.has(CATALOG_KEY) ? lastSeen.peek(CATALOG_KEY) : null, error: null }))
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setRead({ catalog: null, error: null })
+  }), [])
+  const load = (force = false) => lastSeen.read(CATALOG_KEY, () => api.studioHarnessCatalog(), { scopes: ['local'], force })
+    .then((catalog) => setRead({ catalog, error: null }), (err) => setRead((now) => ({ ...now, error: studioError(err, { doing: 'load the options' }) })))
+  useEffect(() => { if (active) void load(false) }, [active])
+  return { ...read, load: () => load(true) }
 }
 
-/** 폼이 고칠 편 - 목록의 판이 바뀌면 다시 읽는다. 폼이 지은 편이 아니면 읽지 않는다 */
+/** 폼이 고칠 편 - 기억한 답을 먼저 내고 목록의 판이 바뀌면 뒤에서 다시 읽는다(D927) */
 function useSpec(agent) {
   const id = agent && isStudioForm(agent) ? agent.id : null
-  const [read, setRead] = useState(null)          // { id, spec } | { id, error }
+  const key = specKey(id)
+  const [read, setRead] = useState(() => (key && lastSeen.has(key) ? { id, spec: lastSeen.peek(key) } : null))
   const [again, setAgain] = useState(0)
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setRead(null)
+  }), [])
   useEffect(() => {
     if (!id) return undefined
     let stale = false
-    api.studioHarnessAgent(id).then((spec) => { if (!stale) setRead({ id, spec }) }, (err) => { if (!stale) setRead({ id, error: studioError(err, { doing: 'open the agent' }) }) })
+    const k = specKey(id)
+    if (lastSeen.has(k)) setRead((cur) => (cur?.id === id ? cur : { id, spec: lastSeen.peek(k) }))
+    lastSeen.read(k, () => api.studioHarnessAgent(id), { scopes: ['local'], force: again > 0 })
+      .then((spec) => { if (!stale) setRead({ id, spec }) }, (err) => { if (!stale) setRead({ id, error: studioError(err, { doing: 'open the agent' }) }) })
     return () => { stale = true }
   }, [id, agent?.base_version, again])
-  return [read?.id === id ? read : null, () => { setRead(null); setAgain((n) => n + 1) }]
+  const current = read?.id === id ? read : (key && lastSeen.has(key) ? { id, spec: lastSeen.peek(key) } : null)
+  return [current, () => { setRead(null); setAgain((n) => n + 1) }]
 }
 
 /** Agent Hub 의 상세 - 그 안의 편집기들이 알리는 미저장 표시를 이 보기의 범위에 적는다 */

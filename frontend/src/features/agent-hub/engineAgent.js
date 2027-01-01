@@ -31,6 +31,10 @@ export const DEFAULT_CEILING = 'plan'
 const ASKS = 'ask'
 const HARNESS_CEILINGS = [ASKS, 'edits', 'full']
 const CEILING_NAME = { research: 'Read-only', ...CHAT_PERMISSIONS }
+const PERMISSION_WORDS = { ...CEILING_NAME, unenforced: 'Set by the agent itself' }
+
+/** 권한 키 → 화면의 낱말. 모르는 키는 '' */
+export const permissionWord = (key) => (typeof key === 'string' && Object.hasOwn(PERMISSION_WORDS, key) ? PERMISSION_WORDS[key] : '')
 
 /** 그 하네스(드라이버)에서 고를 수 있는 상한 - 화면의 칸 `[{value, label}]`, 좁은 것부터 */
 export const ceilingsOn = (harness) => (harness === ANTIGRAVITY ? HARNESS_CEILINGS : CEILINGS).map((value) => ({ value, label: CEILING_NAME[value] }))
@@ -53,7 +57,7 @@ export const engineTeamRowOf = (agents, teamId) => (Array.isArray(agents) ? agen
 // 가장 넓은 권한 - Nabla 의 상한(`permissionCeiling` - plan · research · edits · full, Agent Hub 의 목록 `owner_listing` 이 더한다)을 Chat 입력창의 권한 칸 이름으로
 // 읽는다(lib/chatPermission.js). 그 칸이 없는 옛 답은 엔진의 상한(계약 4.1 `runtimeModeCeiling`)으로 읽되, approval-required 는 서버(`chat_engine.CEILING_MODES`)가
 // plan · research 둘을 함께 보내는 값이라(그 둘의 Claude 에이전트는 편집 · 셸 도구가 아예 빠진다) "모든 동작을 묻는다" 로 읽으면 실제보다 넓게 말한다 - 그 줄은 뺀다.
-// 상한은 만든 뒤 바꿀 수 없어(PUT 은 enabled · delegatable 만 받는다) 읽기 전용 줄이다
+// 저장된 상한과 켜짐은 서버가 알려 준다
 const CEILING_PERMISSION = { 'auto-accept-edits': 'edits', 'full-access': 'full' }
 
 /** 상세의 Engine 구역이 스위치 아래에 보이는 사실 줄 `[{ key, label, value }]` - 기반 · 모델 · 가장 넓은 권한. 모르는 값의 줄은 빠진다. `computer` 는 로컬 모델이 지금 도는 컴퓨터다 */
@@ -221,7 +225,7 @@ export function formProblem(f, bases = [], maxSkills = 3) {
 
 /** 고친 칸이 있는가 - 닫기 전에 묻고 창을 닫을 때 잃는 것이 있다고 적는다(D492). 기반은 처음 고른 값이 있어 셈하지 않는다 */
 export const formDirty = (f) => Boolean(String(f?.name || '').trim() || String(f?.description || '').trim() || String(f?.soul || '').trim()
-  || (f?.skills || []).length || (f?.mcp || []).length || f?.model || f?.effort || f?.delegatable || f?.picture || (f?.ceiling && f.ceiling !== DEFAULT_CEILING))
+  || (f?.skills || []).length || (f?.mcp || []).length || f?.model || f?.effort || f?.picture || (f?.ceiling && f.ceiling !== DEFAULT_CEILING))
 
 /** `POST /api/engine/agents` 의 본문 - 계약 5절의 표에 없는 길이라 꼴은 서버가 정하고, 서버
  *  (`backend/chat_engine.py` 의 `create_agent`)는 모르는 칸을 거절한다. 지시문은 `instructions` 로 간다(서버가 soul 파일로 쓰고, 비면 soul 이 없다 - D699 2). `model` 은 카탈로그의
@@ -238,7 +242,6 @@ export function specializedBody(f) {
     skills: [...(f.skills || [])],
     ...(mcp.length ? { mcp } : {}),
     ...ceilingFields(f.ceiling),
-    delegatable: Boolean(f.delegatable),
     ...(f.face?.icon ? { profileIcon: f.face.icon, profileColor: f.face.color, profileHead: f.face.head } : {}),
   }
 }

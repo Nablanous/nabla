@@ -15,12 +15,11 @@
 // 빠져도 BODY 로 떨어지지 않는다. 홈은 돌아올 때 새로 그려지므로 떠날 때의 스크롤을 되돌리고 연 카드가 보이게 한다(초점은 스크롤하지 않는다).
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, apiFetch, detailText } from '../../api.js'
-import Agents from '../../tabs/Agents.jsx'
-import Team, { TeamForm } from '../../tabs/Team.jsx'
-import { teamRunWhyNot } from '../../components/team/TeamDetail.jsx'
-import AgentHubSetup from './AgentHubSetup.jsx'
+import Agents, { preloadAgentsExtras } from '../../tabs/Agents.jsx'
+import Team, { TeamForm, preloadTeamExtras } from '../../tabs/Team.jsx'
+import { teamRunWhyNot } from '../../components/team/teamRunWhyNot.js'
 import { HUB_CARD_GRID, HUB_FACE, HubCard, HubCardSkeletons, HubGrid } from './HubCards.jsx'
-import { ReadyTeamDialog, readyTeamCards, useReadyTeams } from './ReadyTeams.jsx'
+import { readyTeamCards, useReadyTeams } from './ReadyTeams.jsx'
 import CreateAgent from '../../components/studio/CreateAgent.jsx'
 import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import MoreButton from '../../components/layout/MoreButton.jsx'
@@ -28,12 +27,14 @@ import IconButton from '../../components/IconButton.jsx'
 import StateWord from '../../components/StateWord.jsx'
 import EmptyState from '../../components/EmptyState.jsx'
 import SearchField from '../../components/SearchField.jsx'
-import CreateWithAgentDialog, { useAssistedCreateAvailable } from '../../components/CreateWithAgentDialog.jsx'
 import ActivityIndicator from '../../components/ActivityIndicator.jsx'
 import Toast from '../../components/Toast.jsx'
 import { isAssistedCreateAvailable } from '../chat/assistedCreateHandoff.js'
 import { useAsk } from '../../components/AskBox.jsx'
 import { IconArrowLeft, IconChevronDown, IconFlask, IconFork, IconLayers, IconPencil, IconPlug, IconPlus, IconSearch, IconTrash, IconUpload, IconX } from '../../components/icons.jsx'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
+import { lazyComponent, onLazyComponentReady } from '../../lib/lazyComponent.jsx'
+import { useAssistedCreateAvailable } from '../../lib/useAssistedCreateAvailable.js'
 import { refreshRegistry, refreshTeams, useLiveTeams, useLiveRegistry } from '../../lib/liveData.js'
 import { teamModeLabel } from '../../lib/orchestration.js'
 import { isHiddenGroup } from '../../lib/groups.js'
@@ -50,10 +51,10 @@ import { useFocusHandoff } from '../marketplace/useFocusHandoff.js'
 import { lastRunsByTeam, teamFaces } from './teamCard.js'
 import ErrorState from '../../components/ui/ErrorState.jsx'
 import { useConnectHosts } from '../../lib/connectHosts.js'
+import AssistantAccess from './AssistantAccess.jsx'
 import OtherHub from './OtherHub.jsx'
 import HostSelector from '../../components/ui/HostSelector.jsx'
 import { Notice } from '../../components/ui/index.js'
-import AccountDependencyDialog from '../accounts/AccountDependencyDialog.jsx'
 import { orphanNoticeTitle } from '../accounts/accountDependencyModel.js'
 import { useAccountOrphans } from '../accounts/useAccountOrphans.js'
 import NewerModelsNotice from './NewerModels.jsx'
@@ -80,6 +81,24 @@ function DetailLoading() {
       </div>
     </div>
   )
+}
+
+// 누를 때만 열리는 Providers · 다른 컴퓨터 상세 · 만들기 창은 Agent Hub 첫 묶음에서 뺀다(D927)
+const DETAIL_LOADING = <DetailLoading />
+const AgentHubSetup = lazyComponent(() => import('./AgentHubSetup.jsx'), { fallback: DETAIL_LOADING })
+const OtherAgent = lazyComponent(() => import('./OtherAgent.jsx'), { fallback: DETAIL_LOADING })
+const ReadyTeamDialog = lazyComponent(() => import('./ReadyTeamDialog.jsx'))
+const CreateWithAgentDialog = lazyComponent(() => import('../../components/CreateWithAgentDialog.jsx'))
+const AccountDependencyDialog = lazyComponent(() => import('../accounts/AccountDependencyDialog.jsx'))
+
+export function preloadHubExtras() {
+  return [
+    AgentHubSetup.preload,
+    ...preloadTeamExtras(),
+    ...preloadAgentsExtras(),
+    OtherAgent.preload,
+    ReadyTeamDialog.preload,
+  ]
 }
 
 // 묶음 머리 - 제목 한 줄이다(개수는 싣지 않는다 - 카드가 보인다)
@@ -109,7 +128,12 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   const [returned, setReturned] = useState(null)            // 방금 닫은 보기의 열쇠 - 그 카드가 접힌 줄에 있으면 묶음을 펴 둔다
   const connect = useConnectHosts()
   const [otherId, setOtherId] = useState(null)              // 고른 다른 컴퓨터. 이 화면만의 고름이라 늘 이 PC(null)로 시작한다(D888)
+  const [olderAgent, setOlderAgent] = useState(null)        // 새 상세 라우트를 모르는 옛 판 컴퓨터의 작은 창 신호(D923)
   const other = connect.hosts.find((host) => host.id === otherId && !host.isSelf)
+  const otherDirty = useRef(false)
+  // 연 카드의 컴퓨터가 목록에서 빠졌다(연결을 지웠거나 로그아웃했다) - 읽을 곳이 없으니 홈으로 돌아간다
+  const otherGone = selection?.kind === 'other-agent' && !other
+  useEffect(() => { if (otherGone) { otherDirty.current = false; setSelection(null) } }, [otherGone])  // eslint-disable-line react-hooks/exhaustive-deps
   const orphans = useAccountOrphans(active && !selection && !other)
   const rootRef = useRef(null)
   const homeRef = useRef(null)
@@ -163,6 +187,9 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
     homeScroll.current = null
   }, [selection])
   const handoff = useFocusHandoff({ active, fallback: focusTarget })
+  // 지연 불러온 상세·Providers 가 준비된 같은 커밋에서 초점 안전망이 새 제목을 잡게 한다(D927)
+  const [, setLazyTick] = useState(0)
+  useEffect(() => (active ? onLazyComponentReady(() => setLazyTick((n) => n + 1)) : undefined), [active])
 
   const setSelection = (next) => {
     if (selectionRef.current?.kind === 'providers' && next?.kind !== 'providers') loginWatch.settleOutstanding()
@@ -183,9 +210,9 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
     if (!same && selection?.kind === 'advanced' && next?.kind !== 'advanced' && advancedGuard.current) {
       return Boolean(await advancedGuard.current(extraDirty))
     }
-    const dirty = Boolean(extraDirty || (!same && (partsRef.current?.isDirty?.() || canvasScope.dirty())))
+    const dirty = Boolean(extraDirty || (!same && (partsRef.current?.isDirty?.() || otherDirty.current || canvasScope.dirty())))
     if (dirty && !(await askConfirm('Discard unsaved changes?', { confirmLabel: 'Discard', danger: true }))) return false
-    if (!same) partsRef.current?.clearDirty?.()
+    if (!same) { partsRef.current?.clearDirty?.(); otherDirty.current = false }
     return true
   }
   // 열기 - 같은 것이면 그대로, 다른 것이면 미저장 확인을 지난다. 도착지는 확인을 지난 뒤에 적는다(확인 창이 뜬 그림에서 초점을 가져가지 않게)
@@ -216,7 +243,7 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
     seen.current.homeRequest = homeRequest
     const open = selectionRef.current
     if (!open) return
-    const unsaved = Boolean(partsRef.current?.isDirty?.() || canvasScope.dirty() || (open.kind === 'advanced' && advancedGuard.current))
+    const unsaved = Boolean(partsRef.current?.isDirty?.() || otherDirty.current || canvasScope.dirty() || (open.kind === 'advanced' && advancedGuard.current))
     if (!unsaved) { setSelection(null); return }
     if (homeRequest.ask) confirmLeave(null).then((ok) => { if (ok) setSelection(null) })
   }, [homeRequest])  // eslint-disable-line react-hooks/exhaustive-deps
@@ -262,11 +289,17 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
   const faces = useMemo(() => teamFaces(shownTeams, roster || []), [shownTeams, roster])
   const { rows: readyTeams, loaded: readyTeamsLoaded } = useReadyTeams(active, teams.rows)
   const readyTeamsReady = readyTeamsLoaded || Boolean(teams.error && !teams.rows)
-  const [lastRuns, setLastRuns] = useState(null)
+  const LAST_RUNS_KEY = 'hub:last-runs'
+  const [lastRuns, setLastRuns] = useState(() => (lastSeen.has(LAST_RUNS_KEY) ? lastSeen.peek(LAST_RUNS_KEY) : null))
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setLastRuns(null)
+  }), [])
   useEffect(() => {
     if (!active) return undefined
     let stale = false
-    api.recentRuns(200).then((rows) => { if (!stale) setLastRuns(lastRunsByTeam(rows)) }).catch(() => { if (!stale) setLastRuns(null) })
+    lastSeen.read(LAST_RUNS_KEY, () => api.recentRuns(200).then(lastRunsByTeam), { scopes: ['local'], force: true })
+      .then((rows) => { if (!stale) setLastRuns(rows) })
+      .catch(() => { if (!stale && !lastSeen.has(LAST_RUNS_KEY)) setLastRuns(null) })
     return () => { stale = true }
   }, [active, teamsNonce])
   // 연 팀이 사라졌다(다른 창에서 지웠다) - 홈으로 돌리고, 숨긴 채 남긴 그 화면도 거둔다
@@ -386,7 +419,8 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
       if (assistedCreate) setAssistedTeam(true)
       else openManualTeam()
     }
-    const openProviders = () => choose({ kind: 'providers', id: null })
+    // 홈에서 고른 컴퓨터의 Providers 를 연다(D883). 이 PC 면 넘기는 것이 없다
+    const openProviders = () => choose({ kind: 'providers', id: null, computer: other ? { hostId: other.id } : null })
     const headerMenu = [
       { id: 'new-team', label: 'New team', testId: 'agents-team-new', onSelect: openNewTeam },
       { id: 'import-team', label: 'Import team…', testId: 'agents-team-import', onSelect: () => importRef.current?.click() },
@@ -428,6 +462,11 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
           </div>
         </div>
       )
+    } else if (kind === 'other-agent' && other) {
+      detailView = <OtherAgent key={`${other.deviceId}:${selection.id}`} host={other} agentId={selection.id} twin={Boolean(selection.twin)}
+        visible={hubVisible} onBack={goHome} onOpenChat={engineOn ? onOpenChat : null}
+        onDirtyChange={(dirty) => { otherDirty.current = dirty }}
+        onOlder={(id) => { otherDirty.current = false; setOlderAgent({ deviceId: other.deviceId, id, nonce: Date.now() }); setSelection(null) }} />
     } else if (kind && kind !== 'team') {
       detailView = parts.detail || <DetailLoading />
     }
@@ -453,10 +492,10 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
               )}
               <div className={`flex min-w-0 flex-wrap items-center justify-end gap-2 @max-md:gap-0 ${searchOpen ? 'max-sm:ml-auto' : 'ml-auto'}`}>
                 {!searchOpen && <IconButton label="Search" icon={IconSearch} size="md" onClick={openSearch} data-testid="agent-hub-search" />}
-                {!other && <button type="button" className="btn-secondary shrink-0" onClick={openProviders} data-testid="agent-hub-connect-open" data-hub-item="providers">
+                <button type="button" className="btn-secondary shrink-0" onClick={openProviders} data-testid="agent-hub-connect-open" data-hub-item="providers">
                   <IconPlug size={16} />
                   <span className="@max-md:sr-only">Providers</span>
-                </button>}
+                </button>
                 {!other && onShowStudio && (
                   <button type="button" className="btn-secondary shrink-0" onClick={onShowStudio} title="Workflows, tools, skills and apps" data-testid="agent-hub-studio">
                     <IconLayers size={16} />
@@ -482,7 +521,8 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
             {/* 좌우 20px 는 머리(`.pane-header`)의 틈과 같다(D710) - 머리의 제목과 묶음 제목이 한 선에 선다 */}
             <div ref={homeRef} className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-10" data-testid="agent-hub-overview">
               {other ? (
-                <OtherHub key={other.id} host={other} visible={hubVisible} needle={needle} onOpenChat={engineOn ? onOpenChat : null} />
+                <OtherHub key={other.id} host={other} visible={hubVisible} needle={needle} onOpenChat={engineOn ? onOpenChat : null}
+                  olderAgent={olderAgent} onOpenAgent={(agent, meta) => choose({ kind: 'other-agent', id: agent.id, computer: other.id, twin: meta?.twin })} />
               ) : <div className="flex w-full max-w-[1600px] flex-col gap-6">
                 {orphans.total > 0 && (
                   <Notice
@@ -553,10 +593,8 @@ export default function AgentHub({ active = true, agentsRequest = 0, homeRequest
 
                     {!parts.loading && readyTeamsReady && parts.personalOn && parts.personalReady && parts.personalRows.length > 0 && (
                       <section className="flex flex-col gap-1" aria-labelledby="personal-agents-heading-title">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <SectionTitle id="personal-agents-heading-title" testId="personal-agents-heading" title="Personal Agents" />
-                          <HostSelector compact align="end" openInChatOnRemoteSelect testId="personal-agents-host-selector" />
-                        </div>
+                        <SectionTitle id="personal-agents-heading-title" testId="personal-agents-heading" title="Personal Agents" />
+                        <AssistantAccess active={active} />
                         <div className={HUB_CARD_GRID} data-testid="personal-agents">{parts.personalRows}</div>
                       </section>
                     )}

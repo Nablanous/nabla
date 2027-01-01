@@ -23,14 +23,28 @@ function routineValues(row, { roster = [], teams = [], projects = [], driverOf =
   return { owner, said, project, folder: clonePath(record), mode, model }
 }
 
+function decisionFields({ condition, condition_display: tool }) {
+  return {
+    condition: tool?.name || condition?.tool,
+    sends: condition && `${condition.path || 'Fixed text'} → ${tool?.destination || 'Unavailable'}`,
+    fixed_text: condition?.text,
+    equals: condition?.equals,
+  }
+}
+
 export function chatRoutine(row, names) {
   const { owner, said, project, mode, model } = routineValues(row, names)
   const { definition } = row
   const { chat } = definition
+  const { condition, sends, fixed_text, equals } = decisionFields(definition)
   const facts = [
     [owner.kind === 'team' ? 'Agent team' : 'Agent', owner.name],
     ['Task', said.task],
     ['Schedule', said.schedule],
+    ['Decision', condition],
+    ['Sends', sends],
+    ['Fixed text', fixed_text],
+    ['Equals', equals],
     ['Mode', mode],
     ['Model', model],
     ['Permission', said.permission],
@@ -44,6 +58,7 @@ export function chatRoutine(row, names) {
     name: routineTitle(row),
     owner,
     when: routineWhen(row), permission: said.permission || mode || (definition.network === true ? 'Read-only with web access' : 'Read-only'), task: said.task || '',
+    ...(condition && { condition, sends }),
     turnedOff: turnedOffBy(row, names),
     on: row.enabled, running: Boolean(row.activeRun), next: row.next_run || null, threadId: row.thread || null,
     facts: facts.flatMap(([title, text]) => (text ? [{ title, text }] : [])),
@@ -65,6 +80,7 @@ function settings(row, values) {
     task: said.task, schedule, permission: said.permission || mode || 'Read-only',
     time_limit: timeLimitText(limits?.runtime_seconds ?? TIME_LIMIT),
     web: said.web,
+    ...decisionFields(def),
     webhook: isWebhook(trigger) ? rules.join('\n') || 'All requests' : '',
     missed: trigger.kind === 'schedule' ? (trigger.missed === 'skip' ? 'Skip' : 'Run the latest') : '',
     project: [project, values.folder || (project !== def.project_id && def.project_id)].filter(Boolean).join(' · '),

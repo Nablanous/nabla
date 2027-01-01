@@ -15,6 +15,7 @@ import type {
   NablaToolCheckRequest,
   RuntimeMode,
 } from "@nabla-engine/contracts";
+import type { ComponentType } from "react";
 
 import type { NablaApp, NablaAppConnections, NablaAppTarget } from "../connectApps/appConnections";
 import type { AgentPicture, NablaHostSource } from "../native/host";
@@ -56,6 +57,11 @@ export interface NablaBuilder {
    * card shows one that is missing. A tool Nabla doesn't know is left out. Missing in an older host.
    */
   readonly tools?: (ids: ReadonlyArray<string>) => BuilderSource<ReadonlyArray<ExpertTool>>;
+  /** Only the name and recipient of the pinned Studio tool. Absent on older hosts. */
+  readonly decisionTool?: (ref: {
+    readonly tool: string;
+    readonly version: string;
+  }) => BuilderSource<{ readonly name: string; readonly destination: string }>;
   readonly agentChanges?: {
     readonly preview: (plan: AgentChangePlan) => BuilderSource<AgentChangeResult>;
     readonly decide: (
@@ -72,11 +78,8 @@ export interface NablaBuilder {
   ) => Promise<NablaAgentRegistration>;
   /** 등록 응답을 놓친 경우 동일한 에이전트가 저장됐는지 읽기만 한다. */
   readonly matchesAgent?: (agent: NablaBuildAgent, model: AgentModel) => Promise<boolean>;
-  /**
-   * Leaves out the team's workflow, which is its own save. `opens` are the members that the card
-   * said will work for other agents: Nabla turns on their Allow delegation before it saves the team.
-   */
-  readonly saveTeam: (team: NablaBuildTeamInput, opens?: ReadonlyArray<string>) => Promise<void>;
+  /** The team's workflow is saved separately. */
+  readonly saveTeam: (team: NablaBuildTeamInput) => Promise<void>;
   readonly saveWorkflow: (workflow: PlannedWorkflow) => Promise<void>;
   /** 저장 응답 전에 탭이 닫히면 같은 ID에 실제로 같은 계획이 저장됐는지 확인한다. */
   readonly matchesStructure?: (plan: NablaBuildTeamInput | PlannedWorkflow) => Promise<boolean>;
@@ -86,6 +89,14 @@ export interface NablaBuilder {
    * Missing in an older host.
    */
   readonly saveTool?: (tool: NablaToolCheckRequest) => Promise<void>;
+  readonly providerLogo?: ComponentType<{ readonly provider: string; readonly size: number }>;
+  readonly decisionProviders?: () => Promise<
+    ReadonlyArray<{
+      readonly provider: string;
+      readonly model: string;
+      readonly destination: string;
+    }>
+  >;
   readonly saveEval: (item: NablaBuildEval) => Promise<void>;
   readonly attachEval: (
     item: NablaBuildEval,
@@ -221,6 +232,8 @@ export interface SavedBuild {
     readonly after: ReadonlyArray<string>;
     /** On a step that checks an earlier one, which does its work again until it passes. */
     readonly sendBack?: NablaBuildStep["sendBack"];
+    readonly decision?: NablaBuildStep["decision"];
+    readonly when?: NablaBuildStep["when"];
     /** What the person is asked before the step runs. */
     readonly approval?: NablaBuildStep["approval"];
   }>;

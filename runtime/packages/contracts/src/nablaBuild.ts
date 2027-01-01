@@ -5,6 +5,7 @@ import * as Struct from "effect/Struct";
 import {
   isNablaLabelText,
   NablaMcpToolSaveInput,
+  NablaDecisionDefinition,
   NablaProfileIcon,
   NablaProfileColor,
   NablaProfileHead,
@@ -109,10 +110,16 @@ const newTool = Schema.Struct({
   model: tool.model,
 });
 
-export const NablaBuildTool = Schema.Struct({
+const buildToolFields = {
   id: NewId,
   name: line(40),
   description: line(200),
+  baseVersion: Schema.optional(line(64)).annotate({
+    description: "The saved tool's `version`, to change that tool. Default: a new tool.",
+  }),
+};
+const codeTool = Schema.Struct({
+  ...buildToolFields,
   code: text(12_000),
   tests: Schema.Array(
     Schema.Struct({
@@ -124,23 +131,21 @@ export const NablaBuildTool = Schema.Struct({
       tolerance: Schema.optional(Schema.Finite),
     }),
   ).check(Schema.isMinLength(2), Schema.isMaxLength(12)),
-  baseVersion: Schema.optional(line(64)).annotate({
-    description: "The saved tool's `version`, to change that tool. Default: a new tool.",
-  }),
 });
+export const NablaBuildTool = Schema.Union([
+  codeTool,
+  Schema.Struct({ ...buildToolFields, decision: NablaDecisionDefinition }),
+]);
 export type NablaBuildTool = typeof NablaBuildTool.Type;
 
 /** What Studio saves for a tool from a card. */
-export const studioToolOf = ({
-  code,
-  baseVersion,
-  ...fields
-}: NablaBuildTool): NablaToolCheckRequest => ({
-  ...fields,
-  ...(baseVersion === undefined ? {} : { baseVersion }),
-  operation: "script",
-  expression: code,
-});
+export function studioToolOf(input: NablaBuildTool): NablaToolCheckRequest {
+  const { id, name, description, baseVersion } = input;
+  const fields = { id, name, description, ...(baseVersion === undefined ? {} : { baseVersion }) };
+  return "decision" in input
+    ? { ...fields, operation: "decision", decision: input.decision }
+    : { ...fields, operation: "script", expression: input.code, tests: input.tests };
+}
 
 export const NablaBuildToolsInput = Schema.Struct({
   question: line(120),
@@ -239,9 +244,6 @@ export const NablaBuildAgent = Schema.Struct({
   }),
   apps: Schema.optional(Schema.Array(Schema.Struct({ id: line(64), name: line(40) }))).annotate({
     description: "Selected `nabla_apps_list` ids and names only.",
-  }),
-  delegatable: Schema.optional(Schema.Boolean).annotate({
-    description: "Other agents may hand it work. A team member needs true.",
   }),
   check: Schema.optional(
     Schema.Struct({
@@ -395,6 +397,20 @@ export const NablaBuildStep = Schema.Struct({
   agent: AgentId,
   name: line(48),
   task: text(4_000),
+  decision: Schema.optional(
+    Schema.Struct({
+      tool: line(128),
+      version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+      input: Schema.Literals(["query", "handoff"]),
+      equals: Schema.optional(line(128)),
+    }),
+  ).annotate({
+    description:
+      "Call the saved Decision tool attached to this agent instead of prompting it. Copy its version from nabla_tools_read. For a choice, equals is the yes option.",
+  }),
+  when: Schema.optional(Schema.Literals(["yes", "no", "unsure"])).annotate({
+    description: "Run on this answer from the single Decision step in after. Defaults to yes.",
+  }),
   after: Schema.optional(Schema.Array(line(32))).annotate({
     description: "Earlier step ids whose answers it gets. Default: the step before it.",
   }),

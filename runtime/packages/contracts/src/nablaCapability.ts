@@ -156,7 +156,6 @@ export const NablaBuildCapabilityInput = Schema.Struct({
       description: agent.description,
       instructions: agent.instructions,
       access: agent.access,
-      delegatable: agent.delegatable,
     }),
   ),
   model: agent.model,

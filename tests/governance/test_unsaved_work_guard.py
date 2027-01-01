@@ -81,6 +81,7 @@ def test_the_registered_forms_are_the_ones_we_decided_on():
         # Studio › Agents 안의 Agent Hub 상세(D769) - 그 안의 편집기(위의 TextFileEditor 따위)가 알리는 표시를 보기의 범위에 옮겨 적을 뿐이라 Save 는 그 편집기가 낸다
         "components/studio/StudioAgentsView.jsx": 1,
         "features/agent-hub/connect/ApiKeyConnect.jsx": 1,  # Providers · Settings › API keys 의 키 칸 - Save 없음(키는 사람이 누를 때만 키링에 넣는다)
+        "features/agent-hub/connect/DecisionLimit.jsx": 1,  # Settings › API keys › Daily limit - Save 없음(비용 한도는 해당 칸에서 직접 저장한다)
         # Providers 의 계정 목록에서 여는 폴더 폼 초안(D884) - Save 없음(계정 등록은 사람이 Register account 를 누를 때만, 반쯤 채운 계정을 대신 들이지 않는다)
         "features/agent-hub/connect/ConnectSettings.jsx": 1,
         # Providers › Advanced(설치된 도구 목록)의 Change folder 폼 초안(D746) - Save 없음(폴더 바꾸기는 사람이 누를 때만)

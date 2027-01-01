@@ -530,6 +530,43 @@ describe('how the card reads and what it presses', () => {
     }
   })
 
+  test('a lost decision answer settles when the fresh read already has that state', async () => {
+    let state = 'pending'
+    const source = await followSetup(async () => view({ state }))
+    const card = source.current()
+    globalThis.__routines.approveSetup = async () => { throw new TypeError('Failed to fetch') }
+    await assert.rejects(source.decide(card, 'approve'))
+    assert.equal(source.current().state, 'pending')
+    globalThis.__routines.approveSetup = async () => { state = 'applied'; throw Object.assign(new Error('boom'), { status: 500 }) }
+    await source.decide(source.current(), 'approve')
+    assert.deepEqual(source.current(), { state: 'applied' })
+    assert.deepEqual(sent, [['commit', MONDAY.id, true]])
+    off()
+
+    const declineId = 'sur_' + 'b'.repeat(32)
+    let declineState = 'pending'
+    globalThis.__routines.setupRequest = async () => view({ id: declineId, state: declineState })
+    const declining = routineCards.setup(declineId, MONDAY.id, 'chat-1')
+    off = declining.subscribe(() => {})
+    await settle()
+    globalThis.__routines.declineSetup = async () => { declineState = 'declined'; throw new TypeError('Failed to fetch') }
+    await declining.decide(declining.current(), 'decline')
+    assert.deepEqual(declining.current(), { state: 'declined' })
+    off()
+
+    const conflictId = 'sur_' + 'c'.repeat(32)
+    let conflictState = 'pending'
+    globalThis.__routines.setupRequest = async () => view({ id: conflictId, state: conflictState })
+    const conflicted = routineCards.setup(conflictId, MONDAY.id, 'chat-1')
+    off = conflicted.subscribe(() => {})
+    await settle()
+    globalThis.__routines.approveSetup = async () => {
+      conflictState = 'applied'
+      throw Object.assign(new Error('Already decided'), { status: 409 })
+    }
+    await assert.rejects(conflicted.decide(conflicted.current(), 'approve'))
+  })
+
   test('the card follows the Routine, and stands still while nothing changed', async () => {
     const source = await watch('monday_check')
     const { name, owner, on } = source.current()

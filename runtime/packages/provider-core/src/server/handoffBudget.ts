@@ -1,12 +1,13 @@
-import type {
-  ChatAttachment,
-  ModelSelection,
-  OrchestrationV2ThreadProjection,
-  ThreadTokenUsageSnapshot,
-  OrchestrationV2ContextHandoff,
-  OrchestrationV2HistoricalMessage,
-  OrchestrationV2ProviderThread,
-  OrchestrationV2TurnItem,
+import {
+  nablaOrgMessageFrame,
+  type ChatAttachment,
+  type ModelSelection,
+  type OrchestrationV2ThreadProjection,
+  type ThreadTokenUsageSnapshot,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2HistoricalMessage,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2TurnItem,
 } from "@nabla-engine/contracts";
 
 import * as Config from "effect/Config";
@@ -96,11 +97,17 @@ export function attachmentTokenAllowance(attachments: ReadonlyArray<ChatAttachme
 }
 
 // Stored history is mostly prose and tool output, about four UTF-8 bytes per token.
+const BYTES_PER_TOKEN = 4;
+
 export function estimateTextTokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text) / 4);
+  return Math.ceil(Buffer.byteLength(text) / BYTES_PER_TOKEN);
 }
 
-// One UTF-8 byte per token keeps the new turn and imported history pessimistic.
+export function handoffByteCap(tokenCap: number): number {
+  return Math.min(HANDOFF_BYTE_CAP, tokenCap * BYTES_PER_TOKEN);
+}
+
+// Still reserve one byte per remaining token when the native window is the tighter limit.
 export function handoffBudget(input: {
   readonly tokenCap: number;
   readonly userText: string;
@@ -122,12 +129,30 @@ export function handoffBudget(input: {
   const workReserve = Math.min(Math.max(16_000, Math.ceil(window / 4)), Math.ceil(window / 2));
   return Math.max(
     0,
-    Math.min(
-      input.tokenCap,
-      // Cap imported history only; adapters own attachment transport limits.
-      HANDOFF_BYTE_CAP,
-      window - native - current - workReserve,
-    ),
+    Math.min(handoffByteCap(input.tokenCap), window - native - current - workReserve),
+  );
+}
+
+const HANDOFF_COMMAND_OUTPUT_CHARS = 2_000;
+
+// Keep the verdict at the end of a command without splitting a surrogate pair.
+export function limitCommandOutput(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type !== "command_execution" || item.output === undefined) return item;
+  if (item.output.length <= HANDOFF_COMMAND_OUTPUT_CHARS) return item;
+  const tail = item.output.slice(-HANDOFF_COMMAND_OUTPUT_CHARS).replace(/^[\uDC00-\uDFFF]/u, "");
+  return { ...item, output: `[truncated]\n${tail}` };
+}
+
+function isAutomatedPrompt(item: Extract<OrchestrationV2TurnItem, { type: "user_message" }>) {
+  // Terminal chat and both kinds of organization mail arrive as (user, server).
+  return (
+    item.createdBy !== "user" ||
+    item.scheduledTaskId !== undefined ||
+    item.idleCompaction !== undefined ||
+    item.workflowScript === true ||
+    item.senderThreadId !== undefined ||
+    item.linkedSender !== undefined ||
+    nablaOrgMessageFrame(item)?.from != null
   );
 }
 
@@ -171,6 +196,7 @@ export function historicalMessage(
     providerThreadId: item.providerThreadId,
     status: item.status,
     kind: item.type,
+    ...(item.type === "user_message" && isAutomatedPrompt(item) ? { automatedPrompt: true } : {}),
   };
 }
 
@@ -269,9 +295,25 @@ export function selectHistory(input: {
     selected.add(index);
     remaining -= cost;
   };
-  tryAdd(messages.findLastIndex((message) => message.role === "user"));
-  tryAdd(messages.findLastIndex((message) => message.role === "assistant"));
-  tryAdd(messages.findIndex((message) => message.role === "user"));
+  const isPrompt = (message: OrchestrationV2HistoricalMessage) => message.kind === "user_message";
+  const isTyped = (message: OrchestrationV2HistoricalMessage) =>
+    isPrompt(message) && !message.automatedPrompt;
+  const isConversation = (message: OrchestrationV2HistoricalMessage) =>
+    isSaid(message.kind) || message.kind === "error";
+
+  // A task may start with an automated brief. Keep it behind the person's goal and correction.
+  tryAdd(messages.findLastIndex(isTyped));
+  tryAdd(messages.findIndex(isTyped));
+  tryAdd(messages.findLastIndex(isPrompt));
+  tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
+  tryAdd(messages.findIndex(isPrompt));
+  tryAdd(messages.findLastIndex((message) => !isConversation(message)));
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (isTyped(messages[index]!)) tryAdd(index);
+  }
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (isConversation(messages[index]!)) tryAdd(index);
+  }
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
   const omittedItemIds = messages
     .filter((_, index) => !selected.has(index))

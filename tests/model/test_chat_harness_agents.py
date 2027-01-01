@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from backend import (app_connections, app_delivery, audit, availability, chat_engine, chat_engine_apps, chat_engine_leads, chat_engines, chat_harness_agents,
-                     engine_threads, harness_acp, permissions, roster, spend_chat_engine, storage, tasks)
+                     engine_threads, harness_acp, permissions, roster, spend_chat_engine, tasks)
 from backend.chat_engine import EngineError
 from backend.ready_teams import add as adding
 from backend.ready_teams.fit import Fit, fit
@@ -134,7 +134,7 @@ FLASH, PRO = "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-
 ONLY_YOU = {"code": "unsupported_base", "message": "Only you can start a chat with this agent for now."}
 ORIGIN = "http://127.0.0.1:8000"
 PERSON_ONLY = {"code": "not_delegatable", "message": "Only a person can start Bug hunter.",
-               "hint": "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet."}
+               "hint": "This provider bills your API key. Start it yourself in Chat."}
 
 
 @pytest.fixture
@@ -278,7 +278,7 @@ def test_teams_and_routines_run_it_but_a_team_in_chat_cannot_hand_it_work(pc):
     build(permissionCeiling="edits")
     assert availability._cli_declaration_block(roster.model_entry(roster.get_agent("bug_hunter"))) == ""
     members = chat_engine_leads._Members({}, {"bug_hunter": chat_engine.find("bug_hunter")})
-    assert members.target({"id": "n", "agent_ref": "bug_hunter"}, {}, None)[2] == "only a person can start it for now"
+    assert members.target({"id": "n", "agent_ref": "bug_hunter"}, {}, None)[2] == "only a person can start it because it uses their API key"
     view = chat_engine_leads._lead_view({"id": "lead", "agent_ref": "bug_hunter"}, {}, {row["id"]: row for row in roster.model_rows()},
                                         {"bug_hunter": chat_engine.find("bug_hunter")})
     assert view["structural"] == chat_engine_leads._unsupported_lead()
@@ -388,14 +388,13 @@ def test_an_agent_moves_to_deepseek_and_back(pc):
     assert (back["baseDriver"], back["model"], back.get("harness"), back["refusal"]) == ("claudeAgent", "claude-opus-5-5", None, None)
 
 
-def test_an_agent_that_takes_work_from_others_says_so_before_it_moves(pc):
-    """옮기면 다른 에이전트의 일을 받지 못하게 된다 - 조용히 빼지 않는다."""
-    chat_engine.create_agent({"name": "Bug hunter", "baseAgent": "claude", "instructions": "You find bugs.", "delegatable": True})
-    before = roster.get_agent("bug_hunter")
+def test_moving_to_a_persons_key_stops_delegation_even_with_legacy_true(pc):
+    chat_engine.create_agent({"name": "Bug hunter", "baseAgent": "claude", "instructions": "You find bugs."})
+    chat_engine.write_setting("bug_hunter", delegatable=True)
+    assert chat_engine.owner_view("bug_hunter")["delegatable"] is True
+    moved = chat_engine.set_switches("bug_hunter", {"baseAgent": "deepseek", "model": FLASH})
+    assert moved["harness"] == "dsh" and moved["delegatable"] is False
     with pytest.raises(EngineError) as refused:
-        chat_engine.set_switches("bug_hunter", {"baseAgent": "deepseek", "model": FLASH})
+        chat_engine.set_switches("bug_hunter", {"delegatable": True})
     assert (refused.value.status, refused.value.code) == (409, "not_delegatable")
-    assert refused.value.message == "DeepSeek can't take work from other agents yet. Turn off Allow delegation first, or choose another provider"
-    assert roster.get_agent("bug_hunter") == before and storage.root()
-    chat_engine.set_switches("bug_hunter", {"delegatable": False})
-    assert chat_engine.set_switches("bug_hunter", {"baseAgent": "deepseek", "model": FLASH})["harness"] == "dsh"
+    assert chat_engine.owner_view("bug_hunter")["delegatable"] is False

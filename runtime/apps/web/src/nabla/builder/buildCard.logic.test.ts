@@ -1,11 +1,10 @@
 import {
   MessageId,
+  studioToolOf,
   NABLA_HARNESS_DRIVER,
-  NablaInstanceId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ManagedPolicySummary,
-  type NablaEngineAgent,
   type OrchestrationV2TurnItem,
 } from "@nabla-engine/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -23,7 +22,6 @@ import {
   answerTo,
   buildCallOf,
   type ChatModel,
-  closedMembers,
   evalIdFor,
   flowColumns,
   flowLinks,
@@ -35,10 +33,11 @@ import {
   placePicked,
   replyPrefix,
   resolveAgentPlacement,
-  stepsInOrder,
 } from "./buildCard.logic";
 import { ASK_PREFIX, AWAY_PREFIX, hideBuilderTurnFolds } from "./buildItem";
-import type { BuilderBase } from "./builderHost";
+import type { BuilderBase, NablaBuilder } from "./builderHost";
+import { saveTeam } from "./capabilityActions";
+import { stepsInOrder } from "./stepsInOrder";
 
 const base = (id: string, driver: string, ready: boolean, models: Array<string>): BuilderBase => ({
   id,
@@ -88,6 +87,29 @@ describe("buildCallOf", () => {
       input,
       output,
     }) as OrchestrationV2TurnItem;
+
+  it("keeps false, zero and unsure on Decision cards, without asking to run examples", () => {
+    for (const [type, expectValue] of [
+      ["predicate", false],
+      ["score", 0],
+      ["choice", null],
+    ]) {
+      const decision = {
+        provider: "sample",
+        model: "sample-model",
+        question: "A bug?",
+        type,
+        threshold: 0.8,
+        options: type === "predicate" ? [] : ["Low", "High"],
+        examples: [{ input: "Crashes", expect: expectValue }],
+      };
+      const tool = { id: "bug", name: "Bug", description: "Sort issues", decision };
+      const call = buildCallOf(item("nabla_build_tools", { question: "Create?", tools: [tool] }));
+      if (call?.tool !== "nabla_build_tools" || !call.input.tools[0])
+        throw new Error("No tool card");
+      expect(studioToolOf(call.input.tools[0])).toEqual({ ...tool, operation: "decision" });
+    }
+  });
 
   it("reads a call the way the server did", () => {
     const team = {
@@ -433,14 +455,6 @@ describe("placeAgent & resolveAgentPlacement", () => {
         connect: { id: "dsh", name: "DeepSeek", driver: NABLA_HARNESS_DRIVER },
       },
     };
-    const takesNoWork = {
-      ok: false,
-      blocked: {
-        reason: "person_only",
-        title: "DeepSeek agents can't work for other agents yet",
-        action: "agents",
-      },
-    };
 
     it("builds there under every name of it and of its models, also with DeepSeek's key saved", () => {
       for (const bases of [
@@ -464,18 +478,19 @@ describe("placeAgent & resolveAgentPlacement", () => {
       }
     });
 
-    it("uses the key for what DeepSeek can't do in Chat yet, unless the plan names the harness", () => {
+    it("ignores the old delegation flag when choosing between the harness and an API key", () => {
       const plan = { provider: "deepseek", model: "deepseek-flash" };
       const handedWork = { ...plan, delegatable: true };
       for (const harness of [deepseek, unconnected]) {
         const both = [claude, harness, key];
-        expect(place(both, handedWork)).toMatchObject(onKey("deepseek-flash"));
+        expect(place(both, handedWork)).toEqual(place(both, plan));
         expect(place(both, { ...plan, model: "deepseek-r9" })).toMatchObject(onKey("deepseek-r9"));
-        expect(placePicked(both, handedWork, "deepseek-v4-pro", chat)).toMatchObject(
-          onKey("deepseek-v4-pro"),
+        expect(placePicked(both, handedWork, "deepseek-v4-pro", chat)).toEqual(
+          placePicked(both, plan, "deepseek-v4-pro", chat),
         );
         for (const named of [{ provider: "dsh" }, { provider: "deepseek", model: pro }]) {
-          expect(place(both, { ...named, delegatable: true })).toEqual(takesNoWork);
+          const legacy = { ...named, delegatable: true };
+          expect(place(both, legacy)).toEqual(place(both, named));
         }
       }
       expect(
@@ -520,10 +535,8 @@ describe("placeAgent & resolveAgentPlacement", () => {
           placement: { base: "claude", model: "opus-5.5" },
         });
       }
-      // Work from other agents needs the key itself, which the person gives in Agent Hub.
-      expect(
-        place([claude, deepseek, noKey], { provider: "deepseek", delegatable: true }),
-      ).toMatchObject({ blocked: { reason: "key_missing" } });
+      const legacy = { provider: "deepseek", delegatable: true };
+      expect(place([claude, deepseek, noKey], legacy)).toEqual(onHarness(flash));
     });
 
     it("comes up by itself only where the chat runs on it, or where nothing else is ready", () => {
@@ -533,11 +546,10 @@ describe("placeAgent & resolveAgentPlacement", () => {
       expect(place(bases, {}, acp(pro))).toEqual(onHarness(pro));
       // Another coding agent shares the driver, which doesn't make its chat one on DeepSeek.
       expect(place(bases, {}, acp("kimi-k3"))).toMatchObject({ placement: { base: "claude" } });
-      expect(place(bases, { delegatable: true }, acp(pro))).toMatchObject({
-        placement: { base: "claude" },
-      });
+      const legacy = { provider: undefined, delegatable: true };
+      expect(place(bases, legacy, acp(pro))).toEqual(onHarness(pro));
       expect(place([deepseek], {})).toEqual(onHarness(flash));
-      expect(place([deepseek], { delegatable: true })).toEqual(takesNoWork);
+      expect(place([deepseek], legacy)).toEqual(onHarness(flash));
       expect(place([unconnected], {})).toMatchObject({ blocked: { reason: "no_base" } });
     });
   });
@@ -783,40 +795,25 @@ it("names an eval after what it is for, in an id Nabla accepts", () => {
   expect(evalIdFor("a".repeat(64), "b".repeat(32))).toMatch(/^[a-z0-9_]{1,64}$/u);
 });
 
-it("names the members a team opens to work, which are neither its lead nor refused", () => {
-  const agent = (agentId: string, rest: Partial<NablaEngineAgent> = {}): NablaEngineAgent => ({
-    agentId,
-    instanceId: NablaInstanceId.make(`nabla-${agentId}`),
-    name: agentId,
-    description: "",
-    accentColor: null,
-    baseDriver: "claudeAgent",
-    homePath: null,
-    model: null,
-    allowedModels: [],
-    effort: null,
-    runtimeModeCeiling: "auto-accept-edits",
-    delegatable: false,
-    enabled: true,
-    builtIn: false,
-    revision: 1,
-    refusal: null,
-    ...rest,
-  });
-  const agents = [
-    agent("lead"),
-    agent("closed"),
-    agent("open", { delegatable: true }),
-    agent("refused", { refusal: { code: "disabled", message: "Turn on Use in chat." } }),
-    agent("elsewhere"),
-  ];
-  const members = ["lead", "closed", "open", "refused", "claude"].map((id) => ({
-    agent: id,
-    role: id,
-  }));
-  expect(closedMembers({ lead: "lead", members }, agents).map(({ name }) => name)).toEqual([
-    "closed",
-  ]);
+it("saves a team with all its members without requesting changes to any of them", async () => {
+  const team = {
+    id: "editors",
+    name: "Editors",
+    goal: "Review drafts",
+    lead: "lead",
+    members: ["lead", "closed", "open", "refused", "claude"].map((agent) => ({
+      agent,
+      role: agent,
+    })),
+  };
+  const calls: unknown[][] = [];
+  const builder = {
+    saveTeam: async (...args) => {
+      calls.push(args);
+    },
+  } as NablaBuilder;
+  await saveTeam(builder, team);
+  expect(calls).toEqual([[{ ...team, mode: "dynamic" }]]);
 });
 
 describe("flowColumns", () => {
@@ -853,6 +850,25 @@ describe("flowColumns", () => {
     expect(ids([step("cad"), step("cost", []), step("join", ["cad", "cost"])])).toEqual([
       ["cad", "cost"],
       ["join"],
+    ]);
+  });
+
+  it("runs the step behind a decision on its yes unless it says another answer", () => {
+    const sort = {
+      ...step("sort"),
+      decision: { tool: "bug", version: "0".repeat(64), input: "query" as const },
+    };
+    const steps = [
+      sort,
+      step("fix"),
+      { ...step("reply", ["sort"]), when: "no" as const },
+      step("report", ["fix", "reply"]),
+    ];
+    expect(stepsInOrder(steps).map(({ when }) => when)).toEqual([
+      undefined,
+      "yes",
+      "no",
+      undefined,
     ]);
   });
 });

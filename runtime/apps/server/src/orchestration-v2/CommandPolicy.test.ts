@@ -223,6 +223,26 @@ it.each([
   );
 });
 
+it("queues what the composer sends while a turn runs beside the conversation", () => {
+  const projection = dispatchProjection(baseCapabilities);
+  const beside = {
+    ...projection,
+    runs: projection.runs.map((run) => ({ ...run, besideConversation: true as const })),
+  };
+  const deliver = (deliveryIntent: "auto" | "steer" | "restart") =>
+    CommandPolicy.resolveMessageDispatchIntent(
+      beside,
+      { type: "start_immediately" },
+      deliveryIntent,
+    );
+  assert.deepEqual(deliver("auto"), { type: "queue_after_active" });
+  // The composer's default for a running turn.
+  assert.deepEqual(deliver("steer"), { type: "queue_after_active" });
+  assert.deepEqual(deliver("restart"), { type: "restart_active", targetRunId: activeRunId });
+  const named = { type: "steer_active", targetRunId: activeRunId } as const;
+  assert.deepEqual(CommandPolicy.resolveMessageDispatchIntent(beside, named), named);
+});
+
 // regression: #26695 an interrupt-restart steer cancels Copilot's background agents
 it("queues a steer for a provider that cannot steer either way", () => {
   const projection = dispatchProjection(

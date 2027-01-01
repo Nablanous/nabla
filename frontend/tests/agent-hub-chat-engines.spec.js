@@ -295,8 +295,12 @@ for (const scheme of ['light', 'dark']) {
 
     test('a sign-in the server is still checking is asked again until the answer is here', async ({ page }) => {
       let answered = false
-      await openHub(page, { roster: [KIMI, REVIEWER], statuses: { ...STATUSES, kimi: { installed: true, logged_in: null, checking: true, login_available: true } } })
-      await page.route('**/api/registry/roster/kimi/status*', (route) => (answered ? route.fulfill({ json: { id: 'kimi', ...SIGNED_IN } }) : route.fallback()))
+      await openHub(page, {
+        roster: [KIMI, REVIEWER],
+        statuses: (id) => (id === 'kimi'
+          ? (answered ? SIGNED_IN : { installed: true, logged_in: null, checking: true, login_available: true })
+          : STATUSES[id]),
+      })
       const setup = await openProviders(page)
       const row = setup.getByTestId('connect-pick-sub-kimi').locator('.list-row-meta')
       await expect(row).toHaveText('Checking')

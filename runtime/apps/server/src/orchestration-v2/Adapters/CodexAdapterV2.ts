@@ -12,6 +12,7 @@ import {
   getCodexTurnAccumulator,
   accumulateCodexTurnTokenUsage,
   completeCodexTurnTokenUsage,
+  runningCodexTurnTokenUsage,
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
 import type { ManagedServerProvider } from "@nabla-engine/provider-core/server/snapshot";
@@ -52,6 +53,7 @@ import { SKILL_MENTION_PATTERN } from "@nabla-engine/shared/composerInlineTokens
 import { AgentScope } from "@nabla-engine/shared/AgentScope";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { LIVE_INSTALL_MCP_SERVER_NAMES } from "@nabla-engine/shared/nablaIdentity";
+import { lowerAgentProcessPriority } from "@nabla-engine/shared/nablaProcessPriority";
 import {
   COMPUTER_USE_TOOL_SOURCE,
   dynamicToolSurface,
@@ -2057,12 +2059,10 @@ function redactCodexProtocolValue(value: unknown): unknown {
       return "[REDACTED]";
     }
     const trimmed = value.trim();
-    if (
-      !(
-        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))
-      )
-    ) {
+    if (!(
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    )) {
       return value;
     }
     try {
@@ -2135,6 +2135,7 @@ export const layerAppServerClientFactory: Layer.Layer<
               }),
           ),
         );
+        lowerAgentProcessPriority(handle.pid);
         // Its shells carry each thread's NABLAENGINE_THREAD_ID, so port discovery reads listeners' threads.
         yield* Effect.acquireRelease(Effect.sync(portDiscovery.trackAgent), (release) =>
           Effect.sync(release),
@@ -2570,7 +2571,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const reroutedThreads = new Set<string>();
         const reportedTurnModel = (nativeThreadId: string, nativeTurnId: string) => {
           const rerouted = reroutedTurnModels.get(nativeTurnId);
-          reroutedTurnModels.delete(nativeTurnId);
           if (rerouted !== undefined) return rerouted;
           return reroutedThreads.has(nativeThreadId)
             ? undefined
@@ -5604,6 +5604,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             const now = yield* DateTime.now;
+            // A restart closes this turn from its last stored state, so that state carries its usage.
+            const turnTokenUsage = runningCodexTurnTokenUsage(
+              usageStateForThread(payload.threadId),
+              payload.turnId,
+              reportedTurnModel(payload.threadId, payload.turnId),
+            );
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -5626,6 +5632,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   payload.tokenUsage,
                   DateTime.formatIso(now),
                 ),
+                ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
               },
             });
           }).pipe(Effect.orDie),
@@ -7675,6 +7682,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
                   (activation !== undefined && !activation.stopped));
               const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
+              reroutedTurnModels.delete(input.nativeTurnId);
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
                 providerThreadId: input.context.providerThread.id,

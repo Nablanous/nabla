@@ -165,10 +165,11 @@ ROUTES = (
     Route("POST", "/api/connections/{conn_id}/handoffs", "path", ("handoffs",), "conn_id"),
     # 받는 쪽의 받아들이기 · 거절, 보낸 쪽의 거두기(D741 `respond_handoff`) - 같은 연결 묶음 · 같은 구역
     Route("POST", "/api/connections/{conn_id}/handoffs/{handoff_id}/respond", "path", ("handoffs",), "conn_id"),
-    # 에이전트 목록 · 등록 · 일 맡기기 · PC Home 잇기(D754)와 계정 · 컴퓨터의 맥락(D870) — `agents` 묶음(workspace_overview · agents_list · agent_create · agent_invoke · pc_pair)
+    # 에이전트 목록 · 등록 · 팀 만들기 · 일 맡기기 · PC Home 잇기(D754 · D926)와 계정 · 컴퓨터의 맥락(D870) — `agents` 묶음(workspace_overview · agents_list · agent_create · team_create · agent_invoke · pc_pair)
     Route("GET", "/api/connections/{conn_id}/overview", "path", ("agents",), "conn_id"),
     Route("GET", "/api/connections/{conn_id}/agents", "path", ("agents",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/agents", "path", ("agents",), "conn_id"),
+    Route("POST", "/api/connections/{conn_id}/agents/teams", "path", ("agents",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/agents/invoke", "path", ("agents",), "conn_id"),
     Route("POST", "/api/connections/{conn_id}/agents/pc", "path", ("agents",), "conn_id"),
     # 코딩 스레드(D761) — `threads` 묶음(thread_agents · thread_list · thread_start · thread_get · thread_send · thread_archive · thread_stop). 경로의 연결 id 로 묶고, 허락한

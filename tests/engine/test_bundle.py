@@ -128,6 +128,63 @@ def test_export_layout_and_referenced_only(roots):
         assert ids == {"test-api", "test-cli"}  # id 참조 + tier(mid) 멤버, unused 제외
 
 
+@pytest.fixture
+def teams_with_creator():
+    maker = {"connection": "conn_test", "name": "Test Assistant"}
+    parent = {"meta": {**STRUCT["meta"], "created_by": maker},
+              "graph": {"nodes": [{"id": "a", "kind": "org", "org_ref": "child"}],
+                        "edges": [], "final_output": "a"}, "policy": {}}
+    child = {"meta": {**STRUCT["meta"], "id": "child", "created_by": maker},
+             "graph": {"nodes": [{"id": "b", "model": {"id": "test-api"}, "role_prompt": "think"}],
+                       "edges": [], "final_output": "b"}, "policy": {}}
+    return parent, child
+
+
+def test_export_drops_created_by_only_from_bundle(roots, teams_with_creator):
+    src, _, use = roots
+    use(src)
+    originals = {}
+    for team in teams_with_creator:
+        path = storage.structures_dir() / f"{team['meta']['id']}.json"
+        originals[path] = json.dumps(team).encode()
+        path.write_bytes(originals[path])
+
+    with zipfile.ZipFile(io.BytesIO(bundle.build_bundle_zip("alpha"))) as zf:
+        for member in ("structure.json", "structures/child.json"):
+            meta = json.loads(zf.read(member))["meta"]
+            assert "created_by" not in meta
+            assert "stats" not in meta
+    for path, original in originals.items():
+        assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_import_drops_created_by(roots, teams_with_creator, dry_run):
+    _, dst, use = roots
+    use(dst)
+    parent, child = teams_with_creator
+    entries = _valid_bundle_entries(format_version=2)
+    entries["structure.json"] = json.dumps(parent)
+    entries["structures/child.json"] = json.dumps(child)
+
+    result = bundle.import_bundle_zip(_zip(entries), dry_run=dry_run)
+    assert "created_by" not in json.dumps(result)
+    if not dry_run:
+        for sid in ("alpha", "child"):
+            saved = json.loads((storage.structures_dir() / f"{sid}.json").read_bytes())
+            assert "created_by" not in saved["meta"]
+
+
+def test_a_team_an_assistant_made_is_the_same_team_when_its_file_comes_back(roots, teams_with_creator):
+    """파일에는 만든 비서가 없고 이 PC 의 원본에는 있다 - 다른 팀으로 읽으면 하위 팀이 하나 더 생긴다."""
+    src, _, use = roots
+    use(src)
+    for team in teams_with_creator:
+        (storage.structures_dir() / f"{team['meta']['id']}.json").write_bytes(json.dumps(team).encode())
+    preview = bundle.import_bundle_zip(bundle.build_bundle_zip("alpha"), dry_run=True)
+    assert preview["nested"] == [{"id": "child", "exists": True, "identical": True}]
+
+
 def test_export_unknown_structure(roots):
     src, _, use = roots
     use(src)

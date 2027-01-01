@@ -9,6 +9,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@nabla-engine/contracts";
+import { isBesideConversation } from "@nabla-engine/shared/nablaSideWakes";
 import {
   restoreSubagentBodies,
   restoreTurnItemBodies,
@@ -389,7 +390,8 @@ export function applyOrchestrationV2ProjectionEvent(
         ...base,
         thread:
           event.payload.appThreadId === base.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
+          !isQueuedProviderThreadPlaceholder(event.payload) &&
+          !isBesideConversation(event.payload, base.runs)
             ? { ...base.thread, activeProviderThreadId: event.payload.id }
             : base.thread,
         providerThreads: upsertEntity(base.providerThreads, event.payload),

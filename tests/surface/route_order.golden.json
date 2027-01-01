@@ -56,6 +56,102 @@
     "/api/structures/{structure_id}/review"
   ],
   [
+    "POST",
+    "/api/agent-catalog/{harness_id}/accounts"
+  ],
+  [
+    "PUT",
+    "/api/agent-catalog/accounts/{agent_id}/enabled"
+  ],
+  [
+    "PUT",
+    "/api/agent-catalog/accounts/{agent_id}/config_dir"
+  ],
+  [
+    "PUT",
+    "/api/agent-catalog/accounts/{agent_id}/name"
+  ],
+  [
+    "GET",
+    "/api/registry/setup"
+  ],
+  [
+    "GET",
+    "/api/registry/prompts"
+  ],
+  [
+    "POST",
+    "/api/registry/roster/{agent_id}/models"
+  ],
+  [
+    "GET",
+    "/api/registry/roster/statuses"
+  ],
+  [
+    "GET",
+    "/api/registry/roster/{agent_id}/status"
+  ],
+  [
+    "PUT",
+    "/api/registry/roster/{agent_id}/yolo"
+  ],
+  [
+    "GET",
+    "/api/registry/roster/{agent_id}/inventory"
+  ],
+  [
+    "GET",
+    "/api/registry/roster/{agent_id}/instructions"
+  ],
+  [
+    "GET",
+    "/api/registry/roster/{agent_id}/settings"
+  ],
+  [
+    "PUT",
+    "/api/registry/roster/{agent_id}/inventory/servers/{name}"
+  ],
+  [
+    "PUT",
+    "/api/registry/roster/{agent_id}/inventory/plugins/{plugin_id}"
+  ],
+  [
+    "POST",
+    "/api/registry/roster/{agent_id}/inventory/check"
+  ],
+  [
+    "POST",
+    "/api/registry/roster/{agent_id}/probe"
+  ],
+  [
+    "POST",
+    "/api/registry/roster/{agent_id}/login"
+  ],
+  [
+    "POST",
+    "/api/registry/roster/{agent_id}/logout"
+  ],
+  [
+    "POST",
+    "/api/agent-catalog/{harness_id}/setup"
+  ],
+  [
+    "GET",
+    "/api/agent-catalog/{harness_id}/version"
+  ],
+  [
+    "GET",
+    "/api/agent-catalog"
+  ],
+  [
+    "PUT",
+    "/api/agent-catalog/{harness_id}/enabled"
+  ],
+  [
+    "PUT",
+    "/api/agent-catalog/default"
+  ],
+  [
     "GET",
     "/api/registry/models"
   ],
@@ -174,98 +270,6 @@
   [
     "PUT",
     "/api/registry/roster/{agent_id}/picture"
-  ],
-  [
-    "POST",
-    "/api/agent-catalog/{harness_id}/accounts"
-  ],
-  [
-    "PUT",
-    "/api/agent-catalog/accounts/{agent_id}/enabled"
-  ],
-  [
-    "PUT",
-    "/api/agent-catalog/accounts/{agent_id}/config_dir"
-  ],
-  [
-    "PUT",
-    "/api/agent-catalog/accounts/{agent_id}/name"
-  ],
-  [
-    "GET",
-    "/api/registry/setup"
-  ],
-  [
-    "GET",
-    "/api/registry/prompts"
-  ],
-  [
-    "POST",
-    "/api/registry/roster/{agent_id}/models"
-  ],
-  [
-    "GET",
-    "/api/registry/roster/{agent_id}/status"
-  ],
-  [
-    "PUT",
-    "/api/registry/roster/{agent_id}/yolo"
-  ],
-  [
-    "GET",
-    "/api/registry/roster/{agent_id}/inventory"
-  ],
-  [
-    "GET",
-    "/api/registry/roster/{agent_id}/instructions"
-  ],
-  [
-    "GET",
-    "/api/registry/roster/{agent_id}/settings"
-  ],
-  [
-    "PUT",
-    "/api/registry/roster/{agent_id}/inventory/servers/{name}"
-  ],
-  [
-    "PUT",
-    "/api/registry/roster/{agent_id}/inventory/plugins/{plugin_id}"
-  ],
-  [
-    "POST",
-    "/api/registry/roster/{agent_id}/inventory/check"
-  ],
-  [
-    "POST",
-    "/api/registry/roster/{agent_id}/probe"
-  ],
-  [
-    "POST",
-    "/api/registry/roster/{agent_id}/login"
-  ],
-  [
-    "POST",
-    "/api/registry/roster/{agent_id}/logout"
-  ],
-  [
-    "POST",
-    "/api/agent-catalog/{harness_id}/setup"
-  ],
-  [
-    "GET",
-    "/api/agent-catalog/{harness_id}/version"
-  ],
-  [
-    "GET",
-    "/api/agent-catalog"
-  ],
-  [
-    "PUT",
-    "/api/agent-catalog/{harness_id}/enabled"
-  ],
-  [
-    "PUT",
-    "/api/agent-catalog/default"
   ],
   [
     "GET",
@@ -1182,6 +1186,10 @@
   [
     "PUT",
     "/api/automations/routines/{ident}/enabled"
+  ],
+  [
+    "POST",
+    "/api/automations/routines/{ident}/decision"
   ],
   [
     "POST",
@@ -2321,6 +2329,22 @@
   ],
   [
     "GET",
+    "/api/assistant-work"
+  ],
+  [
+    "POST",
+    "/api/assistant-work/{work_id}/forwarded"
+  ],
+  [
+    "POST",
+    "/api/assistant-work/{work_id}/withdraw"
+  ],
+  [
+    "PUT",
+    "/api/assistant-work/assistants/{address}"
+  ],
+  [
+    "GET",
     "/api/connections/{conn_id}/handoffs"
   ],
   [
@@ -2406,6 +2430,10 @@
   [
     "POST",
     "/api/connections/{conn_id}/agents"
+  ],
+  [
+    "POST",
+    "/api/connections/{conn_id}/agents/teams"
   ],
   [
     "POST",
@@ -2896,6 +2924,10 @@
     "/api/connect/pc-home/main"
   ],
   [
+    "DELETE",
+    "/api/connect/pc-home/apps/{app_id}"
+  ],
+  [
     "PUT",
     "/api/connect/pc-home/notice"
   ],
@@ -2997,6 +3029,14 @@
   ],
   [
     "GET",
+    "/api/connect/assistant-access"
+  ],
+  [
+    "PUT",
+    "/api/connect/assistant-access"
+  ],
+  [
+    "GET",
     "/api/connect/pc-home/callers"
   ],
   [
@@ -3054,6 +3094,10 @@
   [
     "GET",
     "/api/agent-hub"
+  ],
+  [
+    "GET",
+    "/api/agent-hub/agents/{agent_id}"
   ],
   [
     "GET",
@@ -3117,7 +3161,31 @@
   ],
   [
     "GET",
+    "/api/chat-cards/setup-requests/{ident}"
+  ],
+  [
+    "POST",
+    "/api/chat-cards/setup-requests/{ident}/approve"
+  ],
+  [
+    "POST",
+    "/api/chat-cards/setup-requests/{ident}/decline"
+  ],
+  [
+    "GET",
     "/api/chat-cards/providers"
+  ],
+  [
+    "GET",
+    "/api/chat-cards/routines"
+  ],
+  [
+    "POST",
+    "/api/chat-cards/routines/{ident}/off"
+  ],
+  [
+    "GET",
+    "/api/chat-cards/waiting"
   ],
   [
     "GET",

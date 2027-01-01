@@ -12,6 +12,25 @@ import { attachBlock, onlySkills, reasonText, skillByFile, skillLabel } from '..
 import { studioError } from '../../lib/studioError.js'
 import AttachedRow from './AttachedRow.jsx'
 
+/** 이미 읽은 후보 목록에서 하나 고르기 - 다른 컴퓨터의 스킬을 고를 때 이 PC 의 저장소를 읽지 않는다(D923) */
+export function SkillChoicesDialog({ choices = [], attached = [], max, title = 'Add skill', onPick, onClose, footer = null }) {
+  const full = attached.length >= max
+  const rows = choices.map((skill) => {
+    const held = attached.includes(skill.id)
+    const block = held ? '' : full ? `At most ${max} skills` : ''
+    return {
+      key: skill.id, name: skill.name || skill.id, about: skill.description, held, block, title: block || skill.description,
+      face: <ToolIcon name="skill" />, testId: `pick-skill-${skill.id}`,
+      text: [skill.id, skill.name, skill.description].filter(Boolean).join(' '),
+    }
+  })
+  return (
+    <PickDialog title={title} noun={['skill', 'skills']} testId="skill-picker" trail={`${attached.length}/${max}`} rows={rows}
+      emptyIcon={IconBook} emptyTitle="No skills in the library" footer={footer}
+      onPick={(row) => onPick(row.key)} onClose={onClose} />
+  )
+}
+
 export function SkillPickerDialog({ attached = [], max, title = 'Add skill', onPick, onClose, onOpenSkills = null }) {
   const lib = useLiveSkills(true)
   const rows = onlySkills(lib.skills)?.map((skill) => {

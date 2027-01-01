@@ -9,7 +9,7 @@ import { openStudioTeam } from './studio.js'
 import { test, expect } from './nablaTest.js'
 import { INSPECTOR } from './selectors.js'
 import { openAgentPage, openAgentTeams } from './agentHub.js'
-import { openAdvanced } from './agentsTab.js'
+import { openAdvanced, stubStatuses } from './agentsTab.js'
 import { pickProvider } from './frame.js'
 
 const API = process.env.NABLA_API_URL ?? 'http://localhost:8000'
@@ -248,8 +248,8 @@ test.describe('S10 build-canvas', () => {
       return route.fulfill({ response: res, json: [...(await res.json()), {
         id: 'dsh-fixture', interface: 'cli', adapter: 'external', command: 'dsh', cli_model: 'deepseek-v4-flash', submodels: ['deepseek-v4-flash'] }] })
     })
-    await page.route('**/api/registry/roster/dsh-fixture/status*', (route) => route.fulfill({
-      json: { id: 'dsh-fixture', runtime: 'dsh', installed: true, logged_in: null, key: 'not_needed', terminal: false, models_source: null } }))
+    await stubStatuses(page, (id) => (id !== 'dsh-fixture' ? undefined
+      : { id: 'dsh-fixture', runtime: 'dsh', installed: true, logged_in: null, key: 'not_needed', terminal: false, models_source: null }))
     await page.goto('/')
     await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
     await expect(page.getByTestId('agents-heading')).toBeVisible()

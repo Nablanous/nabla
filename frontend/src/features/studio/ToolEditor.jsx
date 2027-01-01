@@ -1,4 +1,4 @@
-// Studio › Tools 의 편집기(D769) - 상세와 같은 틀에서 고친다. 새 툴은 글 템플릿 · JSON 에서 꺼내기 · 등록한 MCP 서버의 툴 · 이 PC 의 모델(D768) 가운데 하나이고, 만든 뒤에는 종류가 바뀌지 않는다.
+// Studio › Tools 의 편집기(D769) - 상세와 같은 틀에서 고친다. 새 툴은 글 템플릿 · JSON 에서 꺼내기 · 등록한 MCP 서버의 툴 · 이 PC 의 모델(D768) · Decision(D921) 가운데 하나이고, 만든 뒤에는 종류가 바뀌지 않는다.
 // 코드 툴(D805)은 대화의 에이전트가 지으므로 여기서는 고치기만 한다 - 코드나 시험을 고치면 서버가 시험을 다시 돌리고, 어긋나면 저장하지 않는다.
 // 저장은 서버가 다시 잰다(studio_tools.save) - 여기 점검은 칸 바로 아래에 까닭을 세우려는 것이다.
 import { useEffect, useRef, useState } from 'react'
@@ -16,12 +16,15 @@ import LocalModelSelect from '../agent-hub/connect/LocalModelSelect.jsx'
 import { TOOL_LIMITS, canBeTool, nameOfRef, wordsOf } from '../agent-hub/connect/localModels.js'
 import { useLocalModels } from '../agent-hub/connect/useLocalModels.js'
 import { serverBlock } from '../agent-hub/toolChoices.js'
+import DecisionFields, { useDecisionApis } from './DecisionFields.jsx'
+import { decisionBody, decisionDraft, decisionProblems } from './decision.js'
 import { Checked, HeadFields, SaveRow } from './EditorParts.jsx'
 import { inputsOf, serverBody, serverName, testsOf, testsText, toolIdOf, toolProblems } from './library.js'
 
-const KINDS = [{ value: 'template', label: 'Text' }, { value: 'json_pointer', label: 'JSON' }, { value: 'mcp', label: 'MCP' }, { value: 'model', label: 'Model' }]
+const KINDS = [{ value: 'template', label: 'Text' }, { value: 'json_pointer', label: 'JSON' }, { value: 'mcp', label: 'MCP' }, { value: 'model', label: 'Model' }, { value: 'decision', label: 'Decision' }]
 const draftOf = (from) => ({
   name: from?.name || '', description: from?.description || '', icon: from?.icon || 'wrench', operation: from?.operation || 'template', expression: from?.expression || '', serverId: from?.serverId || '', toolName: from?.toolName || '',
+  decision: decisionDraft(from?.decision),
   model: from?.model || '', tests: from?.tests ? testsText(from.tests) : '',
 })
 
@@ -62,6 +65,10 @@ export default function ToolEditor({ tool = null, starter = null, taken = [], se
   const dirty = JSON.stringify(draft) !== JSON.stringify(first)
   useDirtyGuard({ label: `Studio · ${draft.name.trim() || 'New tool'}`, dirty })
 
+  const deciding = draft.operation === 'decision'
+  const setup = useDecisionApis(deciding)
+  const selected = setup.providers?.find((p) => p.provider === draft.decision.provider && p.model === draft.decision.model)
+  const [running, setRunning] = useState(false)
   const problems = tried ? toolProblems(draft) : {}
   const usable = (servers || []).filter((server) => serverBlock(server) === null)
   const server = usable.find((row) => row.id === draft.serverId)
@@ -70,12 +77,13 @@ export default function ToolEditor({ tool = null, starter = null, taken = [], se
   const inputs = draft.operation === 'template' ? inputsOf(draft.expression) : []
   const save = async () => {
     setTried(true)
-    if (Object.keys(toolProblems(draft)).length) return
+    if (Object.keys(toolProblems(draft)).length || (deciding && (!selected || Object.keys(decisionProblems(draft.decision)).length))) return
     setBusy(true); setError('')
     const mcp = draft.operation === 'mcp'
     const fields = {
       name: draft.name.trim(), description: draft.description.trim(), icon: draft.icon, operation: draft.operation,
       expression: mcp ? '' : draft.expression, serverId: mcp ? draft.serverId : null, toolName: mcp ? draft.toolName : null,
+      ...(deciding ? { decision: decisionBody(draft.decision) } : {}),
       ...(draft.operation === 'model' ? { model: draft.model } : {}),
       ...(draft.operation === 'script' ? { tests: testsOf(draft.tests) } : {}),
     }
@@ -107,10 +115,12 @@ export default function ToolEditor({ tool = null, starter = null, taken = [], se
       <div className="settings-group">
         {!tool && (
           <BoardRow title="Type" text>
-            <SegTabs label="Tool type" value={draft.operation} onChange={(operation) => set({ operation, expression: '', serverId: '', toolName: '', model: '' })}
+            <SegTabs stackNarrow={kinds.length > 4} size="sm" label="Tool type" value={draft.operation} onChange={(operation) => set({ operation, expression: '', serverId: '', toolName: '', model: '' })}
               options={kinds} testId="tool-type" />
           </BoardRow>
         )}
+        {deciding && <DecisionFields draft={draft.decision} onChange={(decision) => set({ decision })} setup={setup}
+          selected={selected} tried={tried} running={running} setRunning={setRunning} />}
         {draft.operation === 'template' && (
           <BoardRow title="Template" text>
             <Checked problem={problems.expression}>
@@ -170,7 +180,7 @@ export default function ToolEditor({ tool = null, starter = null, taken = [], se
         )}
       </div>
       <div ref={refused} className="scroll-mb-24 empty:hidden"><StudioError error={error} surface="card" /></div>
-      <SaveRow busy={busy} onCancel={onCancel} onSave={save} testId="tool-save" />
+      <SaveRow busy={busy} disabled={running || (deciding && (!setup.local || !setup.providers?.length))} onCancel={onCancel} onSave={save} testId="tool-save" />
     </DetailFrame>
   )
 }

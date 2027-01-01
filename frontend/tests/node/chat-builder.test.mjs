@@ -125,16 +125,22 @@ for (const status of [404, 503]) {
   })
 }
 
-test('a team lets the members its card named take work before it is saved, and is not saved when that fails', async () => {
+test('a team from an older card never changes its members, even when saving fails', async () => {
   const { chatBuilder } = await loadChatBuilder()
   const team = { id: 'editors', name: 'Editors', goal: 'Review', lead: 'codex', members: [{ agent: 'codex', role: 'Lead' }, { agent: 'editor', role: 'Reviewer' }] }
-  const world = (setAgent) => resetMocks({ api: { saveStructure: async (doc) => { calls.push(['saveStructure', doc.meta.id]) }, engine: { setAgent } } })
-  let { calls } = world(async (...args) => { calls.push(['setAgent', ...args]) })
-  await chatBuilder.saveTeam(team, ['editor'])
-  assert.deepEqual(calls, [['setAgent', 'editor', { delegatable: true }], 'refreshEngineAgents', ['saveStructure', 'editors']])
-  ;({ calls } = world(async () => { throw Object.assign(new Error('Editor is gone'), { status: 404 }) }))
-  await assert.rejects(chatBuilder.saveTeam(team, ['editor']), { cause: 'Editor is gone' })
-  assert.deepEqual(calls, [])
+  for (const fail of [false, true]) {
+    const { calls } = resetMocks({ api: {
+      saveStructure: async (doc) => {
+        calls.push(['saveStructure', doc.meta.id])
+        if (fail) throw Object.assign(new Error('Editor is gone'), { status: 404 })
+      },
+      engine: { setAgent: async (...args) => calls.push(['setAgent', ...args]) },
+    } })
+    const result = chatBuilder.saveTeam(team, ['editor'])
+    if (fail) await assert.rejects(result, { cause: 'Editor is gone' })
+    else await result
+    assert.deepEqual(calls, [['saveStructure', 'editors']])
+  }
 })
 
 test('chatBuilder.saveSkill registers a builder skill and refreshes Studio after the save', async () => {

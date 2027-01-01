@@ -399,6 +399,23 @@ test('opening a report saves only that report as read once it shows, the unread 
   }
 })
 
+test('a missing open report leaves only older news under it', async ({ page }) => {
+  const { report, conn, admin } = await seed(page, 'missing')
+  try {
+    const at = Date.parse(report.received_at)
+    const reports = [
+      { id: 'rpt_new', title: 'Newer report', received_at: new Date(at + 60000).toISOString() },
+      { id: 'rpt_old', title: 'Older report', received_at: new Date(at - 60000).toISOString() },
+    ]
+    await page.route('**/api/inbox/reports?sender=*', (route) => route.fulfill({ json: { reports, total: reports.length } }))
+    await openInbox(page)
+    await page.getByTestId('news-row').filter({ hasText: report.title }).click()
+    const detail = page.getByTestId('report-detail')
+    await expect(detail.getByTestId('report-title')).toHaveText(report.title)
+    await expect(detail.getByTestId('earlier-report')).toHaveText([/Older report/])
+  } finally { await cleanup(admin, report, [conn]) }
+})
+
 test('a sender has one row, and its earlier reports are under the open one', async ({ page }) => {
   const { id, report, conn, admin } = await seed(page, 'earlier')
   try {

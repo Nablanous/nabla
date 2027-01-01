@@ -737,7 +737,10 @@ def _synthesize_paired_account_profiles(
                 if isinstance(w, dict) and number(w.get("used_percent") if "used_percent" in w else w.get("percent")) is not None
             ]
             max_used = max(used_vals) if used_vals else 0.0
-            if acct_row.get("usage_limited") is True or max_used >= threshold:
+            # 조회의 401 은 빼지 않는다: 쉬던 계정의 낡은 토큰은 CLI 가 켜질 때 새로 받는다.
+            if (acct_row.get("usage_limited") is True
+                    or max_used >= threshold
+                    or agent_profiles._account_blocked(acct_row)):
                 continue
 
             rem = round(max(0.0, 100.0 - max_used), 1) if used_vals else 80.0
@@ -3164,6 +3167,8 @@ _POOL_DROP_MESSAGES: dict[tuple[str, str], str] = {
     ("policy_blocked", "cloud"): "Cloud agents run only when you name them",
     ("policy_blocked", "metered"): "Pay-per-use — allow metered seats in the route policy first",
     ("policy_blocked", "personal"): "Personal profile with its own memory and automatic approvals",
+    ("capacity_exhausted", "plan_inactive"): "Plan inactive",
+    ("capacity_exhausted", "account_refused"): "Access refused",
     ("capacity_exhausted", ""): "Usage limit reached",
     ("cannot_run", ""): "Cannot run yet — check this agent in Studio",
 }
@@ -3284,6 +3289,7 @@ def pool_cell_facts(
         "personal": personal,
         "capacity": {
             "state": str(cap.get("state") or "unknown"),
+            "why": cap.get("why") if isinstance(cap.get("why"), str) and cap.get("why") else None,
             "used_percent": number(top.get("used_percent")),
             "window": str(top.get("label")) if top.get("label") else None,
             "resets_at": next((str(w["resets_at"]) for w in windows if w.get("resets_at")), None),
@@ -3333,7 +3339,8 @@ def pool_drop_reason(
     if facts.get("personal"):
         return _out("policy_blocked", "personal")
     if (facts.get("capacity") or {}).get("state") == "exhausted":
-        return _out("capacity_exhausted")
+        cap_why = (facts.get("capacity") or {}).get("why")
+        return _out("capacity_exhausted", cap_why if cap_why in ("plan_inactive", "account_refused") else "")
     return None
 
 

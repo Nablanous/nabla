@@ -1,7 +1,7 @@
 {
   "name": "nabla-frontend",
   "private": true,
-  "version": "0.7.14",
+  "version": "0.7.15",
   "type": "module",
   "engines": {
     "node": "^20.19.0 || ^22.18.0 || >=24.11.0"
@@ -26,6 +26,7 @@
     "react-dom": "19.3.0",
     "react-markdown": "^9.0.1",
     "rehype-katex": "^7.0.1",
+    "remark-cjk-friendly": "2.3.5",
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0"
   },

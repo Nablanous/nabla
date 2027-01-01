@@ -2918,6 +2918,31 @@ describe("NablaThreadApi", () => {
     ),
   );
 
+  it.effect("stops the run the caller names only while it is the one at work", () =>
+    withApi(({ api, threads, folders }) =>
+      Effect.gen(function* () {
+        const { threadId, runId } = yield* api.create(
+          createRequest(folders, { message: { messageId: uuid(), text: "Run a while." } }),
+        );
+        const active = threads
+          .getThreadRecords(ThreadId.make(threadId), ["runs"])
+          .pipe(Effect.map(({ runs }) => ThreadManagement.latestActiveRun({ runs })?.id));
+        const other = { commandId: commandId(), stop: true, runId: "run:someone-else" };
+        expect(yield* refusalOf(api.interrupt(threadId, other))).toMatchObject({
+          code: "thread_not_interruptible",
+        });
+        expect(yield* active).toBe(runId);
+
+        const named = { commandId: commandId(), stop: true, runId: runId! };
+        const stopped = yield* api.interrupt(threadId, named);
+        expect(stopped.runId).toBe(runId);
+        expect(yield* active).toBeUndefined();
+        // Asked again after the run ended, the same command still answers.
+        expect((yield* api.interrupt(threadId, named)).runId).toBe(runId);
+      }),
+    ),
+  );
+
   it.effect("names a folder's project as Nabla's Workspace does, never over a person's name", () =>
     withApi(({ api, folders, bootstrapped, renamed }) =>
       Effect.gen(function* () {

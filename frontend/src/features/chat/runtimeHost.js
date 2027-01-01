@@ -42,9 +42,11 @@ const projects = store(null)
 const orgs = store(null)
 const orgMessages = store(null)
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const assistantThreads = store([], sameJson)
+export const setAssistantThreads = (ids) => assistantThreads.set(ids)
 const orgOffers = store([], sameJson)
 let connectOrgs = null
-const botChats = store([])
+export const botChats = store([])
 const channels = store(null, sameJson)
 const computers = store([], sameJson)
 const titlebar = store(NO_TITLEBAR, sameTitlebar)
@@ -75,7 +77,7 @@ const badges = {
 }
 
 // 런타임의 `/nabla/*` 페이지와 옆 칸에 놓을 Nabla 의 보기 - RuntimeChat 이 처음 읽힐 때 채운다(`provideRuntimeViews`). 런타임은 그릴 때마다 읽는다
-const views = { inbox: null, tasks: null, team: null, botChat: null, channel: null, channelHead: null, agentIcon: null, agentMark: null, assistantIcon: null, teamIcon: null, teamRun: null, threadRequests: null }
+const views = { inbox: null, tasks: null, team: null, botChat: null, channel: null, channelHead: null, agentIcon: null, agentMark: null, assistantIcon: null, teamIcon: null, teamRun: null, assistantWork: null, threadRequests: null }
 // 채팅 안의 빌더 카드가 읽고 저장하는 길 - RuntimeChat 이 놓는다(`provideRuntimeBuilder`). `builderThere(deviceId)` 는 본인의 다른 컴퓨터에서 도는 대화의 것이다(D886)
 let builder = null
 let builderThere = null
@@ -107,6 +109,7 @@ const host = Object.freeze({
   orgs,
   orgMessages,
   orgOffers,
+  assistantThreads,
   connectOrgs: (id) => { void connectOrgs?.(id) },
   botChats,
   channels,

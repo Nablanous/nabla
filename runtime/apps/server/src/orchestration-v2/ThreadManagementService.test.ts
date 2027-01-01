@@ -1077,6 +1077,8 @@ it.effect("waitForThread returns the cut run once its continuation is declined",
 
 it.effect.each([
   "live",
+  "beside",
+  "ordinary",
   "no-match",
   "no-match-clear",
   "no-session",
@@ -1140,9 +1142,16 @@ it.effect.each([
                   thread: {
                     id: threadId,
                     deletedAt: null,
-                    activeProviderThreadId: providerThreadId,
+                    activeProviderThreadId: state === "beside" ? "conversation" : providerThreadId,
                   },
-                  providerThreads: [providerThread],
+                  // Nabla: a turn beside the conversation waits for its own session's work.
+                  runs:
+                    state === "beside"
+                      ? [{ providerThreadId, besideConversation: true }]
+                      : state === "ordinary"
+                        ? [{ providerThreadId: "conversation" }]
+                        : [],
+                  providerThreads: [providerThread, { ...providerThread, id: "conversation" }],
                 } as unknown as OrchestrationV2ThreadProjection),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
@@ -1165,7 +1174,7 @@ it.effect.each([
           .pipe(Effect.result);
       }).pipe(Effect.provide(Layer.merge(layerTest, ThreadCommandExecutor.layer)));
 
-      if (state === "live") {
+      if (state === "live" || state === "beside" || state === "ordinary") {
         expect(result).toMatchObject({
           success: { matched: ["tests"], unmatched: ["finished"] },
         });

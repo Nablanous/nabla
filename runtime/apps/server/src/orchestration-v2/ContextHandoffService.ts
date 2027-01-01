@@ -17,14 +17,17 @@ import * as Schema from "effect/Schema";
 
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
+  handoffByteCap,
   handoffTokenCapConfig,
   handoffCoverage,
   historicalMessage,
+  limitCommandOutput,
   renderHistory,
   selectHistory,
 } from "@nabla-engine/provider-core/server/handoffBudget";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import { createOrchestrationV2TurnItemVisibility } from "@nabla-engine/shared/orchestrationV2Timeline";
+import { handoffItems } from "../nabla/sideWakes.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
@@ -134,17 +137,21 @@ export function visibleDeltaRunOrdinals(
   return from === Infinity ? { from: 1, to: 1 } : { from, to };
 }
 
-/** Drops rolled-back runs and cancelled queued messages, which are not part of the conversation. */
+/**
+ * Drops rolled-back runs and cancelled queued messages, which are not part of the conversation.
+ * Nabla: and the turns beside it, except one that is itself the `source` of a fork or a merge.
+ */
 export function visibleConversationItems(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts">,
   items: ReadonlyArray<OrchestrationV2TurnItem>,
+  source?: Pick<OrchestrationV2Run, "id">,
 ): ReadonlyArray<OrchestrationV2TurnItem> {
   const visible = createOrchestrationV2TurnItemVisibility({
     runs: projection.runs,
     attempts: projection.attempts,
     items,
   });
-  return items.filter(visible);
+  return handoffItems(projection.runs, items, source).filter(visible);
 }
 
 type ForkHistorySource = Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "attempts">;
@@ -154,7 +161,7 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
   function* (
     projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
     source: ForkHistorySource,
-    throughRun: Pick<OrchestrationV2Run, "ordinal">,
+    throughRun: Pick<OrchestrationV2Run, "id" | "ordinal">,
   ) {
     const { turnItems } = yield* projectionStore.getThreadRecords(source.thread.id, ["turnItems"], {
       turnItemRunIds: [
@@ -162,7 +169,7 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
         ...(source.thread.historyOrigin === "v1_import" ? [null] : []),
       ],
     });
-    return visibleConversationItems(source, turnItems);
+    return visibleConversationItems(source, turnItems, throughRun);
   },
 );
 
@@ -200,7 +207,7 @@ export const readForkHistoryItems = Effect.fn(
 )(function* (
   projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   source: ForkHistorySource,
-  throughRun: Pick<OrchestrationV2Run, "ordinal">,
+  throughRun: Pick<OrchestrationV2Run, "id" | "ordinal">,
 ) {
   return [
     ...(yield* readInheritedHandoffItems(projectionStore, source.thread)),
@@ -386,11 +393,11 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         const coverage = handoffCoverage({ ...input, coveredRunOrdinals: { from: 1, to: 1 } });
         const selected = selectHistory({
           messages: input.items.flatMap((item) => {
-            const message = historicalMessage(item);
+            const message = historicalMessage(limitCommandOutput(item));
             return message === null ? [] : [message];
           }),
           coverage,
-          budget: tokenCap,
+          budget: handoffByteCap(tokenCap),
         });
         return {
           id: handoffId,
@@ -456,11 +463,11 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         });
         const selected = selectHistory({
           messages: input.deltaItems.flatMap((item) => {
-            const message = historicalMessage(item);
+            const message = historicalMessage(limitCommandOutput(item));
             return message === null ? [] : [message];
           }),
           coverage,
-          budget: tokenCap,
+          budget: handoffByteCap(tokenCap),
         });
         return {
           id: handoffId,
@@ -533,7 +540,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       });
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
-          const message = historicalMessage(item);
+          const message = historicalMessage(limitCommandOutput(item));
           return message === null
             ? []
             : [
@@ -544,7 +551,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               ];
         }),
         coverage,
-        budget: input.tokenCap ?? tokenCap,
+        budget: handoffByteCap(input.tokenCap ?? tokenCap),
       });
       return {
         id: handoffId,

@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { ProviderInstanceId } from "@nabla-engine/contracts";
 import { ChevronRightIcon } from "lucide-react";
 import { createContext, use, type ReactNode } from "react";
 
@@ -5,6 +7,8 @@ import { formatWorkingTimerNow } from "../components/chat/TimelineWorkGroupRows.
 import { TimelineRowCtx, type TimelineWorkEntry } from "../components/chat/timelineRowContext";
 import { tickTextContent } from "../lib/tickTextContent";
 import { observeVisibleAnimation } from "../lib/visibleAnimation";
+import { providersIgnoringCheckedAtAtom } from "../state/server";
+import { failedAccountName } from "./providerTrouble";
 import "./nablaTimeline.css";
 import type { NablaWorkLine } from "./nablaWork.logic";
 
@@ -48,6 +52,14 @@ export function NablaWorkRow({
       {trailing ? <span data-nabla-work-end="">{trailing}</span> : null}
     </div>
   );
+}
+
+/** Subscribe only for failed turns, on the computer that ran the turn. */
+export function NablaFailureAccount({ instanceId }: { instanceId: ProviderInstanceId }) {
+  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(activeThreadEnvironmentId));
+  const name = failedAccountName(providers, instanceId);
+  return name && <span data-nabla-failure-account="">{name}</span>;
 }
 
 /** What a step did and to what. The step that runs now is the only thing that moves. */

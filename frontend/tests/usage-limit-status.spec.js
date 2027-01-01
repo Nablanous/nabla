@@ -1,6 +1,7 @@
 import { test, expect } from './nablaTest.js'
 import { pickTab } from './frame.js'
 import { openAgentCard } from './agentHub.js'
+import { stubStatuses } from './agentsTab.js'
 
 const AGENTS = [
   {
@@ -177,10 +178,7 @@ test('Agent Hub rows carry no limit badge or email, and the agent page shows the
   await page.route('**/api/registry/roster', r => r.fulfill({ json: AGENTS }))
   await page.route('**/api/registry/roster/adopt-all', r => r.fulfill({ json: { added: [], errors: [] } }))
   await page.route('**/api/registry/setup', r => r.fulfill({ json: {} }))
-  await page.route('**/api/registry/roster/*/status*', r => {
-    const id = new URL(r.request().url()).pathname.split('/').at(-2)
-    return r.fulfill({ json: STATUS_BY_ID[id] || { id, installed: true } })
-  })
+  await stubStatuses(page, (id) => STATUS_BY_ID[id] || { id, installed: true })
 
   await page.goto('/')
   await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
@@ -214,10 +212,7 @@ test('Agent Hub rows carry no limit badge or email, and the agent page shows the
 
 test('Runs view shows usage_limited status, email, and reset time while keeping generic errors as Failed', async ({ page }) => {
   await page.route('**/api/registry/roster', r => r.fulfill({ json: AGENTS }))
-  await page.route('**/api/registry/roster/*/status*', r => {
-    const id = new URL(r.request().url()).pathname.split('/').at(-2)
-    return r.fulfill({ json: STATUS_BY_ID[id] || { id, installed: true } })
-  })
+  await stubStatuses(page, (id) => STATUS_BY_ID[id] || { id, installed: true })
   await page.route(/\/api\/runs(\?|$)/, r => r.fulfill({ json: RUNS_LIST }))
   await page.route('**/api/runs/run-ul-1', r => r.fulfill({ json: RUN_DETAILS['run-ul-1'] }))
   await page.route('**/api/runs/run-err-2', r => r.fulfill({ json: RUN_DETAILS['run-err-2'] }))

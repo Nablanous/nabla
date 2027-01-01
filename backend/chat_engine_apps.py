@@ -185,11 +185,28 @@ def relay_thread(thread: Any) -> bool:
     return isinstance(thread, str) and RELAY_THREAD_RE.fullmatch(thread) is not None
 
 
+def _existing_app_agent_stems() -> Optional[frozenset[str]]:
+    """요청 범위 안에서 `config/apps/agents/*.json` 목록을 한 번만 훑는다(D927)."""
+    from backend import storage
+
+    folder = Path(storage.root()) / "config" / "apps" / "agents"
+    try:
+        return frozenset(p.stem for p in folder.iterdir() if p.name.endswith(".json"))
+    except FileNotFoundError:
+        return frozenset()
+    except OSError:
+        return None
+
+
 def live_apps(agent_id: str, access: str, *, catalog: Optional[dict[str, dict]] = None) -> list[list[Any]]:
     """그 에이전트의 앱 가운데 Chat 의 다리가 실을 것 - `[[앱, 세대], ...]`(앱 이름 순, 비밀 없음). 켜졌고 연결됐고(기록의 `state` - 키링은 부르지 않는다) 그 접근 단에서
     다리에 붙을 수 있는 것만이다(`app_connections.attach_problem`). 기록을 못 읽으면 빈 목록 - 앱이 없는 에이전트로 읽는다. 오버레이(중계를 싣는가)와 판(`_fingerprint`)이 읽는다."""
-    from backend import app_connections
+    from backend import app_connections, read_scope, storage
 
+    if isinstance(agent_id, str):
+        stems = read_scope.once(("chat_engine_apps.stems", str(storage.root())), _existing_app_agent_stems)
+        if stems is not None and agent_id not in stems:
+            return []
     try:
         record = app_connections.read(agent_id)
     except (app_connections.AppError, OSError, ValueError):

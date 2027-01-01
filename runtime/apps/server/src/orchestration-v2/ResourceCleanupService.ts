@@ -10,6 +10,7 @@ import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../atta
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import { KeptPictures } from "../nabla/keptPictures.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 
@@ -51,6 +52,7 @@ export const layer = Layer.effect(
     const fileSystem = yield* FileSystem.FileSystem;
     const config = yield* ServerConfig.ServerConfig;
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+    const keptPictures = yield* KeptPictures;
     return {
       cleanupScheduledTasks: Effect.fn("ResourceCleanupService.cleanupScheduledTasks")(function (
         threadId: ThreadId,
@@ -75,16 +77,17 @@ export const layer = Layer.effect(
             ),
           );
       }),
-      cleanupPreviews: Effect.fn("ResourceCleanupService.cleanupPreviews")(function (
+      cleanupPreviews: Effect.fn("ResourceCleanupService.cleanupPreviews")(function* (
         threadId: string,
       ) {
-        return previews
+        yield* previews
           .close({ threadId: ThreadId.make(threadId) })
           .pipe(
             Effect.mapError(
               (cause) => new ResourceCleanupError({ operation: "preview", threadId, cause }),
             ),
           );
+        yield* keptPictures.forget(threadId);
       }),
       cleanupDevices: Effect.fn("ResourceCleanupService.cleanupDevices")(function* (
         threadId: ThreadId,

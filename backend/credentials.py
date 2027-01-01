@@ -191,6 +191,7 @@ def edit_dotenv(path: Path, updates: dict[str, Any], *, owned: bool = False) -> 
     그 이름의 쓰기와 지우기를 둘 다 거절한다 — 지우기만 열어 두어도 사람 확인 밖에서 알림을 끊을 수 있다.
     """
     from backend.env import is_owned_name
+    from backend.decision_providers import KEYRING_ONLY
 
     # 줄은 CR · LF 로만 나눈다 — `splitlines` 로 읽으면 아래 검사 전에 저장된 값 안의 U+2028 류가 이번 저장에서 독립된 줄로
     # 풀려, 그 값에 숨긴 예약 이름이 진짜 줄이 된다(#55 검토).
@@ -199,6 +200,8 @@ def edit_dotenv(path: Path, updates: dict[str, Any], *, owned: bool = False) -> 
 
     for name, raw in updates.items():
         val = "" if raw is None else str(raw).strip()
+        if val and name.upper() in KEYRING_ONLY:
+            raise CredentialError("Save decision keys in the OS keyring through Settings")
         if owned:
             problem = _shape_problem(name) or (None if is_owned_name(name) and not is_reserved(name)
                                                else f"'{name}' is not a notification channel or wake secret name")

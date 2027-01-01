@@ -39,6 +39,28 @@ it("selects the advertised Studio save tool independently for each kind", () => 
   assert.include(NABLA_STUDIO_TOOL_GUIDE, "build_capability");
 });
 
+it("saves a procedure worth using again without being asked, and nothing else without a card", () => {
+  const rule = NABLA_CAPABILITY_INSTRUCTIONS.split("\n").find((line) =>
+    line.startsWith("스킬 저장만 카드가 없다"),
+  );
+  for (const text of [
+    "청하지 않아도 저장한다",
+    "nabla_skills_search",
+    "nabla_skills_save",
+    "Studio › Skills에 있다고 말한다",
+    "이 대화에서만 쓸 것은 저장하지 않고",
+    "에이전트에는 청할 때만 붙인다",
+    "nabla_build_tools 카드까지다",
+  ]) {
+    assert.include(rule, text);
+  }
+  assert.include(
+    NABLA_CAPABILITY_INSTRUCTIONS,
+    "스킬 저장 말고는 사람의 카드 승인 없이는 실행 금지",
+  );
+  assert.include(NABLA_STUDIO_TOOL_GUIDE, "nabla_tools_save comes after card approval");
+});
+
 it("keeps investigation, authorization, and launch separate on both paths", () => {
   for (const text of [
     "추가 조사를 해봐도 될까요?",

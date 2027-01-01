@@ -8,7 +8,7 @@ import re
 import uuid
 from datetime import datetime, timedelta
 
-from backend import atomic_io, safepath, storage
+from backend import atomic_io, read_scope, safepath, storage
 from backend.automations import agent_authoring, authoring, setup_proposal, store
 
 log = logging.getLogger(__name__)
@@ -256,7 +256,7 @@ def _ask(kind, change, target, payload, origin, by, turn_on, now):
 
 
 def get(ident, *, picked=None, now=None):
-    with store.definitions_lock():
+    with store.definitions_lock(), read_scope.scope():
         now = now or authoring.clock()
         return _view(_read(ident, now), now, detail=True, picked=picked)
 
@@ -264,7 +264,7 @@ def get(ident, *, picked=None, now=None):
 def list_requests(state="pending", *, now=None):
     if state not in _STATES:
         raise RequestError("Unknown setup request state", 400)
-    with store.definitions_lock():
+    with store.definitions_lock(), read_scope.scope():         # 요청마다 에이전트 목록을 다시 지으면 Routine 의 잠금을 몇 초씩 쥔다
         now = now or authoring.clock()
         return sorted(_all(now, state=state), key=lambda row: row["created_at"], reverse=True)
 
@@ -276,7 +276,7 @@ def _pending(ident, now):
     return row
 
 
-def approve(ident, seen, *, picked=None, now=None):
+def approve(ident, seen, *, picked=None, now=None, recheck=None):
     with store.definitions_lock():
         now = now or authoring.clock()
         pending = _pending(ident, now)
@@ -286,19 +286,25 @@ def approve(ident, seen, *, picked=None, now=None):
         handler = _HANDLERS[row["kind"]]
         try:
             with handler.lock_target(row["target"]):
+                if recheck is not None:
+                    recheck()
                 if row != pending:
                     # 다시 본 뒤 승인한 경우에도 중단 복구가 그때 본 한 벌을 돌려주도록 남긴다.
                     _write(row)
                 handler.apply(row, definitions, now)
+        except RequestError:
+            raise
         except ValueError as exc:
             raise RequestError(str(exc)) from None
         _close(row, "applied", now)
         return _view(row, now)
 
 
-def decline(ident, *, now=None):
+def decline(ident, *, now=None, recheck=None):
     with store.definitions_lock():
         now = now or authoring.clock()
         row = _pending(ident, now)
+        if recheck is not None:
+            recheck()
         _close(row, "declined", now)
         return _view(row, now)

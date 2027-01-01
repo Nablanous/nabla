@@ -37,6 +37,7 @@ LOG_MAX = 50
 WAITING_MAX = 20
 WAIT_LIMIT = timedelta(hours=24)    # 받은 뒤 이만큼 돌지 못한 요청은 버린다
 SEEN_FOR = timedelta(days=7)
+BODY_RETRY = timedelta(minutes=10)
 SEEN_MAX = 2000
 KEPT_BODY = 64 * 1024               # 회차가 시작된 뒤 기록에 남기는 본문
 FILLED_MAX = 60_000                 # 과제 하나에 들어가는 요청의 글(UTF-16 단위) - 엔진의 상한(`engine_threads.TEXT_MAX`)보다 넉넉히 작다
@@ -198,6 +199,12 @@ class _Values:
             return dict(parse_qsl(self.request['query'], keep_blank_values=True)).get(rest) if rest else self.request['query']
         query = self.request['query']
         return '\n'.join([self.request['method'] + (f' ?{query}' if query else ''), _lines(self.request['headers']), '', self.request['body']])
+
+
+def body_value(request, path):
+    if path == 'body' or path.startswith('body.'):
+        return _Values(request).get(path)
+    return None
 
 
 def _lines(headers: dict[str, str]) -> str:
@@ -415,6 +422,10 @@ def receive(routine: dict[str, Any], request: connect_hooks.HookRequest, secret:
         oldest = (now - SEEN_FOR).timestamp()
         book['seen'] = dict([(key, mark) for key, mark in book['seen'].items() if mark[0] > oldest][-SEEN_MAX:])
         once = _key(trigger.get('dedupe_key'), values)
+        if routine.get('condition') and not once:
+            once = 'body:' + hashlib.sha256(request.body).hexdigest()
+            if once in book['seen'] and book['seen'][once][0] <= (now - BODY_RETRY).timestamp():
+                del book['seen'][once]
         if once in book['seen']:
             return turned_away('duplicate')
         waiting, combine = _waiting(book), trigger.get('combine') or {}
@@ -431,6 +442,8 @@ def receive(routine: dict[str, Any], request: connect_hooks.HookRequest, secret:
             due = now + timedelta(seconds=combine['seconds'] if group else 0)
             row = {'id': uuid.uuid4().hex[:12], 'at': stamp, 'outcome': 'waiting', 'due': due.isoformat(), **line, **({'key': group} if group else {})}
             book['log'].append(row)
+        if routine.get('condition'):
+            row['condition'] = True
         row['mark'] = mark
         if once:
             book['seen'][once] = [now.timestamp(), row['id']]
@@ -450,7 +463,11 @@ def due(ident: str, clock: Callable[[], datetime]) -> tuple[Optional[dict[str, A
             _end(ident, book, row, 'expired', {})
         if late:
             _write(ident, book)
-    first = min(_waiting(book), key=lambda row: schedule.instant(row['due']), default=None)
+    waiting = _waiting(book)
+    # 조건을 이미 본 요청은 자리가 날 때까지 순서를 지킨다. 다른 요청이 회차의 답을 덮지 못한다.
+    first = next((row for row in waiting if row.get('deciding')), None)
+    if first is None:
+        first = min(waiting, key=lambda row: schedule.instant(row['due']), default=None)
     if first is None or schedule.instant(first['due']) <= now:
         return first, None
     return None, schedule.instant(first['due'])
@@ -458,10 +475,11 @@ def due(ident: str, clock: Callable[[], datetime]) -> tuple[Optional[dict[str, A
 
 def _end(ident: str, book: dict[str, Any], row: dict[str, Any], outcome: str, facts: dict[str, Any]) -> None:
     """기다리던 요청의 끝. 돌지 못했으면 표지를 풀어 보내는 쪽이 다시 보낼 수 있게 한다."""
+    unsent = outcome == 'failed' and facts.pop('unsent', False)
     row.update(outcome=outcome, **facts)
-    for name in ('due', 'key', 'tries', 'mark'):
+    for name in ('due', 'key', 'tries', 'mark', 'deciding'):
         row.pop(name, None)
-    if outcome != 'started':
+    if (outcome != 'started' and not row.get('condition')) or unsent:
         book['seen'] = {key: mark for key, mark in book['seen'].items() if mark[1] != row['id']}
     request = read_request(ident, row['id'])
     if request and len(request['body']) > KEPT_BODY:
@@ -490,6 +508,10 @@ def waiting_request(ident: str, hook: str, mark: Optional[str]) -> Optional[dict
         if row is None:
             return None
         if mark is not None and row.get('mark', mark) == mark:
+            if row.get('condition') and not row.get('deciding'):
+                row.pop('key', None)
+                row['deciding'] = True
+                _write(ident, book)  # 판정을 시작한 요청에는 다음 본문을 합치지 않는다
             request = read_request(ident, hook)
             if request is None:
                 raise ValueError('The webhook request is gone')

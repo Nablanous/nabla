@@ -5,6 +5,7 @@
  * threads through ask it: a person's chat runs where they put it.
  */
 import type {
+  NablaEngineClosed,
   OrchestrationV2ProviderFailure,
   OrchestrationV2Run,
   ProviderInstanceId,
@@ -27,11 +28,14 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import { CLAUDE_PLAN_REFUSAL_PREFIXES } from "../orchestration-v2/WireProjection.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 
@@ -51,6 +55,8 @@ const Stop = Schema.Struct({
   /** A digest of the login: the file names nobody. */
   account: Schema.String,
   why: Schema.Literals(["limit", "refused"]),
+  /** Closer cause of a refusal, when known. Absent on older files and unknown refusals. */
+  because: Schema.optionalKey(Schema.Literal("plan")),
   /** Null is the whole account, while its usage cannot be read to tell more. */
   model: Schema.NullOr(Schema.String),
   at: Schema.Number,
@@ -66,13 +72,19 @@ const decodeStops = Schema.decodeEffect(StopsFile);
 const encodeStops = Schema.encodeEffect(StopsFile);
 
 /** Why an account takes no child for a model, and when it does again, if anything tells. */
-export type Closed = Pick<Stop, "why" | "until">;
+export type Closed = Pick<Stop, "why" | "until" | "because">;
 export type ClosedFor = (provider: ServerProvider, model: string) => Closed | undefined;
+
+export const toWireClosed = (closed: Closed): NablaEngineClosed => ({
+  why: closed.why,
+  until: closed.until === null ? null : DateTime.formatIso(DateTime.makeUnsafe(closed.until)),
+  ...(closed.because === undefined ? {} : { because: closed.because }),
+});
 
 interface EndedTurn {
   readonly instanceId: ProviderInstanceId;
   readonly event: Extract<ProviderAdapterV2Event, { readonly type: "turn.terminal" }>;
-  readonly instance: Effect.Effect<ProviderInstance | undefined>;
+  readonly getInstance: (id: ProviderInstanceId) => Effect.Effect<ProviderInstance | undefined>;
   readonly run: Effect.Effect<OrchestrationV2Run | undefined>;
 }
 
@@ -83,15 +95,33 @@ export class NablaAccountRoom extends Context.Reference<{
   /** Learns from a turn's end, and reads the usage again when it ended at a limit. */
   readonly turnEnded: (turn: EndedTurn) => Effect.Effect<void>;
   readonly closedFor: Effect.Effect<ClosedFor>;
+  /** Fires whenever remembered account stops change, so clients update without a refresh. */
+  readonly changes?: Stream.Stream<void>;
 }>("@nabla-engine/server/nabla/NablaAccountRoom", {
   defaultValue: () => ({
-    turnEnded: ({ event, instance }) =>
+    turnEnded: ({ event, instanceId, getInstance }) =>
       event.status === "failed" && event.failure.class === "usage_limit"
-        ? Effect.flatMap(instance, refreshUsage)
+        ? Effect.flatMap(getInstance(event.failure.accountInstanceId ?? instanceId), refreshUsage)
         : Effect.void,
     closedFor: Effect.succeed(() => undefined),
+    changes: Stream.empty,
   }),
 }) {}
+
+/** Marks each enabled provider whose account takes no work for any model (D906). */
+export const withClosedAccounts = Effect.fn("NablaAccountRoom.withClosedAccounts")(function* (
+  providers: ReadonlyArray<ServerProvider>,
+  room?: Context.Service.Shape<typeof NablaAccountRoom>,
+) {
+  const closedFor = yield* (room ?? (yield* NablaAccountRoom)).closedFor;
+  return providers.map((provider) => {
+    const closed = provider.enabled ? closedForAll(provider, closedFor) : undefined;
+    if (closed !== undefined) return { ...provider, closed: toWireClosed(closed) };
+    if (provider.closed === undefined) return provider;
+    const { closed: _dropped, ...open } = provider;
+    return open;
+  });
+});
 
 /**
  * One name for each login, as the usage page tells them apart. Several instances may share one, and
@@ -131,19 +161,22 @@ export const closedForAll = (
 const REFUSAL =
   /^(?:api_error_40[123]|unauthorized|UNAUTHENTICATED|PERMISSION_DENIED|40[123]\b.*)$/;
 
+const isPlanRefusal = (message: string) =>
+  CLAUDE_PLAN_REFUSAL_PREFIXES.some((prefix) => message.startsWith(prefix));
+
 /** Whether a turn's failure means its plan is full or the provider turned its account away. */
 export const whyOf = ({
   class: kind,
   code,
   message,
-}: Pick<OrchestrationV2ProviderFailure, "class" | "code" | "message">):
-  | Closed["why"]
-  | undefined => {
-  if (kind === "usage_limit") return "limit";
-  return REFUSAL.test(code ?? "") || message.startsWith("Credit balance is too low")
-    ? "refused"
-    : undefined;
-};
+}: Pick<OrchestrationV2ProviderFailure, "class" | "code" | "message">): Closed["why"] | undefined =>
+  kind === "usage_limit"
+    ? "limit"
+    : REFUSAL.test(code ?? "") ||
+        isPlanRefusal(message) ||
+        message.startsWith("Credit balance is too low")
+      ? "refused"
+      : undefined;
 
 type Reading = ServerProvider["usageLimits"];
 const isRead = (reading: Reading): reading is NonNullable<Reading> =>
@@ -236,14 +269,18 @@ export const make = Effect.gen(function* () {
     ),
   );
   const stops = yield* Ref.make<ReadonlyArray<Stop>>(yield* saved);
+  const changesPubSub = yield* PubSub.unbounded<void>();
 
   const change = Effect.fn("NablaAccountRoom.change")(function* (
     edit: (stops: ReadonlyArray<Stop>) => ReadonlyArray<Stop>,
   ) {
     const now = yield* nowMillis;
-    const next = yield* Ref.updateAndGet(stops, (before) =>
-      edit(before).filter(({ until }) => until === null || until > now),
-    );
+    const [changed, next] = yield* Ref.modify(stops, (before) => {
+      const updated = edit(before).filter(({ until }) => until === null || until > now);
+      return [[JSON.stringify(before) !== JSON.stringify(updated), updated] as const, updated];
+    });
+    if (!changed) return;
+    yield* PubSub.publish(changesPubSub, undefined);
     yield* encodeStops({ version: 1, stops: next }).pipe(
       Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -273,11 +310,14 @@ export const make = Effect.gen(function* () {
     );
 
   /** A turn that completed shows that its account answers again, for the model it ran on. */
-  const answered = Effect.fn("NablaAccountRoom.answered")(function* (turn: EndedTurn) {
+  const answered = Effect.fn("NablaAccountRoom.answered")(function* (
+    instanceId: ProviderInstanceId,
+    getRun: EndedTurn["run"],
+  ) {
     if ((yield* Ref.get(stops)).length === 0) return;
-    const account = yield* accountOf(turn.instanceId);
+    const account = yield* accountOf(instanceId);
     if (!(yield* Ref.get(stops)).some((stop) => stop.account === account)) return;
-    const run = yield* turn.run;
+    const run = yield* getRun;
     if (run?.startedAt == null) return;
     const startedAt = DateTime.toEpochMillis(run.startedAt);
     yield* change((all) =>
@@ -299,15 +339,24 @@ export const make = Effect.gen(function* () {
     const why = whyOf(failure);
     if (why === undefined) return;
     const at = yield* nowMillis;
-    // Before anything waits: an agent can move to another account right after its turn.
-    const account = yield* accountOf(turn.instanceId);
+    const instanceId = failure.accountInstanceId ?? turn.instanceId;
+    const account = yield* accountOf(instanceId);
     const resetAt = Date.parse(failure.resetAt ?? "");
     const resetNamed = resetAt > at;
     const until = resetNamed ? Math.min(resetAt, at + UNSEEN) : at + UNTOLD;
     const stop: Stop | undefined =
       account === undefined
         ? undefined
-        : { account, why, model: null, at, until: why === "limit" ? until : null };
+        : {
+            account,
+            why,
+            ...(why === "refused" && isPlanRefusal(failure.message)
+              ? { because: "plan" as const }
+              : {}),
+            model: null,
+            at,
+            until: why === "limit" ? until : null,
+          };
     if (stop !== undefined) {
       yield* change((all) => [
         ...all.filter((other) => other.account !== account || other.model !== null),
@@ -315,7 +364,7 @@ export const make = Effect.gen(function* () {
       ]);
     }
 
-    const instance = yield* turn.instance;
+    const instance = yield* turn.getInstance(instanceId);
     yield* refreshUsage(instance);
     if (stop === undefined || instance === undefined) return;
     const model = (yield* turn.run)?.modelSelection.model;
@@ -361,7 +410,11 @@ export const make = Effect.gen(function* () {
           next === undefined ||
           (last !== undefined && (last.until ?? Infinity) >= (next.until ?? Infinity))
             ? last
-            : { why: next.why, until: next.until },
+            : {
+                why: next.why,
+                until: next.until,
+                ...(next.because === undefined ? {} : { because: next.because }),
+              },
         undefined,
       );
     }) satisfies ClosedFor;
@@ -369,10 +422,16 @@ export const make = Effect.gen(function* () {
 
   const turnEnded = Effect.fn("NablaAccountRoom.turnEnded")(function* (turn: EndedTurn) {
     if (turn.event.status === "failed") yield* turnedAway(turn, turn.event.failure);
-    if (turn.event.status === "completed") yield* answered(turn);
+    if (turn.event.status === "completed") {
+      yield* answered(turn.event.accountInstanceId ?? turn.instanceId, turn.run);
+    }
   });
 
-  return NablaAccountRoom.of({ turnEnded, closedFor });
+  return NablaAccountRoom.of({
+    turnEnded,
+    closedFor,
+    changes: Stream.fromPubSub(changesPubSub),
+  });
 });
 
 export const layer = Layer.effect(NablaAccountRoom, make);

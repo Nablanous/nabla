@@ -292,6 +292,42 @@ def _load_structure(ref: str) -> Optional[dict[str, Any]]:
     return storage.get_structure(ref)
 
 
+def _local_decision_origin(runner, previous) -> bool:
+    """새 전송은 CLI가 직접 시작한 실행과 그 CLI 재개에만 허용한다."""
+    from backend import run_recovery, safepath
+    from backend.executor.team_runner import _RESUME_LINEAGE_MAX
+
+    if previous is None:
+        return True
+    root = runner._runs_root
+    for _ in range(_RESUME_LINEAGE_MAX):
+        if previous is None or previous.get("origin") or previous.get("source") == "automation":
+            return False
+        run_id = previous.get("run_id")
+        if not storage.valid_run_id(run_id):
+            return False
+        try:
+            # REST에서도 mode를 정할 수 있다. 같은 실행 폴더에 호스트가 남긴 시작 기록만 믿는다.
+            folder, = root.glob(f"*/run_{run_id}")
+            path = folder / run_recovery.LAUNCH_FILE
+            if any(p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
+                   for p in (folder.parent, folder, folder / "run.json", path)):
+                return False
+            if not safepath.inside(root, path) or not path.is_file():
+                return False
+            launch = run_recovery._read_obj(path)
+        except (OSError, ValueError, RecursionError):
+            return False
+        owner = launch.get("owner") if launch and launch.get("run_id") == run_id else None
+        if not isinstance(owner, dict) or owner.get("kind") != "cli":
+            return False
+        parent = previous.get("resumed_from")
+        if parent is None:
+            return True
+        previous = runner._ancestor_run(parent)
+    return False
+
+
 async def _execute(struct: dict[str, Any], query: str, args, resume_from=None) -> int:
     """검증 → 평탄화 → 프리플라이트 → 워크스페이스 → 실행 → 기록. 종료 코드를 돌려준다.
 
@@ -401,6 +437,7 @@ async def _execute(struct: dict[str, Any], query: str, args, resume_from=None) -
 
         await prewarm_memory()
 
+    mock_headless = bool(args.mock or os.environ.get("NABLA_MOCK"))
     runner = TeamRunner(
         struct, query,
         registry_dir=storage.registry_dir(), runs_root=storage.runs_dir(),
@@ -414,10 +451,11 @@ async def _execute(struct: dict[str, Any], query: str, args, resume_from=None) -
         network=getattr(args, "network", None),     # run 단 네트워크 선택(D402) — 안 골랐으면 None(노드 > 이것 > 팀의 policy.network)
         # human 노드(D108): 기본은 만나면 멈춘다(재개 가능). --auto-approve 면 즉시 승인.
         human_policy="auto_approve" if getattr(args, "auto_approve", False) else "stop",
-        mock_headless=bool(args.mock or os.environ.get("NABLA_MOCK")),   # --mock 도 터미널을 안 띄운다(S10)
+        mock_headless=mock_headless,   # --mock 도 터미널을 안 띄운다(S10)
         # 기억 도구(D175) — 노드 세션의 기억 열쇠를 서버에 청한다. 서버가 없으면 그 노드는 도구 없이 꾸러미만 받는다
         memory_keys=None if args.mock else MemoryKeyClient(),
     )
+    runner.local_cli_decisions = not mock_headless and _local_decision_origin(runner, resume_from)
     if resume_from:
         # Chat 이 고른 칸과 대화(D520 · PR #285 6차 리뷰) — CLI 로 재개한 run 의 기록도 그것을 남겨, 그 run 을 다시 재개할 때 같은 판정을 하고 승인 감사의
         # 대화 칸이 비지 않게 한다. 웹 재개 · 강제 종료 복구와 같은 함수다. Approve everything run 은 `_cmd_resume` 이 이미 거절했다
@@ -1194,8 +1232,14 @@ def _cmd_studio_skills(args) -> int:
         elif args.skills_cmd == "call":
             given = dict(pair.partition("=")[::2] for pair in args.arg)
             given |= {name: Path(path).read_text(encoding="utf-8") for name, _, path in (pair.partition("=") for pair in args.file)}
-            print(studio_tools.call(args.id, studio_tools.ToolCall(arguments=given))["output"])
+            answer = studio_tools.call(args.id, studio_tools.ToolCall(arguments=given), allow_decision=True)["output"]
+            print(json.dumps(answer, ensure_ascii=False) if isinstance(answer, dict) else answer)
             return 0
+        elif args.skills_cmd == "try":
+            draft = studio_tools.ToolTry.model_validate_json(Path(args.file).read_text(encoding="utf-8"))
+            if draft.operation != "decision":
+                raise ValueError("Only decision drafts are supported")
+            result = studio_tools.attempt(draft)
         else:
             data = json.loads(Path(args.file).read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -2148,6 +2192,43 @@ def _add_personal(sub: argparse._SubParsersAction) -> None:
     pr2.set_defaults(fn=_cmd_personal_remove)
 
 
+def _cmd_routines(args) -> int:
+    from backend.automations import agent_authoring as routines
+
+    try:
+        if args.action == "get":
+            row = routines.read_routine_definition(args.id)
+        else:
+            payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError
+            if args.action == "create":
+                row, _ = routines.create_routine(payload, origin={"kind": "cli"}, by="cli")
+            else:
+                row, _ = routines.update_routine(args.id, payload, by="cli")
+        detail = routines.format_detail(row, redact=lambda value, size: (value or "")[:size], camel=False)
+        print(json.dumps(detail, ensure_ascii=False, indent=2))
+    except routines.RoutineAuthoringError as exc:
+        _eprint(exc.message)
+        return 2
+    except (OSError, ValueError):
+        _eprint("Check the routine file and try again.")
+        return 2
+    return 0
+
+
+def _add_routines(sub: argparse._SubParsersAction) -> None:
+    commands = sub.add_parser("routines", help="Read or draft routines").add_subparsers(dest="action", required=True)
+    for name, help_text in (("get", "read a routine"), ("create", "create a paused routine from JSON"),
+                            ("update", "apply a JSON patch to a routine")):
+        command = commands.add_parser(name, help=help_text)
+        if name != "create":
+            command.add_argument("id")
+        if name != "get":
+            command.add_argument("file", help="JSON using the routine MCP fields")
+        command.set_defaults(fn=_cmd_routines)
+
+
 def _add_skills(sub: argparse._SubParsersAction) -> None:
     ptools = sub.add_parser("tools", help="Studio tools")
     tools_sub = ptools.add_subparsers(dest="skills_cmd", required=True)
@@ -2160,6 +2241,9 @@ def _add_skills(sub: argparse._SubParsersAction) -> None:
     save = tools_sub.add_parser("save", help="create a Studio tool or edit with baseVersion")
     save.add_argument("file", help="UTF-8 JSON with id, name, description, operation and optional baseVersion")
     save.set_defaults(fn=_cmd_studio_skills, studio_tools=True)
+    draft = tools_sub.add_parser("try", help="run a decision draft or its examples using the approved budget")
+    draft.add_argument("file", help="UTF-8 JSON with operation, decision, arguments and optional runExamples")
+    draft.set_defaults(fn=_cmd_studio_skills, studio_tools=True)
     call = tools_sub.add_parser("call", help="run a Studio tool and print its answer")
     call.add_argument("id")
     call.add_argument("--arg", action="append", default=[], metavar="NAME=VALUE", help="one input; a tool that uses a local model takes input=TEXT")
@@ -2489,6 +2573,7 @@ _COMMANDS = {
     "connections": _add_connections,
     "personal": _add_personal,
     "skills": _add_skills,
+    "routines": _add_routines,
     "projects": _add_projects,
     "worktrees": _add_worktrees,
     "agents": _add_agents,

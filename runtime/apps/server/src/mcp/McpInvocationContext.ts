@@ -168,6 +168,12 @@ export interface McpInvocationScope {
   readonly client: McpClientCaller | undefined;
   /** 이 HTTP 요청에서만 공유하는 목록 권한이다. 실행 전에는 스레드를 다시 조회한다. */
   readonly canListActions?: Effect.Effect<boolean>;
+  /** Nabla: only the issuing registry can publish a listing for a provider session. */
+  readonly recordListedTools?: (
+    caller: McpThreadCaller,
+    tools: ReadonlyArray<{ readonly name: string }>,
+    stillVisible?: () => boolean,
+  ) => void;
   readonly reports?: NablaReports["Service"];
   /** True when the calling thread was started by a linked computer. */
   readonly linkedThread?: boolean;

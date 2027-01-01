@@ -2,11 +2,15 @@ import type * as ProviderAdapter from "@nabla-engine/provider-core/server/Provid
 import { assert, describe, it } from "@effect/vitest";
 import {
   ContextHandoffId,
+  EnvironmentId,
+  MessageId,
+  OrchestrationV2ContextHandoffJson,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   OrchestrationV2ContextHandoff,
@@ -95,6 +99,9 @@ const handoff: OrchestrationV2ContextHandoff = {
 
 describe("handoff budget", () => {
   it("keeps old preview handoffs readable and delivery history off the wire", () => {
+    const stored = Schema.fromJsonString(OrchestrationV2ContextHandoffJson);
+    const previous = Schema.decodeSync(stored)(Schema.encodeSync(stored)(handoff));
+    assert.deepEqual(previous.history?.messages, messages);
     const projected = projectContextHandoffForWire({
       ...handoff,
       summaryText: "private transcript and command output",
@@ -164,6 +171,98 @@ describe("handoff budget", () => {
       }),
     );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");
+  });
+
+  it("keeps the latest reply ahead of a more recent command outcome", () => {
+    const reply = message("reply", "assistant", "r".repeat(2_000));
+    const command = {
+      ...message("cmd", "assistant", "c".repeat(2_000)),
+      kind: "command_execution",
+    };
+    const selected = selectHistory({ messages: [reply, command], coverage: "run", budget: 3_500 });
+    assert.deepEqual(selected.omittedItemIds, [command.itemId]);
+  });
+
+  it("reserves the first request and latest correction before a long reply", () => {
+    const goal = message("goal", "user", "g".repeat(10_000));
+    const correction = message("correction", "user", "Keep it private.");
+    const reply = message("reply", "assistant", "r".repeat(55_000));
+    const selected = selectHistory({
+      messages: [goal, correction, reply],
+      coverage: "runs",
+      budget: 64_000,
+    });
+    assert.deepEqual(selected.omittedItemIds, [reply.itemId]);
+  });
+
+  it("fills space after the fixed picks with the newest typed words before older replies", () => {
+    const candidates = ["goal", "early", "later", "last", "reply", "latest"].map((id, index) =>
+      message(id, index < 4 ? "user" : "assistant", "x".repeat(1_000)),
+    );
+    const selected = selectHistory({ messages: candidates, coverage: "runs", budget: 6_000 });
+    assert.deepEqual(
+      selected.messages.map((item) => item.itemId),
+      ["goal", "later", "last", "latest"],
+    );
+  });
+
+  it("distinguishes terminal and personal organization messages from automated prompts", () => {
+    const prompt = {
+      id: TurnItemId.make("prompt"),
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      messageId: MessageId.make("message"),
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "server",
+      inputIntent: "turn_start",
+      attachments: [],
+      text: "Continue",
+    } as const;
+    const frame = (from: string) =>
+      [
+        "## Nabla 조직 메시지 - test",
+        "Organization message",
+        `[1/1] id=one from=${from} agent=test project=test hop=1`,
+        "<<<NABLA-UNTRUSTED:0123456789abcdef>>>",
+        "Continue",
+        "<<</NABLA-UNTRUSTED:0123456789abcdef>>>",
+      ].join("\n");
+    const typed = [
+      prompt,
+      { ...prompt, text: frame("person") },
+      { ...prompt, creationSource: "web", text: frame("thread:other") },
+    ] as const;
+    const automated = [
+      { ...prompt, scheduledTaskId: ScheduledTaskId.make("scheduled") },
+      { ...prompt, createdBy: "agent", creationSource: "mcp" },
+      { ...prompt, createdBy: "system" },
+      { ...prompt, text: frame("thread:other") },
+      { ...prompt, creationSource: "web", idleCompaction: "onReturn" },
+      { ...prompt, workflowScript: true },
+      { ...prompt, senderThreadId: threadId },
+      {
+        ...prompt,
+        linkedSender: { threadId, environmentId: EnvironmentId.make("peer"), title: "Peer" },
+      },
+    ] as const;
+    for (const item of typed) {
+      const historical = historicalMessage(item);
+      assert.isNotNull(historical);
+      assert.isUndefined(historical.automatedPrompt);
+    }
+    for (const item of automated) assert.isTrue(historicalMessage(item)?.automatedPrompt);
   });
 
   it("omits oversized multilingual items whole, preserves original constraints and recent work", () => {
@@ -279,7 +378,7 @@ describe("handoff budget", () => {
         64_000,
       );
     }
-    assert.equal(handoffBudget({ ...base, tokenCap: 2_000 }), 2_000);
+    assert.equal(handoffBudget({ ...base, tokenCap: 2_000 }), 8_000);
     // The work reserve never takes more than half of a small local window.
     for (const [modelContextWindow, nativeContextEstimate, expected] of [
       [8_192, 0, 4_086],
@@ -375,7 +474,7 @@ describe("handoff budget", () => {
         nativeContextEstimate: 0,
         modelContextWindow: preserved?.maxTokens,
       }),
-      16_000,
+      64_000,
     );
     assert.equal(
       handoffBudget({
@@ -389,7 +488,7 @@ describe("handoff budget", () => {
     );
   });
   it("reserves context for image batches up to the attachment limit, honoring smaller known windows", () => {
-    let previousBudget = 16_000;
+    let previousBudget = 64_000;
     for (let count = 1; count <= PROVIDER_SEND_TURN_MAX_ATTACHMENTS; count++) {
       const input = {
         tokenCap: 16_000,
@@ -408,17 +507,14 @@ describe("handoff budget", () => {
       assert.isAtLeast(budget, 0);
       assert.isAtMost(budget, previousBudget);
       previousBudget = budget;
-      if (count <= 8) assert.equal(budget, 16_000);
-      if (count === 10) {
-        assert.isAbove(budget, 0);
-        assert.isBelow(budget, 16_000);
-      }
+      // The default window leaves 96,000 tokens before prompt and attachment costs.
+      assert.equal(budget, Math.max(0, Math.min(64_000, 96_000 - 27 - count * 8_192)));
       if (count === PROVIDER_SEND_TURN_MAX_ATTACHMENTS) assert.equal(budget, 0);
       if (budget > 0) {
         const selected = selectHistory({ messages, coverage: "Recover omitted history", budget });
         assert.isAtMost(historyCost(selected.messages, selected.context), budget);
       }
-      assert.equal(handoffBudget({ ...input, modelContextWindow: 2_000_000 }), 16_000);
+      assert.equal(handoffBudget({ ...input, modelContextWindow: 2_000_000 }), 64_000);
       // 20k window: half is reserved for work, then 27 prompt bytes and 8,192 per image.
       const smallWindowBudget = count === 1 ? 1_781 : 0;
       assert.equal(handoffBudget({ ...input, modelContextWindow: 20_000 }), smallWindowBudget);

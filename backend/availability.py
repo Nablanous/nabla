@@ -109,9 +109,10 @@ _probe_late: set[str] = set()        # 마지막 물음이 답을 못 들은 명
 _probe_signed_in: dict[str, float] = {}
 _probe_out_since: dict[str, float] = {}      # 공유 열쇠 → `_AUTH_PROBE_OUT_FOR` 를 재기 시작한 때. 로그인됨이라는 답이 오면 지운다
 
-# 표시용 읽기 범위(D642, PR #558 교차 검토 1차) — 이 범위 안의 가용성 · 로그인 판정은 서브프로세스를 띄우지도 명령 잠금을 기다리지도 않고 캐시만
-# 읽으며, 수명이 지난 값도 `_AUTH_PROBE_MAX_STALE` 까지 받는다. 그 답은 판정용 15초 캐시(`_cache`)에 적지 않는다. **판정 길(실행 전 검사 ·
-# 등급 · 물러남 · 풀 · 자격)은 이 범위를 열지 않는다** — 여는 자리는 화면의 상태 읽기(`roster_api.screen_status`) 하나이고 시험이 그것을 잠근다.
+# 표시용 읽기 범위(D642, D927) — 이 범위 안의 가용성 · 로그인 판정은 서브프로세스를 띄우지도 명령 잠금을 기다리지도 않고 캐시만
+# 읽으며, 수명이 지난 값도 `_AUTH_PROBE_MAX_STALE` 까지 받는다. 그 답은 판정용 15초 캐시(`_cache`)에 적지 않는다. 주인의 화면 읽기
+# (상태 · 모델 목록 · 로스터 · 고아 배너 · 원격 Agent Hub 등, `test_only_the_status_screen_opens_a_display_read` 가 잠근다)만 이 범위를 열고,
+# **판정 길(실행 전 검사 · 비용 문 · 권한 문 · 등급 · 물러남 · 풀 · 자격)은 절대 열지 않는다.**
 _display: ContextVar[bool] = ContextVar("nabla_availability_display", default=False)
 
 
@@ -400,6 +401,8 @@ def _probe_now(entry: dict[str, Any], key: str, cmd: list[str], marker: _Markers
             _probe_cache[key] = (at, state, reason)
             _probe_cache[shared] = (at, state, "")
             _probe_binaries[key] = _probe_binaries[shared] = _binary_name(cmd[0])
+            # 뒤 확인이 끝나면 다음 표시 읽기가 15초 표시 캐시를 기다리지 않고 새 답을 바로 본다(D927)
+            _display_cache.clear()
     return state
 
 
@@ -990,6 +993,43 @@ def _declared_probe(entry: dict[str, Any]) -> Optional[tuple[list[str], _Markers
         return _probe_decl(harness_catalog.auth_entry({"id": entry.get("id"), "runtime": "cli"}, entry))
     except Exception:  # noqa: BLE001 - 예열 대상 고르기의 오류가 목록 읽기를 깨면 안 된다(판정 길이 그 행을 제 규칙으로 다시 읽는다)
         return _probe_decl(entry)
+
+
+def warm_stale_display_probes(models: list[dict[str, Any]], *, skip_shared: frozenset[str] = frozenset()) -> None:
+    """표시용 모델 목록이 식거나 빈 선언 프로브를 보았을 때 뒤에서 명령마다 한 번씩만 다시 잰다(D927). 호출자 스레드를 기다리게 하지 않는다."""
+    from backend import harness_catalog
+
+    now = time.monotonic()
+    seen = set(skip_shared)
+    for m in models:
+        if not isinstance(m, dict) or turned_off(m):
+            continue
+        left = days_until_retire(m, default_model_name(m))
+        if left is not None and left < 0:
+            continue
+        if m.get("interface", "cli") != "cli" or model_catalog.endpoint_of(m) is not None:
+            continue
+        cmd_name = m.get("command", "")
+        if not isinstance(cmd_name, str) or not cmd_name or not _has_adapter(m):
+            continue
+        if not harness_catalog.installed_path(cmd_name):
+            continue
+        decl = _declared_probe(m)
+        if decl is None:
+            continue
+        with background_reads():
+            if _disabled_in_background(m):
+                continue
+        cmd, marker = decl
+        shared = _shared_key(cmd, marker)
+        if shared in seen:
+            continue
+        seen.add(shared)
+        key = _probe_key(m, cmd)
+        hit = _newest(m, key, cmd, marker)
+        ttl = _AUTH_PROBE_LATE_TTL if shared in _probe_late else _AUTH_PROBE_TTL
+        if hit is None or now - hit[0] >= ttl:
+            _refresh_in_background(m, key, cmd, marker, within=ttl)
 
 
 def _warm_uncached_cli_probes(models: list[dict[str, Any]]) -> None:

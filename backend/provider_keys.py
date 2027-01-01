@@ -30,6 +30,7 @@ import os
 from typing import Any, Mapping, MutableMapping, Optional
 
 from backend import env as _env
+from backend.decision_providers import KEYRING_ONLY
 
 APP = "api-keys"
 MCP_APP = "mcp"
@@ -191,6 +192,8 @@ def process_copy(name: str, *, environ: Optional[Mapping[str, str]] = None) -> t
 def publish(name: str, value: str, *, environ: Optional[MutableMapping[str, str]] = None) -> None:
     """키링에 둔 값을 이 프로세스 환경에 올리고 그 출처를 적는다 — 한 잠금 안에서(`process_copy` 가 반쯤 올린 짝을 보지 않게). 올린 이름은
     자식 환경에서 벗긴다(`env.set_private` — 이름을 값보다 먼저 적는다). 부르는 쪽은 `settings_connect.save_key`(넣기)와 `hydrate`(기동)다."""
+    if name in KEYRING_ONLY:
+        return
     target = os.environ if environ is None else environ
     with _PROCESS_LOCK:
         _SUPPLIED.add(name)
@@ -230,7 +233,7 @@ def put(name: str, value: str, *, root: Any = None, app: str = APP) -> None:
     if failure is not None:
         # except 밖에서 낸다 — 원래 예외가 `__context__` 로 따라가지 않게(그 문장에 무엇이 있을지 이 모듈이 정할 수 없다)
         raise failure
-    if app == APP:
+    if app == APP and name not in KEYRING_ONLY:
         with _PROCESS_LOCK:
             _SUPPLIED.add(name)
 
@@ -300,7 +303,7 @@ def hydrate(*, root: Any = None, environ: Optional[MutableMapping[str, str]] = N
     loaded: list[str] = []
     for field in fields:
         name = name_of(field)
-        if not name or target.get(name):
+        if not name or name in KEYRING_ONLY or target.get(name):
             continue
         value = None
         try:

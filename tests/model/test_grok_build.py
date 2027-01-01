@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -12,10 +13,13 @@ from dataclasses import replace
 
 import pytest
 
+from _grok_cli import home, run, values, ws  # noqa: F401 - 격리된 시험용 홈과 작업 폴더
 from _optional import needs_seed_roster
 from _paths import REPO_ROOT
-from backend import agent_catalog, agent_setup, grok_build, harness_acp, harness_catalog, harness_probe, repository_edit, roster, storage
+from backend import agent_catalog, agent_setup, availability, composite, grok_build, harness_acp, harness_catalog, harness_probe
+from backend import model_discovery, repository_edit, roster, runs_api, storage
 from backend.agent_installers import CATALOG, SWITCH_COMMANDS
+from backend.executor.adapters import acp_cli
 
 OLD, NEW = "grok 1.0.116 (d45bc0d81417)\n", "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]\n"
 NEW_PROGRAM = "/home/p/.grok/downloads/agent-host-2.0.25-linux-x64"
@@ -65,6 +69,41 @@ def _register(state, aid, **changes):
            "provenance": {"source": "harness-catalog"}, "source": roster.USER_SOURCE, **changes}
     (state["registry"] / "roster" / f"{aid}.json").write_text(json.dumps(doc), encoding="utf-8")
     return doc
+
+
+@pytest.mark.parametrize("rid", ["grok-cli", "grok-acp"])
+@pytest.mark.parametrize("name,listed", [("grok-5-beta", True), ("grok-5-beta", False), ("grok-other", False)])
+def test_grok_saved_max_reaches_the_adapter_even_before_discovery(pc, home, ws, monkeypatch, rid, name, listed):
+    """저장한 팀은 발견 전에도 모델과 강도를 그대로 싣는다. 새로 강도를 고를 때는 현재 목록을 따른다."""
+    _register(pc, "saved", name="Saved", engine={"model_id": rid, "submodel": name}, harness={"effort": "max"})
+    if listed:
+        model_discovery.note_grok_models(f"Available models:\n  - {name}\n")
+    entry = next(r for r in roster.model_rows() if r["id"] == rid)
+    assert (name in entry["submodels"]) is listed
+    team = {"graph": {"nodes": [{"id": "n", "kind": "agent", "agent_ref": "saved", "transport": "headless"}]}}
+    resolved = composite.resolve_agents(team, catalog={rid: entry})
+    node = resolved["graph"]["nodes"][0]
+    assert node["model"] == {"id": rid, "submodel": name} and node["effort"] == "max"
+    assert availability.run_preflight(resolved, [{**entry, "available": True}]) == ([], [])
+    problem = runs_api._solo_effort_problem(resolved, "max", [entry])
+    if listed:
+        assert problem is None
+    else:
+        assert "supported: low, medium, high" in problem
+
+    if rid == "grok-cli":
+        args = run(monkeypatch, ws, node)["args"]
+    else:
+        args = []
+
+        async def capture(argv, **kwargs):
+            args.extend(argv)
+            raise acp_cli.acp.AcpStartError("stop here")
+
+        monkeypatch.setattr(acp_cli.acp.AcpConnection, "open", capture)
+        asyncio.run(acp_cli.AcpCLIAdapter(entry).call("p", node, ws, permission="full"))
+    assert values(args, "-m") == [name]
+    assert values(args, "--reasoning-effort") == ["max"]
 
 
 # ── 이름 ────────────────────────────────────────────────────────────────

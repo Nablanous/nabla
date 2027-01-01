@@ -77,7 +77,8 @@ class Route:
         out = {**answer, "computer": self.label}
         if listing and self.several:
             out["other_computers"] = [links.label(row, self.linked) for row in self.rest()]
-        if answer.get("confirmation_required") is True and isinstance(answer.get("question"), str) and isinstance(answer.get("question_ko"), str):
+        if (answer.get("confirmation_required") is True and isinstance(answer.get("question"), str)
+                and isinstance(answer.get("question_ko"), str) and 'Computer: "' not in answer["question"]):
             out["question"], out["question_ko"] = pa_questions.on_computer((answer["question"], answer["question_ko"]), self.home.get("name") or self.home["device"])
         return out
 
@@ -216,11 +217,23 @@ class Route:
 
     async def _outdated(self, op: str, *, starts: bool) -> tasks.TaskError:
         version = self.home.get("version")
-        has = f"Nabla {version}, which does not have {op} yet" if version else f"an older Nabla that does not have {op} yet"
+        label_op = "agent_create with turn_on" if op == "agent_create_live" else op
+        has = f"Nabla {version}, which does not have {label_op} yet" if version else f"an older Nabla that does not have {label_op} yet"
         # project_status를 아는 0.7.9도 할 일은 못 쓴다. 다른 PC가 이 보드를 쓸 수 있다고 짐작하지 않는다.
         if op in pc_home.OPS_PROJECT_TODOS:
             return _refusal(tasks.Conflict, f"{self.quoted} has {has}. {UPDATE_HOW}",
                             code="computer_outdated", computer=self.label, computer_version=version)
+        if op in ("team_create", "agent_create_live"):
+            able = [
+                row for row, answer in await self.ask_rest("overview", {})
+                if isinstance(answer, dict) and op in ((answer.get("data") or {}).get("ops") or ())
+            ]
+            names = [links.label(row, self.linked) for row in able]
+            text = f"{self.quoted} has {has}. {UPDATE_HOW}"
+            if able and starts:
+                listed = ", ".join(described(row, self.linked) for row in able)
+                text += f'. On now and able to do this: {listed}. Pass computer "{names[0]}" to use it'
+            return _refusal(tasks.Conflict, text, code="computer_outdated", computer=self.label, computer_version=version, other_computers=names)
         probe = ("project_status", {}) if op.startswith("project_") else ("thread_list", {"status": None, "limit": "1"}) if op.startswith("thread_") else ("ping", {})
         return await self._elsewhere(tasks.Conflict, "computer_outdated", f"{self.quoted} has {has}. {UPDATE_HOW}", probe=probe, version=version, starts=starts)
 

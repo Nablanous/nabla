@@ -1,5 +1,5 @@
 // 스킬 한 편의 상세(D157 · D769) - 무엇을 하는 스킬이고 누가 쓰는가. 틀은 에이전트 · 도구의 상세와 같다(DetailFrame + 장착판).
-// 세 절이 없는 옛 꼴은 파일 글을 그대로 그린다. 읽기 전용 묶음의 편(`read_only` - 확장의 묶음 제공자가 읽은 편, dev 판에서는 Del 의 스킬 D557, Skills.jsx 의
+// 세 절이 없는 편은 머리를 뺀 본문을 그린다. 읽기 전용 묶음의 편(`read_only` - 확장의 묶음 제공자가 읽은 편, dev 판에서는 Del 의 스킬 D557, Skills.jsx 의
 // `repositoryGroups()`)과 고치는 길이 닫힌 세션(이 PC 에서 앱을 연 멤버, D504)에는 손잡이가 없다.
 import { useState } from 'react'
 import { useRouteOpen } from '../../lib/useRouteOpen.js'
@@ -10,7 +10,7 @@ import StudioError from '../../components/studio/StudioError.jsx'
 import MoreButton from '../../components/layout/MoreButton.jsx'
 import { IconPencil, IconTrash, IconUsers } from '../../components/icons.jsx'
 import { Button } from '../../components/ui/index.js'
-import { noteText } from '../../lib/skills.js'
+import { noteText, skillBody } from '../../lib/skills.js'
 import { BoardRow } from '../agent-hub/Equipment.jsx'
 import Fact from '../studio/Fact.jsx'
 import AttachmentTarget from './AttachmentTarget.jsx'
@@ -29,6 +29,7 @@ export default function SkillDetail({ skill, roster, problem = null, onEdit, onF
   const name = skill.title || skill.name
   const parts = skill.parts || {}
   const whole = (skill.reasons || []).includes('no_head') || !PARTS.some(([key]) => parts[key])
+  const body = whole ? skillBody(skill) : ''
   const needs = NOTHING.test((skill.tools || '').trim()) ? '' : skill.tools
   const notes = (skill.notes || []).map(noteText).filter(Boolean)
   const used = skill.used_by || {}
@@ -61,7 +62,7 @@ export default function SkillDetail({ skill, roster, problem = null, onEdit, onF
         {skill.when_to_use && <BoardRow title="When to use" text><p className="board-text">{skill.when_to_use}</p></BoardRow>}
         {needs && <BoardRow title="Needs" text><p className="board-text">{needs}</p></BoardRow>}
         {whole
-          ? skill.content && <BoardRow title="Text" text testId="skill-content"><Markdown>{skill.content}</Markdown></BoardRow>
+          ? body && <BoardRow title="Text" text testId="skill-content"><Markdown>{body}</Markdown></BoardRow>
           : PARTS.filter(([key]) => parts[key]).map(([key, label]) => <BoardRow key={key} title={label} text testId={`skill-part-${key}`}><Markdown>{parts[key]}</Markdown></BoardRow>)}
       </div>
       <CollapsibleGroup title="Advanced" testId="skill-advanced">

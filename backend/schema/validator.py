@@ -144,6 +144,10 @@ def validate_structure(
     id_set = set(node_ids)
     for n in nodes:
         nid = n.get("id")
+        if "decision" in n:
+            if (n.get("kind", "agent") != "agent" or not n.get("agent_ref") or n.get("is_template")
+                    or n.get("aggregate") or n.get("output_contract") != "structured_json"):
+                errors.append(f"Node '{nid}': a decision needs a fixed agent_ref and structured_json output")
         if any(_is_orchestration_guide_skill(sk) for sk in (n.get("skills") or [])):
             errors.append(
                 f"Node '{nid}': 'nabla_orchestration' is an orchestrator guide and cannot be attached to a node's skills"

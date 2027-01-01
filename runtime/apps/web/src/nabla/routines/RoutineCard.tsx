@@ -58,24 +58,32 @@ export function RoutineCard(
   // Another computer's Routine may have the id of one here.
   const here = usePrimaryEnvironmentId() === props.environmentId;
   const computer = useNablaComputer(here ? null : props.environmentId);
+  const routines =
+    (here ? host?.routines : computer && host?.routinesFor?.(props.environmentId)) ?? null;
   const { request } = props;
-  const setup =
-    here && request ? host?.routines?.setup?.(request.id, routineId, request.threadId) : undefined;
+  const setup = request ? routines?.setup?.(request.id, routineId, request.threadId) : undefined;
   const display = useHostSource(setup);
+  const trouble = useSyncExternalStore(setup?.subscribe ?? never, () => setup?.trouble?.() ?? null);
   const review = readRoutineSetup(display, copy.setup.fields, hidden);
   const revision = review?.state === "pending" ? review.revision : null;
   // A failed read takes the review off the card. What the person saw of this request outlives it.
   const [seen, setSeen] = useState({ id: request?.id, revision });
   if (revision !== null && (seen.revision === null || seen.id !== request?.id))
     setSeen({ id: request?.id, revision });
-  if (request && !here) {
-    return <Quiet label={computer ? copy.setup.away(computer.name) : copy.setup.local} />;
-  }
   if (request && review?.state !== "applied") {
-    if (setup && display === undefined) return <Skeleton className="h-32 w-full" />;
-    if (!setup || !review || review.state === "failed") {
-      return <NablaErrorState title={copy.setup.failed} onRetry={setup?.retry} />;
+    const local = computer ? copy.setup.away(computer.name) : copy.setup.local;
+    if (!setup) return <Quiet label={local} />;
+    if (display === undefined) return <Skeleton className="h-32 w-full" />;
+    if (!review || review.state === "failed") {
+      return (
+        <NablaErrorState
+          title={copy.setup.failed}
+          detail={review?.state === "failed" ? (trouble ?? "") : ""}
+          onRetry={setup.retry}
+        />
+      );
     }
+    if (review.state === "local") return <Quiet label={local} />;
     if (review.state !== "pending") return <Quiet label={copy.setup[review.state]} />;
     return (
       <SetupReview
@@ -84,14 +92,13 @@ export function RoutineCard(
         review={review}
         display={display}
         source={setup}
+        computer={computer}
         acknowledged={seen.revision}
         onAcknowledge={() => setSeen({ id: request.id, revision: review.revision })}
         onDecision={props.onDecision}
       />
     );
   }
-  const routines =
-    (here ? host?.routines : computer && host?.routinesFor?.(props.environmentId)) ?? null;
   return (
     <SavedRoutine
       routineId={routineId}
@@ -347,6 +354,7 @@ function RoutineFrame(props: {
                 size="head"
               />
               <p className="text-xs wrap-anywhere text-muted-foreground">{routine.when}</p>
+              {props.status !== "pending" && <RoutineDecision routine={routine} />}
               <RoutineTask task={routine.task} />
               {routine.turnedOff?.changed && (
                 <p className="text-xs wrap-anywhere text-muted-foreground">{routine.permission}</p>
@@ -357,6 +365,23 @@ function RoutineFrame(props: {
       </div>
       {props.children}
     </div>
+  );
+}
+
+export function RoutineDecision({ routine }: { readonly routine: NablaRoutineNow }) {
+  const labels = useInlineCardCopy().routine.setup.fields;
+  if (!routine.condition) return null;
+  return (
+    <span className="grid grid-cols-[auto_1fr] gap-x-3 text-xs wrap-anywhere">
+      <span className="text-muted-foreground">{labels.condition}</span>
+      <span>{routine.condition}</span>
+      {routine.sends && (
+        <>
+          <span className="text-muted-foreground">{labels.sends}</span>
+          <span>{routine.sends}</span>
+        </>
+      )}
+    </span>
   );
 }
 
@@ -480,18 +505,20 @@ function SetupReview(
     readonly review: PendingSetup;
     readonly display: unknown;
     readonly source: NablaSetupSource;
+    /** The person's other computer it runs on. Null for this one. */
+    readonly computer: NablaComputer | null;
     readonly acknowledged: number | null;
     readonly onAcknowledge: () => void;
   },
 ) {
-  const { review, display, source } = props;
+  const { computer, review, display, source } = props;
   const { routine, revision } = review;
   const changed = props.acknowledged !== revision;
   const paused = useReviewPause(revision, changed);
   const choices = useSetupChoices();
   const waiting = choices.waiting(source);
   const refusal = choices.error(source);
-  const { routine: copy, hidden } = useInlineCardCopy();
+  const { routine: copy, hidden, runsOn } = useInlineCardCopy();
   const words = copy.setup;
   const [doing, setDoing] = useState<"approve" | "decline" | null>(null);
   const [error, setError] = useState("");
@@ -522,7 +549,7 @@ function SetupReview(
       status="pending"
       routine={routine}
       details={setupDetails(review, words)}
-      away={false}
+      away={computer !== null}
     >
       <SetupFields
         review={review}
@@ -551,6 +578,7 @@ function SetupReview(
           />
         }
       >
+        {computer ? <CardPlace className="px-2">{runsOn(computer.name)}</CardPlace> : null}
         {refusal && <Problem line={refusal} />}
         {changed ? <Problem line={words.changed} /> : null}
         {problem && !(changed && problem === words.changed) ? <Problem line={problem} /> : null}

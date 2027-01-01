@@ -228,7 +228,6 @@ import {
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
-import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
@@ -251,9 +250,18 @@ import { pendingDraftWork } from "./pendingDraftWork";
 import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
 
+// Nabla: a question's panel (and Markdown with it) stays out of the Chat's first load (D927).
+const ComposerPendingUserInputPanel = laterPart(
+  () =>
+    import("./ComposerPendingUserInputPanel").then(
+      (module) => module.ComposerPendingUserInputPanel,
+    ),
+  { ahead: 1 },
+);
+
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
-import { useGT } from "gt-react";
+import { useGT } from "../../nabla/lazyGt";
 import { BuildingIcon, CircleAlertIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@nabla-engine/shared/assistantCitations";
@@ -267,10 +275,13 @@ import {
 } from "../../nabla/agentPicker.logic";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { useCaretAfterDictation } from "../../nabla/dictation";
+import { allowsPromptSuggestion } from "../../nabla/firstScreenPrompts.logic";
+import { FirstScreenPrompt, useFirstScreenPrompt } from "../../nabla/FirstScreenPrompt";
 import { resolveNablaComposerPlaceholder } from "../../nabla/nablaComposer.logic";
 import { registerNablaQueueDockSlot } from "../../nabla/nablaComposerQueueDock";
 import { useDelAvailable, useSelectedNablaAgent } from "../../nabla/nablaAgents";
 import { isNablaEmbedded, useNablaEmbedded } from "../../nabla/nablaEmbedded";
+import { laterPart } from "../../nabla/laterPart";
 import { openInNabla } from "../../nabla/nablaOpen";
 import { PictureNote } from "../../nabla/PictureNote";
 import { signInToSend } from "../../nabla/providerTrouble";
@@ -2541,26 +2552,45 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
 
   // Escape dismisses the suggestion so Tab moves focus again.
-  const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
+  const {
+    suggestion: promptSuggestion,
+    dismiss: dismissPromptSuggestion,
+    draftDismissed,
+  } = usePromptSuggestion(
     environmentId,
     activeThread,
     activeThreadRuns,
+    insideNabla && routeKind === "draft" ? composerDraftTargetKey : null,
   );
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
-  const offeredPromptSuggestion =
-    phase !== "running" &&
-    !isSendBusy &&
-    !freshSessionArmed &&
-    !speechInput.freezesEditor &&
-    composerContextRecords.size === 0 &&
-    !isComposerApprovalState &&
-    !activePendingProgress &&
-    !projectSelectionRequired &&
-    !showProviderUnavailable
-      ? promptSuggestion
-      : null;
+  const canSuggest = allowsPromptSuggestion({
+    running: phase === "running",
+    busy: isSendBusy,
+    freshSession: freshSessionArmed,
+    frozen: speechInput.freezesEditor,
+    hasContext: composerContextRecords.size !== 0,
+    approval: isComposerApprovalState,
+    question: Boolean(activePendingProgress),
+    needsProject: projectSelectionRequired,
+    unavailable: showProviderUnavailable,
+  });
+  const offeredPromptSuggestion = canSuggest ? promptSuggestion : null;
+  const firstPromptRef = useRef<string>(null);
+  const showFirstPrompt = useFirstScreenPrompt({
+    insideNabla,
+    draft: routeKind === "draft",
+    idle:
+      canSuggest && !providerCatalogPending && !draftDismissed && offeredPromptSuggestion === null,
+    empty:
+      prompt.length === 0 &&
+      !composerSendState.hasSendableContent &&
+      composerDraft.persistedAttachments.length === 0,
+    recipient,
+    selectedInstanceId,
+    modelCount: multipleModelSelections?.length ?? 1,
+  });
 
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) =>
     composerCommandKeyHandler({
@@ -2600,7 +2630,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readComposerSnapshot,
       applyPromptReplacement,
       submitComposer,
-      promptSuggestion: offeredPromptSuggestion,
+      promptSuggestion: showFirstPrompt ? firstPromptRef.current : offeredPromptSuggestion,
       dismissPromptSuggestion,
     })(key, event, isTaskItem);
 
@@ -3999,6 +4029,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                                 : "Enable a provider in Settings to send a message"
                               : (offeredPromptSuggestion ??
                                 (insideNabla ? nablaIdlePlaceholder : DEFAULT_COMPOSER_PLACEHOLDER))
+                    }
+                    placeholderContent={
+                      showFirstPrompt ? (
+                        <FirstScreenPrompt
+                          key={composerDraftTargetKey}
+                          ref={firstPromptRef}
+                          onAccept={(text) => {
+                            if (!promptRef.current) applyPromptReplacementStable(0, 0, text);
+                          }}
+                        />
+                      ) : undefined
                     }
                     placeholderSuffix={
                       offeredPromptSuggestion !== null ? (

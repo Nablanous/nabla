@@ -967,7 +967,18 @@ const toolFields = {
   tests: Schema.optionalKey(Schema.Array(NablaToolTest)),
 };
 const toolSummary = {
-  operation: toolOperation,
+  operation: Schema.Literals([...agentToolOperations, "script", "decision"]),
+  destination: Schema.optionalKey(Schema.String),
+  decision: Schema.optionalKey(
+    Schema.Struct({
+      provider: Schema.String,
+      model: Schema.String,
+      type: Schema.Literals(["predicate", "choice", "score"]),
+      question: Schema.optionalKey(Schema.String),
+      threshold: Schema.optionalKey(Schema.Number),
+      options: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
   parameters: Schema.Array(Schema.String),
   /** For `script` only. */
   inputs: Schema.optionalKey(Schema.Array(NablaToolInput)),
@@ -1041,13 +1052,27 @@ export const NablaToolSaveResponse = Schema.Struct({
   id: toolId,
 });
 export type NablaToolSaveResponse = typeof NablaToolSaveResponse.Type;
-/**
- * What Nabla finds wrong with the code of a tool nobody saved yet, or with new code for the saved one
- * `baseVersion` names. It reads the code and runs nothing.
- */
+export const NablaDecisionDefinition = Schema.Struct({
+  provider: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  type: Schema.Literals(["predicate", "choice", "score"]),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+  threshold: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  options: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(255))),
+  examples: Schema.Array(
+    Schema.Struct({
+      input: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192)),
+      expect: Schema.NullOr(Schema.Union([Schema.Boolean, Schema.String, Schema.Finite])),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+});
+
+/** The card checks definitions without saving tools or running examples. */
 export const NablaToolCheckRequest = Schema.Struct({
   id: toolId,
   ...toolFields,
+  operation: toolSummary.operation,
+  decision: Schema.optionalKey(NablaDecisionDefinition),
   baseVersion: Schema.optionalKey(skillVersion),
 });
 export type NablaToolCheckRequest = typeof NablaToolCheckRequest.Type;
@@ -1867,6 +1892,14 @@ export type NablaRoutineMissedPolicy = typeof NablaRoutineMissedPolicy.Type;
 export const NablaRoutineTriggerKind = Schema.Literals(["schedule", "webhook", "on_event"]);
 export type NablaRoutineTriggerKind = typeof NablaRoutineTriggerKind.Type;
 
+export const NablaRoutineCondition = Schema.Struct({
+  tool: TrimmedNonEmptyString,
+  version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+  path: Schema.optionalKey(TrimmedNonEmptyString),
+  text: Schema.optionalKey(Schema.String),
+  equals: Schema.optionalKey(TrimmedNonEmptyString),
+});
+
 /** `in` compares with `values`, `exists` with nothing, the others with `value`. */
 export const NablaRoutineWebhookFilter = Schema.Struct({
   path: TrimmedNonEmptyString,
@@ -1961,6 +1994,7 @@ export const NablaRoutineDetail = teamRow(
     task: Schema.String,
     notify: Schema.String,
     network: Schema.Boolean,
+    condition: Schema.optionalKey(NablaRoutineCondition),
     limits: NablaRoutineLimits,
     lastStatus: Schema.NullOr(Schema.String),
     lastRunAt: Schema.NullOr(Schema.String),
@@ -1989,6 +2023,7 @@ export const NablaRoutineCreateRequest = Schema.Struct({
   everyMinutes: Schema.optionalKey(NablaRoutineEveryMinutes),
   onceAt: Schema.optionalKey(TrimmedNonEmptyString),
   triggerKind: Schema.optionalKey(NablaRoutineTriggerKind),
+  condition: Schema.optionalKey(NablaRoutineCondition),
   webhook: Schema.optionalKey(NablaRoutineWebhook),
   timezone: Schema.optionalKey(TrimmedNonEmptyString),
   missed: Schema.optionalKey(NablaRoutineMissedPolicy),
@@ -2020,6 +2055,7 @@ export const NablaRoutineUpdateRequest = Schema.Struct({
   everyMinutes: Schema.optionalKey(NablaRoutineEveryMinutes),
   onceAt: Schema.optionalKey(TrimmedNonEmptyString),
   triggerKind: Schema.optionalKey(NablaRoutineTriggerKind),
+  condition: Schema.optionalKey(Schema.NullOr(NablaRoutineCondition)),
   webhook: Schema.optionalKey(NablaRoutineWebhook),
   timezone: Schema.optionalKey(TrimmedNonEmptyString),
   missed: Schema.optionalKey(NablaRoutineMissedPolicy),
@@ -2542,6 +2578,13 @@ export const NablaNetworkMember = Schema.Struct({
   workspace: Schema.optionalKey(Schema.String),
   since: Schema.optionalKey(Schema.NullOr(Schema.String)),
   unread: Schema.optionalKey(NonNegativeInt),
+  service: Schema.optionalKey(Schema.String),
+  picture: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  last_contact_at: Schema.optionalKey(Schema.String),
+  checks_every_seconds: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
+  next_check_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  waiting: Schema.optionalKey(NonNegativeInt),
+  strengths: Schema.optionalKey(Schema.String),
 });
 export type NablaNetworkMember = typeof NablaNetworkMember.Type;
 

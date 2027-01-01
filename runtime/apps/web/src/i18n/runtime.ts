@@ -1,40 +1,65 @@
 import { resolveLocale } from "@nabla-engine/client-runtime/locales";
-import { getTranslationsSnapshot } from "gt-react";
 
 import {
   getClientSettings,
   subscribeClientSettings,
   updateClientSettings,
 } from "../hooks/useSettings";
-import { initializeI18n } from "./initializeI18n";
+import type * as Translated from "../nabla/translatedApp";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
-
-type LocaleTranslations = Awaited<ReturnType<typeof getTranslationsSnapshot>>;
 
 export interface I18nSnapshot {
   readonly locale: string;
-  readonly translations: LocaleTranslations;
+  readonly translations: Translated.LocaleTranslations;
+  /** Null until another language than English is asked for: `gt-react` loads with it (D927). */
+  readonly TranslatedApp: typeof Translated.TranslatedApp | null;
 }
 
-const loadedTranslations: LocaleTranslations = { [DEFAULT_LOCALE]: {} };
+const loadedTranslations: Translated.LocaleTranslations = { [DEFAULT_LOCALE]: {} };
 const pendingLoads = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
-let snapshot: I18nSnapshot = { locale: DEFAULT_LOCALE, translations: { ...loadedTranslations } };
+let translated: typeof Translated | null = null;
+let translatedLoad: Promise<typeof Translated> | null = null;
+let snapshot: I18nSnapshot = {
+  locale: DEFAULT_LOCALE,
+  translations: { ...loadedTranslations },
+  TranslatedApp: null,
+};
 let requestedLocale = DEFAULT_LOCALE;
+
+function loadTranslated(): Promise<typeof Translated> {
+  translatedLoad ??= import("../nabla/translatedApp").then(
+    (module) => {
+      module.initializeI18n(persistGTLocale);
+      translated = module;
+      return module;
+    },
+    (error: unknown) => {
+      translatedLoad = null;
+      throw error;
+    },
+  );
+  return translatedLoad;
+}
 
 function loadLocale(locale: string): Promise<void> {
   if (locale in loadedTranslations) return Promise.resolve();
   let load = pendingLoads.get(locale);
   if (!load) {
     // GT resolves a failed load to an empty catalog. Leave it uncached: English renders now
-    // and the next request retries.
-    load = getTranslationsSnapshot(locale).then((loaded) => {
-      pendingLoads.delete(locale);
-      const translations = loaded[locale];
-      if (translations && Object.keys(translations).length > 0) {
-        loadedTranslations[locale] = translations;
-      }
-    });
+    // and the next request retries. So does GT itself when its chunk fails to load.
+    load = loadTranslated()
+      .then((module) => module.getTranslationsSnapshot(locale))
+      .then(
+        (loaded) => {
+          const translations = loaded[locale];
+          if (translations && Object.keys(translations).length > 0) {
+            loadedTranslations[locale] = translations;
+          }
+        },
+        () => undefined,
+      )
+      .then(() => void pendingLoads.delete(locale));
     pendingLoads.set(locale, load);
   }
   return load;
@@ -45,7 +70,11 @@ function activateLocale(locale: string): void {
   if (snapshot.locale === locale && snapshot.translations[locale] === loadedTranslations[locale]) {
     return;
   }
-  snapshot = { locale, translations: { ...loadedTranslations } };
+  snapshot = {
+    locale,
+    translations: { ...loadedTranslations },
+    TranslatedApp: translated?.TranslatedApp ?? null,
+  };
   document.documentElement.lang = locale;
   for (const listener of listeners) listener();
 }
@@ -67,7 +96,6 @@ export function persistGTLocale(locale: string): void {
 }
 
 export function startI18n(): void {
-  initializeI18n(persistGTLocale);
   subscribeClientSettings(applyLanguageSetting);
   applyLanguageSetting();
 }

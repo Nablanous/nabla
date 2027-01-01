@@ -6,6 +6,8 @@ import { COMPACTION_SUGGESTION_MIN_TOKENS } from "@nabla-engine/shared/claudeCom
 import { derivePendingBackgroundWork } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
+import { withoutEndedSideWakes } from "../nabla/sideWakes.ts";
+
 // Claude Code's idleCompaction defaults to 200K and won't go below 100K. Below
 // that a cold re-read is cheap, so compacting mostly loses context for little
 // saving.
@@ -55,7 +57,7 @@ export function idleCompactionWindow(
     return null;
   if (!isListedThreadLineage(thread.lineage)) return null;
   // A removed or steered queued message leaves a cancelled run that never started.
-  const latestRun = runs
+  const latestRun = withoutEndedSideWakes(runs)
     .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
     .reduce<(typeof runs)[number] | null>(
       (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),

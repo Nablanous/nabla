@@ -3,7 +3,7 @@
 // React · api.js 를 부르지 않는다(tests/node/needs-you.test.mjs).
 import { isOpenStage as handoffOpen, requesterName, stageOf as handoffStage, titleOf } from '../features/agent-handoff/handoffModel.js'
 import { isOpenStage as connectOpen, requesterLine, stageOf as connectStage } from '../features/marketplace/connect/connectModel.js'
-import { askTitle, engineAsk } from './agentsWaiting.js'
+import { askTitle, engineAsk, engineKindWord } from './agentsWaiting.js'
 import { humanizeId } from './format.js'
 import { cleanTaskTitle, proposalFrom, proposalTitle, silenceWho } from './handoffTakeover.js'
 import { assigneeLabel, describeAction, engineRequester, remoteRequester, serviceName } from './inboxCopy.js'
@@ -65,6 +65,13 @@ const AGENT_ROWS = {
 
 /** 종류마다 `id`(그 종류 안의 id), `row`(줄의 말과 얼굴), 끝난 카드도 남기는 종류는 `open`(아직 사람이 할 일이 있는가). `by` 는 이름을 푸는 손이다 */
 export const NEEDS = {
+  assistant: {
+    id: (item) => item.id,
+    row: (item, by) => {
+      const requester = by.agent(item.from_agent) || item.from_name || 'Chat'
+      return { title: item.name, requester, who: [requester, item.message].join(' · '), act: 'Open', face: { assistant: item } }
+    },
+  },
   cost: {
     id: (doc) => doc.approval_id,
     row: ({ task, scope }) => ({ title: 'Paid API cost', who: task?.task || scopeLabel(scope), act: 'Approve', face: { icon: 'cost' } }),
@@ -122,6 +129,10 @@ export const NEEDS = {
     open: (row) => handoffOpen(handoffStage(row)),
     row: (row, by) => ({ title: titleOf(handoffStage(row), by.agent(row.target)), who: requesterName(row, by.agent), act: 'Approve', face: { agent_id: row.target } }),
   },
+  decision: {
+    id: (doc) => doc.id,
+    row: (doc) => ({ title: doc.name, who: doc.tool, act: 'Answer', face: doc.owner }),
+  },
   routine: {
     id: (doc) => doc.id,
     row: (doc, by) => ({
@@ -136,6 +147,43 @@ export const NEEDS = {
     row: (card, by) => {
       const { name, face } = cardSender(card)
       return { title: openCardTitle(card), who: name || by.agent(face.agent_id) || 'Agent', act: card.tool === 'nabla_build_ask' ? 'Answer' : 'Review', face }
+    },
+  },
+  awayRequest: {
+    id: ({ deviceId, request }) => `${deviceId}:${request.threadId}:${request.requestId}`,
+    row: ({ computer, request }) => {
+      const who = [request.agent?.name, computer].filter(Boolean).join(' · ')
+      return {
+        title: request.title || engineKindWord(request.kind),
+        who,
+        act: 'Open',
+        face: { remote: true, agent_id: request.agent?.rosterAgent || null, name: request.agent?.name || computer },
+      }
+    },
+  },
+  awayRoutine: {
+    id: ({ deviceId, doc }) => `${deviceId}:${doc.id}`,
+    row: ({ computer, doc }) => {
+      const who = [setupRequesterName(doc, {}), computer].filter(Boolean).join(' · ')
+      return {
+        title: routineNeedTitle(doc),
+        who,
+        act: 'Review',
+        face: { remote: true, ...(doc.after?.owner || {}), name: computer },
+      }
+    },
+  },
+  awayCard: {
+    id: ({ deviceId, card }) => `${deviceId}:${card.itemId}`,
+    row: ({ computer, card }) => {
+      const { name, face } = cardSender(card)
+      const who = [name, computer].filter(Boolean).join(' · ')
+      return {
+        title: openCardTitle(card),
+        who,
+        act: 'Open',
+        face: { remote: true, ...face, name: name || computer },
+      }
     },
   },
   task: { id: (task) => task.id, row: (task, by) => ({ title: taskText(task), who: assigneeLabel(task, by.lists.roster).text, act: 'Open', face: task.assignee }) },

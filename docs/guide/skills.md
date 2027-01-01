@@ -63,6 +63,21 @@ A small tool does one exact thing for your agents, such as a calculation that ha
 
 You find your tools in **Studio › Tools**. There you can also make one without code: a text with blanks to fill in, one value out of JSON, one tool of an MCP server, or a model on this computer.
 
+## Decision tools
+
+A Decision tool answers one question about a text, such as *Is this a bug report?* It says Yes or No, picks one of your options, or gives a score. When it is not sure enough, it says Unsure, and you decide. It uses your own API key with OpenAI, Google, Perplexity, TypeSafe or Liquid AI.
+
+1. In **Settings › API keys**, add the key. Then set **Daily limit** under **Decision APIs**. All Decision tools share this limit, and at 0 none of them runs.
+2. In **Studio › Tools**, select **New tool** and choose **Decision**.
+3. Write the question, choose the answer, and set how sure the tool has to be.
+4. Add examples with the answers you expect. **Run examples (paid)** shows how many match. Saving the tool costs nothing.
+
+You can also ask for one in Chat. The card shows the question and the provider that gets the text before you select **Create**.
+
+- **In a routine.** A routine on a [webhook](routines.md#run-it-from-another-service) can ask the tool before each run.
+- **In a team.** Ask for it in Chat: *First check if this is a bug report. If yes, let Codex fix it. If you are not sure, ask me.* The card shows the steps and which answer leads where.
+- **For your agents.** Attach the tool to an agent, as with any other tool.
+
 ## Bundles
 
 A bundle packs skills, evals and MCP connections together, so that you can turn them on, turn them off or pass them on as one.

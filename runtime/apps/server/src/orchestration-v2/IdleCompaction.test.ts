@@ -179,6 +179,34 @@ describe("idleCompactionWindow", () => {
     // A turn Claude itself reported as cancelled did run, so it stays the latest.
     steered.runs = steered.runs.map((run) => ({ ...run, startedAt: at(-MINUTE_MS) }));
     expect(idleCompactionWindow(steered, NOW_MS)).toBeNull();
+    // Nabla: a turn beside the conversation holds compaction back until it ends, and nothing else.
+    const woken = records(cache);
+    const [run, turn] = [woken.runs[0]!, woken.providerTurns[0]!];
+    const roundThreadId = ProviderThreadId.make("round-thread");
+    const beside = {
+      ...run,
+      id: RunId.make("run-2"),
+      ordinal: 2,
+      providerThreadId: roundThreadId,
+      userMessageId: MessageId.make("message-2"),
+      besideConversation: true as const,
+    };
+    const later = DateTime.formatIso(at(MINUTE_MS));
+    woken.providerTurns = [
+      turn,
+      {
+        ...turn,
+        id: ProviderTurnId.make("provider-turn-2"),
+        providerThreadId: roundThreadId,
+        tokenUsage: { ...turn.tokenUsage!, promptCacheExpiresAt: later, updatedAt: later },
+      },
+    ];
+    woken.runs = [run, { ...beside, status: "waiting", completedAt: null }];
+    expect(idleCompactionWindow(woken, NOW_MS)).toBeNull();
+    woken.runs = [run, beside];
+    expect(idleCompactionWindow(woken, NOW_MS)).toEqual(
+      idleCompactionWindow(records(cache), NOW_MS),
+    );
     const archived = records(cache);
     archived.thread = { ...archived.thread, archivedAt: at() };
     expect(idleCompactionWindow(archived, NOW_MS)).toBeNull();
@@ -344,9 +372,17 @@ describe("IdleCompactionService", () => {
         status: "cancelled" as const,
         startedAt: null,
       };
+      // Nabla: a wake that ran beside the conversation.
+      const besideRun = {
+        ...earlierRun,
+        id: RunId.make("run-4"),
+        ordinal: 4,
+        userMessageId: MessageId.make("message-4"),
+        besideConversation: true as const,
+      };
       const data: OrchestrationV2ThreadProjection = {
         ...base,
-        runs: [earlierRun, laterRun, cancelledRun],
+        runs: [earlierRun, laterRun, cancelledRun, besideRun],
         messages: [
           ...base.messages,
           { ...base.messages[0]!, id: laterMessageId, runId: laterRunId, text: "Keep going" },
@@ -376,9 +412,11 @@ describe("IdleCompactionService", () => {
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
           // A delegated completion on the earlier run lands after the later run completed.
-          streamDomainEvents: Stream.make(completed(laterRun), completed(earlierRun)).pipe(
-            Stream.ensuring(Deferred.succeed(streamDone, undefined)),
-          ),
+          streamDomainEvents: Stream.make(
+            completed(laterRun),
+            completed(earlierRun),
+            completed(besideRun),
+          ).pipe(Stream.ensuring(Deferred.succeed(streamDone, undefined))),
           dispatch: (command) =>
             Effect.sync(() => {
               dispatched.push(command.commandId);

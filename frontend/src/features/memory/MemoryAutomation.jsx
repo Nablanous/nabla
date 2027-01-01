@@ -11,21 +11,27 @@ import { SwitchRow } from '../../components/Switch.jsx'
 import { errorText } from '../../lib/errorText.js'
 import { fmtWhen } from '../../lib/format.js'
 import { fullWhen } from '../../lib/fullWhen.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { useRegistryView } from '../../lib/liveData.js'
 import { canRetry, countsLine, curatorChoices, outcome, stateLabel, stateTone } from './captureModel.js'
 
 const POLL_MS = 10_000
+const MEMORY_SETTINGS_KEY = 'settings:memory-settings'
+const MEMORY_CAPTURES_KEY = 'settings:memory-captures'
 
 function ReadRuns({ active, on }) {
-  const [data, setData] = useState(null)
+  const [data, setData] = useState(() => (lastSeen.has(MEMORY_CAPTURES_KEY) ? lastSeen.peek(MEMORY_CAPTURES_KEY) : null))
   const [hidden, setHidden] = useState(false)
   const [err, setErr] = useState('')
   const [retrying, setRetrying] = useState(null)
   const seq = useRef(0)
-  const load = useCallback(async () => {
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setData(null)
+  }), [])
+  const load = useCallback(async (force = false) => {
     const mine = ++seq.current
     try {
-      const d = await api.memoryCaptures({ limit: 10 })
+      const d = await lastSeen.read(MEMORY_CAPTURES_KEY, () => api.memoryCaptures({ limit: 10 }), { scopes: ['local'], force })
       if (mine !== seq.current) return
       setData(d && typeof d === 'object' ? d : null)
       setErr('')
@@ -36,14 +42,14 @@ function ReadRuns({ active, on }) {
     }
   }, [])
   useEffect(() => {
-    if (active) load()
+    if (active) void load(false)
     return () => { seq.current += 1 }
   }, [active, load, on])
   // 켜 둔 동안은 끝나는 run 마다 줄이 늘고, 꺼도 읽던 run 하나는 마저 끝난다
   const moving = active && (on || Number(data?.counts?.running) > 0)
   useEffect(() => {
     if (!moving) return undefined
-    const t = setInterval(load, POLL_MS)
+    const t = setInterval(() => { void load(true) }, POLL_MS)
     return () => clearInterval(t)
   }, [moving, load])
 
@@ -52,7 +58,7 @@ function ReadRuns({ active, on }) {
     setErr('')
     try {
       await api.retryMemoryCapture(row.id)
-      await load()
+      await load(true)
     } catch (e) {
       setErr(errorText(e, { doing: 'try that run again' }).line)
     } finally {
@@ -86,7 +92,7 @@ function ReadRuns({ active, on }) {
 }
 
 export default function MemoryAutomation({ active = true, onReady = null }) {
-  const [doc, setDoc] = useState(null)
+  const [doc, setDoc] = useState(() => (lastSeen.has(MEMORY_SETTINGS_KEY) ? lastSeen.peek(MEMORY_SETTINGS_KEY) : null))
   const [missing, setMissing] = useState(false)
   const [saving, setSaving] = useState('')          // 저장 중인 칸 - 그동안 그 칸만 잠근다
   const [err, setErr] = useState('')
@@ -95,12 +101,16 @@ export default function MemoryAutomation({ active = true, onReady = null }) {
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
 
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setDoc(null)
+  }), [])
+
   useEffect(() => {
     if (!active) return undefined
     let live = true
-    api.memorySettings()
-      .then((d) => { if (live) setDoc(d && typeof d === 'object' ? d : null) })
-      .catch(() => { if (live) setMissing(true) })
+    lastSeen.read(MEMORY_SETTINGS_KEY, () => api.memorySettings(), { scopes: ['local'], force: false })
+      .then((d) => { if (live) { setDoc(d && typeof d === 'object' ? d : null); setMissing(false) } })
+      .catch(() => { if (live && !lastSeen.has(MEMORY_SETTINGS_KEY)) setMissing(true) })
       .finally(() => { if (live) onReadyRef.current?.() })
     return () => { live = false }
   }, [active])
@@ -110,7 +120,9 @@ export default function MemoryAutomation({ active = true, onReady = null }) {
     setErr('')
     try {
       const out = await api.saveMemorySettings(patch)
-      setDoc((cur) => ({ ...(cur || {}), ...(out || {}) }))
+      const join = (cur) => ({ ...(cur || {}), ...(out || {}) })
+      lastSeen.patch(MEMORY_SETTINGS_KEY, join, { scopes: ['local'] })
+      setDoc(join)
     } catch (e) {
       setErr(errorText(e, { doing: 'save the memory settings' }).line)
     } finally {

@@ -16,12 +16,12 @@ export function DetailStatus({ tone, word, ...rest }) {
 }
 
 /** 상세가 서기 전의 칸 - 읽는 중이거나 읽지 못했다. 좁은 창에서는 돌아갈 띠가 함께 선다(`onBack`) */
-export function DetailPending({ label, error = null, onRetry = null, onBack = null, backLabel = 'Back to the list' }) {
+export function DetailPending({ label, error = null, errorEl = null, onRetry = null, onBack = null, backLabel = 'Back to the list', backTestId = undefined }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {onBack && <div className="pane-header detail-bar"><IconButton label={backLabel} icon={IconArrowLeft} size="md" onClick={onBack} /></div>}
+      {onBack && <div className="pane-header detail-bar"><IconButton label={backLabel} icon={IconArrowLeft} size="md" onClick={onBack} data-testid={backTestId} /></div>}
       <div className="flex min-h-0 flex-1 items-center justify-center">
-        {error ? <StudioError error={error} onRetry={onRetry} page /> : <ActivityIndicator label={label} className="text-sm text-dim" live />}
+        {errorEl || (error ? <StudioError error={error} onRetry={onRetry} page /> : <ActivityIndicator label={label} className="text-sm text-dim" live />)}
       </div>
     </div>
   )

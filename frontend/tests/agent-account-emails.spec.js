@@ -5,7 +5,7 @@ import { test, expect } from './nablaTest.js'
 import { leaveConnectAdvanced, openAccountForm, openConnectAdvanced, openConnectAgents, openSettingsSection, pickProvider, pickTab, railItem } from './frame.js'
 import { engineRow, engineStatus, stubEngineAgents, stubEngineChat } from './engineFixture.js'
 import { backToHub, openAgentCard } from './agentHub.js'
-import { openAdvanced, stubAgentsTab } from './agentsTab.js'
+import { openAdvanced, stubAgentsTab, stubStatuses } from './agentsTab.js'
 
 const EMAIL = 'cursor.owner@example.com'
 const EMAIL_B = 'kqm@rvnzhp.xsb'
@@ -33,12 +33,11 @@ const weekly = (percent) => [{ id: 'weekly', label: 'Weekly', percent, resets_at
 async function stub(page) {
   await page.route('**/api/registry/roster', (route) => route.fulfill({ json: agents }))
   await page.route('**/api/registry/roster/adopt-all', (route) => route.fulfill({ json: { added: [], errors: [] } }))
-  await page.route('**/api/registry/roster/*/status*', (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-2)
+  await stubStatuses(page, (id) => {
     const email = id === 'cursor' ? EMAIL : id === 'cursor-labeled' ? EMAIL_B : null
-    return route.fulfill({ json: { id, installed: true, logged_in: true, key: 'not_needed',
+    return { id, installed: true, logged_in: true, key: 'not_needed',
       email, identity_kind: id === 'hermes' ? 'api_key' : 'unknown',
-      readiness: { state: 'ready', reason: email ? `Signed in as ${email}` : 'Signed in' } } })
+      readiness: { state: 'ready', reason: email ? `Signed in as ${email}` : 'Signed in' } }
   })
   await page.route('**/api/usage*', (route) => route.fulfill({ json: {
     as_of: new Date().toISOString(), providers: {}, local: { by_model: {}, by_agent: {}, days: [] },
@@ -445,8 +444,7 @@ async function stubCliAccount(page, { dir = 'C:\\Profiles\\work', org = null, em
     if (req.method() === 'PUT' && path.endsWith('/config_dir')) sent.relinked.push(req.postDataJSON())
     return route.fulfill({ json: catalog() })
   })
-  await page.route('**/api/registry/roster/*/status*', (route) => route.fulfill({ json: {
-    installed: true, logged_in: true, email, org, login_available: true } }))
+  await stubStatuses(page, () => ({ installed: true, logged_in: true, email, org, login_available: true }))
   const asOf = new Date().toISOString()
   await page.route('**/api/usage*', (route) => route.fulfill({ json: {
     as_of: asOf, providers: {}, local: { by_model: {}, by_agent: {}, days: [] },

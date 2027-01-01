@@ -42,7 +42,11 @@ import type {
   RelayConnectionTarget,
   SshConnectionTarget,
 } from "./model.ts";
-import { ConnectionBlockedError, type ConnectionAttemptError } from "./model.ts";
+import {
+  ConnectionBlockedError,
+  readPrimaryDescriptor,
+  type ConnectionAttemptError,
+} from "./model.ts";
 import * as ConnectionProfileStore from "./profileStore.ts";
 import {
   appendOrchestrationProtocol,
@@ -95,6 +99,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
     target: PrimaryConnectionTarget,
   ) {
     const bearerToken = yield* auth.bearerToken;
+    const descriptor = readPrimaryDescriptor(target);
     if (Option.isNone(bearerToken)) {
       return {
         environmentId: target.environmentId,
@@ -103,6 +108,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
         socketUrl: primarySocketUrl(target, presentation.metadata, yield* readClientOwnerParams),
         httpAuthorization: null,
         target,
+        ...(descriptor === undefined ? {} : { descriptor }),
       } satisfies PreparedConnection;
     }
 
@@ -115,6 +121,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
     });
     return {
       ...authorized,
+      ...(authorized.descriptor === undefined && descriptor !== undefined ? { descriptor } : {}),
       target,
     } satisfies PreparedConnection;
   });

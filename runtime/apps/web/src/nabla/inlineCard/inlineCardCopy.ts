@@ -22,7 +22,6 @@ const koBlocked = (block: AgentPlacementBlocked) =>
     unsupported_provider: "지원하지 않는 제공업체입니다",
     model_unavailable: "이 모델을 사용할 수 없습니다",
     missing_model: "모델을 선택해 주세요",
-    person_only: "다른 에이전트의 일은 아직 맡지 못합니다",
   })[block.reason];
 
 /** When a Routine starts next, in this computer's time. */
@@ -104,19 +103,15 @@ const COPY = {
     signIn: "Sign in",
     signInNext: (apps: ReadonlyArray<string>) =>
       apps.length === 1 ? `${apps[0]} needs a sign-in` : `${apps.length} apps need a sign-in`,
-    opensNext: (names: ReadonlyArray<string>) =>
-      `${names.length === 1 ? names[0] : `${names.length} members`} will also work for other agents`,
     usesCredits: "Uses credits",
     openAgentHub: "Open Agent Hub",
     loadFailed: "Couldn't load models",
     blocked: (block: AgentPlacementBlocked) => block.title,
     /** The same for the person's other computer, where what it asks for has to happen. */
-    blockedThere: ({ reason, title }: AgentPlacementBlocked, computer: string) =>
-      reason === "person_only"
-        ? title
-        : title.endsWith(" first")
-          ? `${title.slice(0, -" first".length)} on ${computer} first`
-          : `${title} on ${computer}`,
+    blockedThere: ({ title }: AgentPlacementBlocked, computer: string) =>
+      title.endsWith(" first")
+        ? `${title.slice(0, -" first".length)} on ${computer} first`
+        : `${title} on ${computer}`,
     loadingApps: "Loading apps",
     skipApps: "Skip apps",
     servers: "MCP servers",
@@ -132,7 +127,6 @@ const COPY = {
     agents: (count: number) => `${count} agents`,
     unverified: "Unverified model",
     apiAgent: "Teams & routines only",
-    delegatable: "Works for other agents",
     continue: "Continue",
     selected: "Selected",
     selectMultiple: "Select one or more",
@@ -196,6 +190,10 @@ const COPY = {
           time_limit: "Time limit",
           web: "Web access",
           webhook: "Webhook",
+          condition: "Decision",
+          sends: "Sends",
+          fixed_text: "Fixed text",
+          equals: "Equals",
           missed: "Missed runs",
           project: "Project",
           worktree: "Workspace",
@@ -449,14 +447,12 @@ const COPY = {
     signIn: "로그인",
     signInNext: (apps: ReadonlyArray<string>) =>
       apps.length === 1 ? `${apps[0]} 로그인 필요` : `앱 ${apps.length}개 로그인 필요`,
-    opensNext: (names: ReadonlyArray<string>) =>
-      `${names.length === 1 ? names[0] : `구성원 ${names.length}명`}: 다른 에이전트의 일도 맡게 됩니다`,
     usesCredits: "크레딧 사용",
     openAgentHub: "Agent Hub 열기",
     loadFailed: "모델을 불러오지 못했습니다",
     blocked: koBlocked,
     blockedThere: (block: AgentPlacementBlocked, computer: string) =>
-      block.reason === "person_only" ? koBlocked(block) : `${computer}: ${koBlocked(block)}`,
+      `${computer}: ${koBlocked(block)}`,
     loadingApps: "앱 목록을 불러오는 중",
     skipApps: "앱 없이 진행",
     servers: "MCP 서버",
@@ -472,7 +468,6 @@ const COPY = {
     agents: (count: number) => `에이전트 ${count}개`,
     unverified: "확인되지 않은 모델",
     apiAgent: "팀과 루틴에서만 사용",
-    delegatable: "다른 에이전트의 일을 맡습니다",
     continue: "계속",
     selected: "선택됨",
     selectMultiple: "여러 개 선택할 수 있습니다",
@@ -536,6 +531,10 @@ const COPY = {
           time_limit: "시간 제한",
           web: "웹 접근",
           webhook: "웹훅",
+          condition: "시작 조건",
+          sends: "전송",
+          fixed_text: "고정 글",
+          equals: "실행할 답",
           missed: "놓친 실행",
           project: "프로젝트",
           worktree: "작업 공간",

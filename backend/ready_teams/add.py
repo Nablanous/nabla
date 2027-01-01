@@ -71,7 +71,7 @@ def _skills(member: Member) -> dict[str, list[Any]]:
 def _create(member: Member, choice: Fit) -> str:
     body = {
         "name": _free(member.name, (str(doc.get("name") or "") for doc in roster.list_agents())), "description": member.line, "baseAgent": choice.agent,
-        "model": choice.model, "effort": choice.effort, "instructions": member.instructions, "delegatable": True,
+        "model": choice.model, "effort": choice.effort, "instructions": member.instructions,
         "profileIcon": member.icon, "profileColor": member.color, "profileHead": member.head, **chat_harness_agents.held_access(choice.agent, member.access), **_skills(member),
     }
     return str(chat_engine.create_agent({key: value for key, value in body.items() if value is not None})["agentId"])

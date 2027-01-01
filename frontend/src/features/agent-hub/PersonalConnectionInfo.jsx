@@ -49,7 +49,7 @@ function Folders({ roots, onRemove }) {
 }
 
 /** `runsOn` 은 돌리는 에이전트의 자리(누르면 그 상세), `sharedWith` 는 한 연결을 나눠 쓰는 봇의 이름들, `url` 은 공개 주소이고 없으면 `command` 다. `home` 이 있으면 폴더는 원격 앱들이 함께 지나는 연결의 것이다 */
-export default function PersonalConnectionInfo({ id, service, account = '', email = '', runsOn = null, sharedWith = [], url = '', command = '', roots = [], home = false, onChanged, onClose }) {
+export default function PersonalConnectionInfo({ id, service, account = '', email = '', runsOn = null, sharedWith = [], url = '', command = '', roots = [], home = false, onChanged, onClose, children }) {
   const drop = async (root) => {
     if (home) await api.connect.updatePcHomeWorkspaces({ workspace_roots: roots.filter((one) => one.name !== root.name) })
     else {
@@ -59,7 +59,7 @@ export default function PersonalConnectionInfo({ id, service, account = '', emai
     await onChanged?.()
   }
   return (
-    <Modal onClose={onClose} label="Connection details" size="md" padded portal boxTestId="personal-connection-info">
+    <Modal onClose={onClose} label="Connection details" size="md" padded portal className="max-h-[85vh] overflow-y-auto" boxTestId="personal-connection-info">
       <ModalHeader title="Connection details" onClose={onClose} />
       <div className="settings-group">
         <Row k="Service" v={service} testId="personal-agent-service" />
@@ -71,6 +71,7 @@ export default function PersonalConnectionInfo({ id, service, account = '', emai
         {command && <Row k="MCP command" mono v={<CopyValue value={command} label="MCP command" testId="personal-agent-mcp-command" />} />}
         <Folders roots={roots} onRemove={drop} />
       </div>
+      {children}
     </Modal>
   )
 }

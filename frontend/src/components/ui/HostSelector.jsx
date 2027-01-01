@@ -4,7 +4,6 @@
 import { useEffect, useRef, useState } from 'react'
 import StateWord from '../StateWord.jsx'
 import { IconCheck, IconPin, IconPlus, IconServer } from '../icons.jsx'
-import { openEnvironmentInChat } from '../../features/engine-chat/engineStatus.js'
 import {
   connectSiblingHost,
   openConnectSettings,
@@ -22,7 +21,6 @@ export default function HostSelector({
   onChange = null,
   pinnedValue = null,
   onPin = null,
-  openInChatOnRemoteSelect = false,
   connectOnSelect = true,
   hideIfSingle = false,
   compact = false,
@@ -85,10 +83,7 @@ export default function HostSelector({
 
   const activeId = customMode || own ? value : connect.selectedId
   const activePin = customMode ? pinnedValue : connect.pinnedId
-  // Chat만 여는 자리(Routines · Personal Agents)의 목록은 늘 이 컴퓨터 것이다.
-  const activeItem = openInChatOnRemoteSelect
-    ? items.find((item) => item.isSelf)
-    : (activeId ? items.find((item) => item.id === activeId) : own ? items.find((item) => item.isSelf) : null) || items[0]
+  const activeItem = (activeId ? items.find((item) => item.id === activeId) : own ? items.find((item) => item.isSelf) : null) || items[0]
   if (!activeItem) return null
 
   const handleSelect = async (item) => {
@@ -107,7 +102,7 @@ export default function HostSelector({
         return
       }
       setOpen(false)
-      if (!openInChatOnRemoteSelect || host.isSelf) triggerRef.current?.focus()
+      triggerRef.current?.focus()
     }
     const picked = async () => {
       const result = onChange?.(host.id, host)
@@ -151,16 +146,10 @@ export default function HostSelector({
         return
       }
       await picked()
-      if (openInChatOnRemoteSelect && res.environmentId) {
-        openEnvironmentInChat(res.environmentId, { label: res.label || host.label })
-      }
       return
     }
     if (!own) setSelectedHostId(host.id)
     await picked()
-    if (openInChatOnRemoteSelect && host.environmentId) {
-      openEnvironmentInChat(host.environmentId, { label: host.label })
-    }
   }
 
   const handlePin = (event, item) => {

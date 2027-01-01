@@ -5,9 +5,9 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
-import { startAppServices } from "../../appInit";
+import { startNativeAppServices } from "../nativeAppInit";
 import { environmentCatalog } from "../../connection/catalog";
-import { allowPrimaryConnection } from "../../connection/platform";
+import { allowPrimaryConnection, allowPrimaryDiscovery } from "../../connection/platform";
 import { readPrimaryEnvironmentTarget } from "../../environments/primary";
 import { setNablaShellAppearance } from "../../hooks/useTheme";
 import { whenLocaleReady } from "../../i18n/runtime";
@@ -19,7 +19,11 @@ import { appAtomRegistry, subscribeAtomChanges } from "../../rpc/atomRegistry";
 import { readPrimaryEnvironmentId } from "../../state/environments";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { serverEnvironment } from "../../state/server";
-import { environmentShell, liveShellEnvironmentIdsAtom } from "../../state/shell";
+import {
+  allEnvironmentShellsBootstrappedAtom,
+  environmentShell,
+  liveShellEnvironmentIdsAtom,
+} from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { createBuilderActions } from "../builder/capabilityActions";
 import { capabilityThreadOpen } from "../builder/capabilityScope";
@@ -60,20 +64,13 @@ import { createNablaThreadOpener } from "../openThread";
 import { createNablaViewOpener } from "../openView";
 import { createQuickChatStarter } from "../quickChat";
 import { requestTalk } from "../quickWindow";
-import {
-  connectPairingNeed,
-  type ConnectPairingNeed,
-  type NablaConnectResult,
-  pairConnectEnvironment,
-  readConnectPairRequest,
-  readConnectUnpairRequest,
-  unpairConnectEnvironment,
-} from "./connect";
+import type { ConnectPairingNeed, NablaConnectResult } from "./connect";
 import { setChatRouter } from "./chatRouter";
 import { fetchEmbedCredential, type NablaHost, type NablaHostSource, setNablaHost } from "./host";
 import { runtimeMayTakeFocus } from "./mode";
 import { readRememberedPrimary } from "./rememberedPrimary";
 import { hasUnsentMessage, type NablaShownChat, shownChatSource } from "./shownChat";
+import { markChatStoodAfterPaint } from "../idlePrefetch";
 import { createNativeSignIn, watchPrimaryConnection } from "./signIn";
 import {
   readNablaProjectCreated,
@@ -249,9 +246,8 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
     subscribeAtomChanges(primaryEnvironmentIdAtom, showChannels);
   }
 
-  const router = startAppServices({
+  const router = startNativeAppServices({
     history: createMemoryHistory({ initialEntries: ["/"] }),
-    mode: "native",
   });
   setChatRouter(router);
   reportShownView(router, host.onView);
@@ -261,7 +257,23 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
   const signIn = createNativeSignIn({
     ticket: () => fetchEmbedCredential(host),
     remembered: rememberedChat,
+    allowDiscovery: allowPrimaryDiscovery,
     allowConnection: allowPrimaryConnection,
+    preload: async () => {
+      const chatRoutes = [
+        router.routesById["/_chat"],
+        router.routesById["/_chat/"],
+        router.routesById["/_chat/draft/$draftId"],
+        router.routesById["/_chat/nabla/inbox"],
+        router.routesById["/_chat/nabla/tasks"],
+      ].filter((route): route is NonNullable<typeof route> => route !== undefined);
+      await Promise.all([
+        ...chatRoutes.map((route) =>
+          Promise.resolve(router.loadRouteChunk(route)).catch(() => undefined),
+        ),
+        whenLocaleReady().catch(() => undefined),
+      ]);
+    },
     retryConnection: retryPrimaryConnection,
     watchConnection: (listener) =>
       watchPrimaryConnection(
@@ -272,6 +284,26 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
       ),
     load: async () => {
       await Promise.all([router.load(), whenLocaleReady()]);
+      // Wait for the initial shell snapshot to arrive (or a fallback timeout) before starting
+      // deferred hosts and idle prefetch so background chunks never compete with first paint.
+      let finished = false;
+      let unsubscribe: (() => void) | null = null;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(fallbackTimer);
+        unsubscribe?.();
+        markChatStoodAfterPaint();
+      };
+      const fallbackTimer = setTimeout(done, 3_000);
+      unsubscribe = appAtomRegistry.subscribe(
+        allEnvironmentShellsBootstrappedAtom,
+        (bootstrapped) => {
+          if (bootstrapped) done();
+        },
+        { immediate: true },
+      );
+      if (finished) unsubscribe();
     },
     signedIn: () => void configureClientTracing(),
     reload: () => router.invalidate(),
@@ -287,6 +319,8 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
     });
   const openAgent = agentOpener();
   const tryAgent = createNablaAgentOpener(router, { waitForAgent: true, fresh: true });
+  // Made once, at start: each keeps state between calls (the draft it is opening, the router
+  // subscription, who opens a new draft), so a copy made per call would lose it.
   const openBuildAgent = createNablaBuildDraftOpener(router, {
     focusComposer: () => {
       if (runtimeMayTakeFocus(document.activeElement)) dispatchSnapShotComposerFocus();
@@ -376,18 +410,23 @@ export function startNativeRuntime(host: NablaHost): NativeRuntimeHandle {
       if (project !== null) openNablaProject(project);
     },
     connectPair: async (input) => {
-      const request = readConnectPairRequest(input);
+      const mod = await import("./connect");
+      const request = mod.readConnectPairRequest(input);
       return request === null
         ? { ok: false, error: "Invalid Nabla Connect pairing request." }
-        : pairConnectEnvironment(request);
+        : mod.pairConnectEnvironment(request);
     },
     connectUnpair: async (input) => {
-      const request = readConnectUnpairRequest(input);
+      const mod = await import("./connect");
+      const request = mod.readConnectUnpairRequest(input);
       return request === null
         ? { ok: false, error: "Invalid Nabla Connect unpair request." }
-        : unpairConnectEnvironment(request);
+        : mod.unpairConnectEnvironment(request);
     },
-    pairingNeed: connectPairingNeed,
+    pairingNeed: async (environmentId, proxyOrigin) => {
+      const mod = await import("./connect");
+      return mod.connectPairingNeed(environmentId, proxyOrigin);
+    },
     waitingThreads: waitingThreadsSource(
       appAtomRegistry,
       environmentThreadShells.quietThreadShellsAtom,

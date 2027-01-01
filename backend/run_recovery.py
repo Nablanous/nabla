@@ -569,6 +569,11 @@ def recover(run_dir: Path) -> Optional[dict[str, Any]]:
 
     # Chat 의 칸 — 재개가 그 run 을 같은 판정으로 다시 재고 승인 대기열에 다시 묶는다(PR #285 6차 리뷰, 옛 launch.json 에는 없다)
     record.update(chat_permissions.carried(launch))
+    from backend.executor import decision_steps
+
+    routes = _read_obj(run_dir / decision_steps.CHECKPOINT)
+    if routes:
+        record["decision_steps"] = routes
     checkpoint = _read_obj(run_dir / ESCALATION_CHECKPOINT_FILE)
     if (checkpoint is not None
             and all(isinstance(checkpoint.get(k), dict) for k in ("states", "loop_counts", "escalation_failures"))

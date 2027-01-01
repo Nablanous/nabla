@@ -204,10 +204,13 @@ it.effect("advertises both Studio save routes in the skill reader description", 
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
-it("tells Claude and Codex to pass user limits to subagents", () => {
-  const rule = "Repeat the user's limits in each child's task text.";
-  expect(claudeSystemAppend().includes(rule), "Claude system prompt").toBe(true);
-  expect(codexAdditionalContext().includes(rule), "Codex additional context").toBe(true);
+it("tells Claude and Codex to prefer matching specialists and pass on user limits", () => {
+  for (const text of [claudeSystemAppend(), codexAdditionalContext()]) {
+    expect(text).toContain("Repeat the user's limits in each child's task text.");
+    expect(text).toContain(
+      "When delegating, prefer a Nabla specialist whose `about` in `orchestrator_capabilities` matches the task (`delegate_task`), unless the user chose otherwise.",
+    );
+  }
 });
 
 // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth

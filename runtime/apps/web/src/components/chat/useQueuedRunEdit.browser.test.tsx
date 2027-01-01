@@ -188,7 +188,7 @@ const savedContent = (prompt: string) => ({
   environmentContexts: [],
 });
 
-const promptOf = (ref: ScopedThreadRef) =>
+const promptOf = (ref: HookResult["draftTarget"]) =>
   useComposerDraftStore.getState().getComposerDraft(ref)?.prompt ?? "";
 
 describe("useQueuedRunEdit", () => {
@@ -355,6 +355,41 @@ describe("useQueuedRunEdit", () => {
       useComposerDraftStore.getState().getComposerDraft(target)?.terminalContexts,
     ).toHaveLength(1);
   });
+
+  it.each(["save", "cancel"])(
+    "keeps a changed edit when another queued message asks to be edited until %s",
+    async (finish) => {
+      const { hook } = setup();
+      const second = {
+        runId: RunId.make("run-2"),
+        messageId: MessageId.make("message-2"),
+        text: "second",
+        attachments: [],
+      };
+      appAtomRegistry.set(mocks.threadRuns(runsKey(THREAD_A)), [
+        { id: RUN, status: "queued" },
+        { id: second.runId, status: "queued" },
+      ]);
+      await using _screen = await render(view(THREAD_A, "queued", hook));
+      await beginChangedEdit(hook);
+      const { draftTarget } = requireHook(hook);
+
+      await act(() => requireHook(hook).beginEdit(second));
+
+      expect(requireHook(hook).editingRunId).toBe(RUN);
+      expect(promptOf(draftTarget)).toBe("changed");
+      if (finish === "save") {
+        mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+        await act(() => requireHook(hook).saveEdit(savedContent("changed"), () => {}));
+      } else {
+        await act(() => requireHook(hook).cancelEdit());
+      }
+      await act(() => requireHook(hook).beginEdit(second));
+      expect(requireHook(hook).editingRunId).toBe(second.runId);
+      expect(promptOf(requireHook(hook).draftTarget)).toBe("second");
+      await act(() => requireHook(hook).cancelEdit());
+    },
+  );
 
   it("keeps an open edit when the user leaves the thread and comes back", async () => {
     const { hook } = setup();

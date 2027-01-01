@@ -27,16 +27,30 @@ def _read_audience(request: Request | None = None) -> str:
     return "agent"
 
 
-@router.get("/registry/models")
-def registry_models(request: Request = None) -> Any:
+def _models_response(audience: str) -> Any:
     from backend import aa_prices, agent_profiles
 
+    return _with_aa_prices(aa_prices.overlay_models, agent_profiles.attach_model_recommendations(
+        storage.list_models(),
+        audience=audience,
+    ), audience)
+
+
+@router.get("/registry/models")
+def registry_models(request: Request = None) -> Any:
+    from backend import availability, roster_api
+
     audience = _read_audience(request)
+    if audience == "owner":
+        # 주인 화면의 표시 읽기는 캐시에서 바로 답하고 식거나 빈 확인만 뒤에서 한 번 깨운다(D927)
+        with read_scope.scope():
+            with availability.display_reads():
+                out = _models_response(audience)
+            seen = roster_api.warm_display_checks()
+            availability.warm_stale_display_probes(out, skip_shared=seen)
+            return out
     with read_scope.scope():
-        return _with_aa_prices(aa_prices.overlay_models, agent_profiles.attach_model_recommendations(
-            storage.list_models(),
-            audience=audience,
-        ), audience)
+        return _models_response(audience)
 
 
 # 모델 카탈로그(D487) — 하네스 × 제공 끝점 × 모델 조합의 단일 정본(`registry/model-catalog.json`)과 사용자가 등록한 끝점.
@@ -266,17 +280,31 @@ async def probe_model(entry: dict[str, Any], request: Request = None):
 # 에이전트 로스터(D94) — 가져온 에이전트 한 편당 파일 하나.
 # (옛 `/registry/{kind}` 캐치올은 없어졌다 — 지금 순서가 지키는 것은 `/registry/roster/scan` 같은 고정 경로가
 #  `/registry/roster/{agent_id}` 보다 먼저 오는 것이고, 그 짝은 route_order 골든의 가림 검사가 전수로 잰다.)
-@router.get("/registry/roster")
-def registry_roster(request: Request = None) -> Any:
+def _roster_response(audience: str) -> Any:
     from backend import agent_profiles
 
     # 하네스 표시명(`harness_id`·`harness_name`)을 서버가 붙인다(S1 node-edge-diet) — 조인이 pty
     # 전송로의 `harness_row_for` 와 같아야 하므로 프런트에서 다시 계산하지 않는다.
+    items = [roster.with_harness(d) for d in roster.list_agents()]
+    # 추천 표지 · 자격 칸(D194) — 둘 다 응답에만 있는 파생 칸이고 고르기 목록이 그대로 그린다(화면에서 다시 짓지 않는다)
+    return agent_profiles.attach_roster_eligibility(
+        agent_profiles.attach_roster_recommendations(items, audience=audience))
+
+
+@router.get("/registry/roster")
+def registry_roster(request: Request = None) -> Any:
+    from backend import availability, roster_api
+
+    audience = _read_audience(request)
+    if audience == "owner":
+        # 주인 화면의 표시 읽기는 캐시에서 바로 답하고 식거나 빈 확인만 뒤에서 한 번 깨운다(D927)
+        with read_scope.scope():
+            with availability.display_reads():
+                out = _roster_response(audience)
+            roster_api.warm_display_checks()
+            return out
     with read_scope.scope():
-        items = [roster.with_harness(d) for d in roster.list_agents()]
-        # 추천 표지 · 자격 칸(D194) — 둘 다 응답에만 있는 파생 칸이고 고르기 목록이 그대로 그린다(화면에서 다시 짓지 않는다)
-        return agent_profiles.attach_roster_eligibility(
-            agent_profiles.attach_roster_recommendations(items, audience=_read_audience(request)))
+        return _roster_response(audience)
 
 
 # ── dsh 하네스 빌더 (D96 — Agents › Add agent › Advanced · dsh preset) ──

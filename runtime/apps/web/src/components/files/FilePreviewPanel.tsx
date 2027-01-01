@@ -1,5 +1,7 @@
 import { DownloadIcon, CopyIcon, CheckIcon, Code2Icon, EyeIcon, Table2Icon } from "lucide-react";
+import { useGT } from "gt-react";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import {
   AuthPreviewOperateScope,
@@ -128,7 +130,12 @@ import {
   workspaceAssetResource,
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@nabla-engine/shared/markdownTaskList";
-import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  dropFileDraft,
+  saveOverChangedFile,
+  useFileSaveSession,
+} from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -851,7 +858,7 @@ function EditableFileSurface({
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
     if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
     setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, contents);
     changeFileSaveSession(saveTarget, file.contents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
@@ -1126,7 +1133,13 @@ function RenderedMarkdownSurface({
                   contents;
                 const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
                 if (nextContents === currentContents) return;
-                setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+                setProjectFileQueryData(
+                  environmentId,
+                  cwd,
+                  relativePath,
+                  nextContents,
+                  currentContents,
+                );
                 changeFileSaveSession(saveTarget, nextContents);
               }
         }
@@ -1175,6 +1188,7 @@ export default function FilePreviewPanel({
   selectedFilePending,
   workspaceMutationId,
 }: FilePreviewPanelProps) {
+  const gt = useGT();
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
   const draft = typeof composerDraftTarget === "string";
@@ -1555,6 +1569,40 @@ export default function FilePreviewPanel({
       {relativePath && !attachment && !isHostFile && !canWriteFiles && !fileAccess.isPending ? (
         <div className="shrink-0 border-b px-3 py-1.5 text-2xs text-muted-foreground">
           Read-only connection. Unsaved edits are kept until write access returns.
+        </div>
+      ) : null}
+      {relativePath && file.changedOnDisk ? (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1.5 text-xs"
+        >
+          <span className="grow">{gt("File changed on disk")}</span>
+          <div className="ml-auto flex min-w-0 items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="font-semibold"
+              disabled={!canWriteFiles || file.isOverwriting}
+              onClick={() =>
+                saveOverChangedFile({ environmentId, cwd, relativePath }, onPendingChange)
+              }
+            >
+              {gt("Save")}
+            </Button>
+            <Button
+              size="sm-multiline"
+              variant="ghost"
+              className="min-w-0 shrink"
+              disabled={file.isOverwriting}
+              onClick={() => {
+                dropFileDraft({ environmentId, cwd, relativePath });
+                onPendingChange(relativePath, false);
+                file.refresh();
+              }}
+            >
+              {gt("Load the file and drop my changes")}
+            </Button>
+          </div>
         </div>
       ) : null}
       {previewPath &&

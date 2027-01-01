@@ -97,6 +97,8 @@ export interface NablaHostViews {
   readonly channelHead?: ComponentType<{ readonly channelId: string }> | null;
   /** An agent's face: its photo, else its 3D bot, else its harness's logo. Never on a plate. */
   readonly agentIcon?: ComponentType<NablaAgentIconProps> | null;
+  /** The local conversation's work, below Agents or in the chat on narrow screens. */
+  readonly assistantWork?: ComponentType<{ readonly threadId: string; readonly inline: boolean }> | null;
   /** An assistant's face beside a message it sent or got; without it a plain bot. */
   readonly assistantIcon?: ComponentType<NablaAssistantIconProps> | null;
   /** A saved team's picture, wherever the chat shows a team; without it a plain Users mark. */
@@ -126,6 +128,11 @@ export interface NablaTeamRuns {
 /** The host keeps the mark paired with the displayed snapshot (D894). */
 export interface NablaSetupSource extends NablaHostSource<unknown> {
   readonly retry: () => void;
+  /**
+   * Why the request couldn't be read, in one line for the person; null where nothing is known. It
+   * changes with what `current` gives. Missing in an older host.
+   */
+  readonly trouble?: () => string | null;
   /** Merge with earlier picks and resolve once the server's new review is on the card. */
   readonly choose?: (set: {
     readonly permission?: string;
@@ -136,7 +143,10 @@ export interface NablaSetupSource extends NablaHostSource<unknown> {
 
 /** Nabla's Routines, for the card of one that a chat agent saved (contract 4.10). */
 export interface NablaRoutines {
-  /** Only on this computer, and only for the request's own conversation and Routine. */
+  /**
+   * Reviews and decides a setup request (D894, D918), only for the request's own conversation and
+   * Routine. Missing in an older host.
+   */
   readonly setup?: (requestId: string, routineId: string, threadId: string) => NablaSetupSource;
   /** A Routine as it is now: undefined until read, null when this Nabla has no such Routine. */
   readonly follow: (routineId: string) => NablaHostSource<unknown>;
@@ -186,6 +196,7 @@ export interface NablaHost {
   readonly connectOrgs?: (id: string) => void;
   /** Organization message table (Pro, `readNablaOrgMessagesPayload`); null without one. */
   readonly orgMessages: NablaHostSource<unknown>;
+  readonly assistantThreads?: NablaHostSource<readonly string[]>;
   /** Personal-assistant bot threads shown in the Chat sidebar (`readNablaBotChatsPayload`). */
   readonly botChats?: NablaHostSource<unknown>;
   /**

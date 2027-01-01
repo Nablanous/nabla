@@ -107,7 +107,7 @@ async def thread_agents(conn_id: str, computer: Optional[str] = None):
 
 
 @router.get("/connections/{conn_id}/threads")
-async def thread_list(conn_id: str, request: Request, status: Optional[str] = None, limit: Optional[str] = None, scope: Optional[str] = None, computer: Optional[str] = None):
+async def thread_list(conn_id: str, request: Request, bot: Optional[str] = None, status: Optional[str] = None, limit: Optional[str] = None, scope: Optional[str] = None, computer: Optional[str] = None):
     """`thread_list` — 허락한 폴더의 열린 스레드, 최근에 움직인 것부터. `status` 는 쉼표로 여럿, `limit` 기본 20 최대 50. `scope` 는 앱에서 연 것(`app`)이나 비서가 연 것(`mcp`)만 고르고,
     이 앱의 대화가 있으면 곁들인다(D870)."""
     from backend import chat_operate_api
@@ -116,8 +116,10 @@ async def thread_list(conn_id: str, request: Request, status: Optional[str] = No
         scope, most = open_work.checked(scope), open_work.most(limit)
     except tasks.TaskError as exc:
         raise api_refusals.http(exc) from None
-    threads = open_work.threads_in(await _serve(conn_id, "thread_list", {"status": status, "limit": limit if scope == "all" else str(chat_operate.LIST_MAX)},
-                                                computer=computer), scope, most)
+    args = {"status": status, "limit": limit if scope == "all" else str(chat_operate.LIST_MAX)}
+    if bot is not None:
+        args["work_bot"] = bot
+    threads = open_work.threads_in(await _serve(conn_id, "thread_list", args, computer=computer), scope, most)
     if scope == "app":
         return threads
     try:
@@ -134,7 +136,7 @@ async def thread_start(conn_id: str, body: Any = Body(None)):
 
 
 @router.get("/connections/{conn_id}/threads/{thread_id}")
-async def thread_get(conn_id: str, thread_id: str, request: Request, after: Optional[str] = None, wait_secs: Optional[str] = None):
+async def thread_get(conn_id: str, thread_id: str, request: Request, bot: Optional[str] = None, after: Optional[str] = None, wait_secs: Optional[str] = None):
     """`thread_get` — 상태 · 이 연결의 요청 · 마지막 차례들의 답. `after` 는 그 자리 다음의 대화도 싣고, `wait_secs`(최대 30초)는 상태가 바뀔 때까지 기다린다."""
     start_at, wait = _whole(after, "after"), _whole(wait_secs, "wait_secs", assistant_threads.WAIT_MAX) or 0
     recheck = getattr(request.state, "nabla_recheck", None)
@@ -147,7 +149,10 @@ async def thread_get(conn_id: str, thread_id: str, request: Request, after: Opti
 
     try:
         conn = await asyncio.to_thread(assistant_threads.connection, conn_id, here=False)
-        there = await _there(conn, "thread_get", {"thread_id": thread_id, "after": start_at, "wait": wait})
+        args = {"thread_id": thread_id, "after": start_at, "wait": wait}
+        if bot is not None:
+            args["work_bot"] = bot
+        there = await _there(conn, "thread_get", args)
         if there is not None:
             await still_there()                         # 그 컴퓨터가 답하는 사이에 이 앱의 연결을 거두었으면 답을 넘기지 않는다
             return there
@@ -174,8 +179,5 @@ async def thread_archive(conn_id: str, thread_id: str, body: Any = Body(None)):
 
 @router.post("/connections/{conn_id}/threads/{thread_id}/stop")
 async def thread_stop(conn_id: str, thread_id: str):
-    """`thread_stop` — 이 연결의 기다리는 요청을 거두고, 이 연결이 연 스레드에서 이 연결의 말로 시작한 차례를 멈춘다. 이 PC 에서만 된다."""
-    try:
-        return await asyncio.to_thread(assistant_threads.call, lambda: assistant_threads.stop(_here(conn_id), thread_id))
-    except tasks.TaskError as exc:
-        raise HTTPException(exc.status, str(exc)) from None
+    """`thread_stop` — 이 연결의 기다리는 요청을 거두고, 이 연결이 연 스레드에서 이 연결의 말로 시작한 차례를 멈춘다(D926)."""
+    return await _serve(conn_id, "thread_stop", {"thread_id": thread_id})

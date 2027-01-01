@@ -10,15 +10,14 @@ import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
 import { NablaApprovalActions, NablaErrorState } from "../ui";
 import { labelsIn, outcomeText, toggled } from "./buildCard.logic";
 import type { NablaBuilder } from "./builderHost";
+import { DecisionPreview, useDestinations } from "./DecisionPreview";
 import { BuildFrame, BuildTexts, ChoiceList, Control, Note, placeOf, Working } from "./parts";
 import { useAgentLooks } from "./TeamCard";
 import { exampleText } from "./toolTexts";
 import { type BuildCardState, isUnreached, problemLine, reasonOf } from "./useBuildCard";
 
 /**
- * Small tools the agent wrote as code with tests (`nabla_build_tools`). None of it runs before the
- * person's click. Nabla then tests each tool and saves the ones that pass, and the reply tells the
- * agent what is wrong with the others.
+ * Approval runs code tests but never sends paid Decision examples.
  */
 export function ToolsCard(props: {
   readonly input: NablaBuildToolsInput;
@@ -41,7 +40,14 @@ export function ToolsCard(props: {
       ? (card.picked ?? new Set(tools.map(({ id }) => id)))
       : new Set(tools.filter(({ name }) => made.has(name)).map(({ id }) => id));
 
+  const decisions = tools.filter((tool) => "decision" in tool);
+  const { destination, status } = useDestinations(
+    decisions.length ? card.builder?.decisionProviders : undefined,
+  );
+  const blocked = decisions.some((tool) => picked.has(tool.id) && !destination(tool.decision));
+
   const save = async (saveOne: NonNullable<NablaBuilder["saveTool"]>) => {
+    if (blocked) return outcomeText([], names);
     const saved = new Set<string>();
     const reasons: Array<string> = [];
     for (const tool of tools) {
@@ -77,13 +83,13 @@ export function ToolsCard(props: {
           <CardFoot
             answers={
               card.busy ? (
-                <Working word={words.testing} />
+                <Working word={decisions.length ? "Saving…" : words.testing} />
               ) : run && problem === null ? (
                 <NablaApprovalActions
                   approve={{
                     label: copy.label(onlyChanges ? "Save" : "Create"),
                     onClick: run,
-                    disabled: picked.size === 0,
+                    disabled: picked.size === 0 || blocked,
                   }}
                   reject={{ label: copy.skip, onClick: () => card.answer(outcomeText([], names)) }}
                 />
@@ -93,14 +99,26 @@ export function ToolsCard(props: {
             <BuildTexts
               texts={[
                 ...(problem?.detail ? [{ title: problem.title, text: problem.detail }] : []),
-                ...tools.map((tool) => ({
-                  title: tool.name,
-                  text: [
-                    tool.description,
-                    ...tool.tests.map((test) => exampleText(copy, test)),
-                  ].join("\n"),
-                  code: tool.code,
-                })),
+                ...tools.map((tool) =>
+                  "decision" in tool
+                    ? {
+                        title: tool.name,
+                        text: [
+                          tool.description,
+                          tool.decision.question,
+                          ...(tool.decision.options ?? []),
+                          `Below ${Math.round(tool.decision.threshold * 100)}% sure: Unsure`,
+                        ].join("\n"),
+                      }
+                    : {
+                        title: tool.name,
+                        text: [
+                          tool.description,
+                          ...tool.tests.map((test) => exampleText(copy, test)),
+                        ].join("\n"),
+                        code: tool.code,
+                      },
+                ),
               ]}
             />
             {targetId === undefined ? null : (
@@ -112,17 +130,29 @@ export function ToolsCard(props: {
     >
       <ChoiceList
         question={cardText(question, copy.hidden)}
-        description={!card.open ? undefined : computer ? words.testedThere : words.tested}
-        choices={tools.map(({ id, name, description }) => ({
-          value: id,
-          label: cardText(name, copy.hidden),
-          description: cardText(description, "") || undefined,
+        description={
+          !card.open || decisions.length ? undefined : computer ? words.testedThere : words.tested
+        }
+        choices={tools.map((tool) => ({
+          value: tool.id,
+          label: cardText(tool.name, copy.hidden),
+          description:
+            "decision" in tool ? (
+              <DecisionPreview
+                decision={tool.decision}
+                destination={destination(tool.decision)}
+                providerLogo={card.builder?.providerLogo}
+              />
+            ) : (
+              cardText(tool.description, "") || undefined
+            ),
         }))}
         picked={picked}
         multiple
         selectedLabel={copy.selected}
         onPick={card.open && !card.busy ? (id) => card.pick(toggled(picked, id)) : undefined}
       />
+      {card.open && blocked && status}
       {!card.open ? null : run === undefined ? (
         <Note title={copy.notHere} />
       ) : problem === null ? null : (

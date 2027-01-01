@@ -68,6 +68,12 @@ describe("what Nabla says of a Routine", () => {
     expect(readNablaRoutine({ ...routine, name: " " })).toBeNull();
   });
 
+  it("keeps the full fixed Decision input in the saved routine's details", () => {
+    const input = "a".repeat(65_535) + "b";
+    const read = readNablaRoutine({ ...routine, facts: [{ title: "Fixed text", text: input }] });
+    expect(read?.facts[0]?.text.length).toBe(input.length);
+  });
+
   it("says no next time while it is off, and drops what it cannot read", () => {
     const read = readNablaRoutine({
       ...routine,
@@ -109,6 +115,36 @@ describe("the choices on a local request", () => {
       words.setup.fields,
       hidden,
     );
+  it("shows an unchanged Decision and recipient when enabling a saved routine", () => {
+    const name = "Bug report";
+    const source = "body.title → Google";
+    const review = readRoutineSetup(
+      {
+        state: "pending",
+        routine,
+        fields: [
+          ...fields,
+          { key: "condition", before: name, after: name, raised: false },
+          { key: "sends", before: source, after: source, raised: false },
+          { key: "equals", before: "Old", after: "Bug", raised: false },
+        ],
+        create: false,
+        turnsOn: true,
+        problem: null,
+      },
+      words.setup.fields,
+      hidden,
+    );
+    if (review?.state !== "pending") throw new Error("Expected a review");
+    expect(visibleSetupFields(review)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: "condition", after: name }),
+        expect.objectContaining({ key: "sends", after: source }),
+      ]),
+    );
+    expect(visibleSetupFields(review).some(({ key }) => key === "equals")).toBe(false);
+  });
+
   const permission = {
     value: "ask",
     options: [

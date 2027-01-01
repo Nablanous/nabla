@@ -220,6 +220,18 @@ async def connect_make_main_computer(request: Request):
         return _fail(exc)
 
 
+@router.delete("/connect/pc-home/apps/{app_id}")
+async def connect_remove_app(request: Request, app_id: str):
+    from backend import pc_home_here
+
+    require_session(request, THIS_COMPUTER_ONLY)
+    try:
+        _require_in_front(request)
+        return JSONResponse(content={**await pc_home_here.remove_app(await _manager(request), app_id), "here": True}, headers={"Cache-Control": "no-store"})
+    except ConnectError as exc:
+        return _fail(exc)
+
+
 @router.put("/connect/pc-home/notice")
 async def connect_close_pc_home_notice(request: Request, body: Any = Body(None)):
     from backend import pc_home_here
@@ -614,6 +626,80 @@ async def connect_disable_peer_link(environment_id: str, request: Request):
 # ── PC Home Remote Bot Callers & Workspaces ───────────────────────────────────
 
 
+def _require_access_owner(request: Request) -> None:
+    from backend import ingress
+
+    if ingress.is_lan(request.scope):
+        raise HTTPException(403, "Choose assistant access on this computer")
+
+
+def _paired_scope() -> tuple[str | None, int]:
+    from backend import assistant_work, connect_store, connection_reach, engine_grants, storage, tasks
+
+    pair = engine_grants.active_home_summary(connect_store.default_connect_dir(storage.root()) / "engine-grants")
+    if not pair["paired"] or pair["connection"] != connection_reach.HOME or not pair["person"] or not pair["tenant"]:
+        return None, 0
+    home = tasks.get_connection(connection_reach.HOME)
+    if not home or home.get("revoked_at"):
+        return None, 0
+    return assistant_work.scope(pair), pair["approved_at"]
+
+
+def _pending_access(scope: str | None, approved_at: int) -> list[str]:
+    from backend import pc_home_callers, tasks
+
+    local = ["local:" + row["id"] for row in tasks.list_connections() if tasks.selectable_assistant(row) and "assistant_access" not in row]
+    remote = ["remote:" + cid for cid in pc_home_callers.access_candidates(scope, approved_at)] if scope else []
+    return local + remote
+
+
+@router.get("/connect/assistant-access")
+def pending_assistant_access(request: Request):
+    require_session(request)
+    _require_access_owner(request)
+    return JSONResponse(content={"pending": _pending_access(*_paired_scope())}, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/connect/assistant-access")
+def choose_assistant_access(request: Request, body: Any = Body(None)):
+    """묻는 줄에 있던 연결만 바꾼다. 그 사이 답했거나 철회한 연결, 새로 온 비서는 제외한다."""
+    from backend import pc_home_callers, tasks
+
+    require_session(request)
+    _require_access_owner(request)
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Choose assistant access")
+    scope, approved_at = _paired_scope()
+    choice = body.get("access")
+    batch = "pending" in body
+    if batch:
+        listed = body.get("pending")
+        if (set(body) != {"pending", "access"} or choice not in ("keep", "full")
+                or not isinstance(listed, list) or not all(isinstance(cid, str) for cid in listed)):
+            raise HTTPException(400, "Choose whether to give these assistants full access")
+        seen = set(listed)
+        targets = [key for key in _pending_access(scope, approved_at) if key in seen]
+    else:
+        if (set(body) - {"target", "access", "hours"} or not isinstance(body.get("target"), str)
+                or choice not in ("full", "ask") or body.get("hours") not in (None, 24, 168)):
+            raise HTTPException(400, "Choose Full access or Ask first")
+        targets = [body["target"]]
+    hours = body.get("hours")
+    expires = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat() if hours else None
+    try:
+        for key in targets:
+            where, _, cid = key.partition(":")
+            if where == "remote" and scope:
+                pc_home_callers.set_access(cid, scope, choice, approved_at=approved_at, expires=expires, pending_only=batch)
+            elif where == "local":
+                tasks.set_assistant_access(cid, choice, expires=expires, pending_only=batch)
+            else:
+                raise tasks.NotFound("Assistant not found on this computer")
+    except tasks.TaskError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"pending": _pending_access(scope, approved_at)}
+
+
 @router.get("/connect/pc-home/callers")
 async def connect_list_pc_home_callers(request: Request):
     """이 PC 의 PC Home 으로 연결된 원격 개인 비서 봇 목록과 로컬 `pc-home` 연결의 요약. `limits` 는 이 PC 의 것 가운데 얼마만 쓰는가이고(`connection_reach.limits`) 모두 쓰면
@@ -640,6 +726,8 @@ async def connect_list_pc_home_callers(request: Request):
             }
 
         def _limits(pc_conn: Optional[dict[str, Any]], caller: dict[str, Any], shared: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+            if caller.get("assistant_access") in ("full", "ask"):
+                return None
             if pc_conn is None or (caller["allowed_workspaces"] is None and caller["allowed_agents"] is None):
                 return shared
             return connection_reach.limits(pc_conn, pc_home_callers.scoped_pc_connection(pc_conn, caller)["allow"])

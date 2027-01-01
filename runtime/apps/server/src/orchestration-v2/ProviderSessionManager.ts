@@ -306,6 +306,20 @@ export class ProviderSessionManagerV2 extends Context.Service<
   ProviderSessionManagerV2Shape
 >()("@nabla-engine/server/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
+/** Nabla: the agent may have moved since this turn's runtime opened. */
+const withOpenedAccount = (
+  event: ProviderAdapter.ProviderAdapterV2Event,
+  { openedAccountInstanceId }: Pick<LiveSessionEntry, "openedAccountInstanceId">,
+): ProviderAdapter.ProviderAdapterV2Event => {
+  if (openedAccountInstanceId === undefined || event.type !== "turn.terminal") return event;
+  if (event.status === "failed") {
+    return { ...event, failure: { ...event.failure, accountInstanceId: openedAccountInstanceId } };
+  }
+  return event.status === "completed"
+    ? { ...event, accountInstanceId: openedAccountInstanceId }
+    : event;
+};
+
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
@@ -314,6 +328,8 @@ interface LiveSessionEntry {
   /** Nabla: the adapter a Nabla agent's runtime was opened with; undefined for any other. */
   readonly openedAgentAdapter: ProviderAdapter.ProviderAdapterV2["Service"] | undefined;
   readonly openedAccountVersion: string | undefined;
+  /** Nabla: the person's instance whose account an agent's runtime was opened with, if known. */
+  readonly openedAccountInstanceId: ProviderInstanceId | undefined;
   /** Nabla: whose word about its folder a runtime starts by, unless it follows a new one itself. */
   readonly folderAgent: ProviderAdapter.ProviderAdapterV2["Service"]["folderAgent"];
   readonly openedFolderStart: string | undefined;
@@ -2461,6 +2477,33 @@ export const layerWithOptions = (
               .pipe(Effect.map((agent) => Option.getOrUndefined(agent)?.accountVersion));
 
       /**
+       * Nabla: the person's instance that signs in from the same folder as an agent's now. None when
+       * several share the folder, because their sign-ins may differ.
+       */
+      const agentAccountInstance = Effect.fnUntraced(
+        function* (instanceId: ProviderInstanceId) {
+          const { getMetadata, list } = registry;
+          if (!isNablaInstanceId(instanceId) || getMetadata === undefined) return undefined;
+          const agent = yield* getMetadata(instanceId);
+          const matches = yield* Effect.forEach(
+            (yield* list()).filter((id) => !isNablaInstanceId(id)),
+            (id) =>
+              getMetadata(id).pipe(
+                Effect.map(({ enabled, driver, continuationKey }) =>
+                  enabled && driver === agent.driver && continuationKey === agent.continuationKey
+                    ? [id]
+                    : [],
+                ),
+                Effect.orElseSucceed((): Array<ProviderInstanceId> => []),
+              ),
+          );
+          const [match, ...others] = matches.flat();
+          return others.length === 0 ? match : undefined;
+        },
+        Effect.orElseSucceed(() => undefined),
+      );
+
+      /**
        * Nabla: an agent that moved to another account, or was changed, has a new instance. A runtime
        * stays on the one it was opened with, so the next turn reopens it.
        */
@@ -3174,7 +3217,7 @@ export const layerWithOptions = (
               });
             }
             const tracked = retryStalls.track(nativeEvent);
-            const event = tracked.event;
+            const event = withOpenedAccount(tracked.event, entry);
             defaultNablaMemoryLifecycle.admitProviderEvent(
               event,
               entry.runtime.providerSessionId,
@@ -3411,6 +3454,9 @@ export const layerWithOptions = (
               const openedAccountVersion = yield* agentAccountVersion(
                 input.modelSelection.instanceId,
               );
+              const openedAccountInstanceId = yield* agentAccountInstance(
+                input.modelSelection.instanceId,
+              );
               const adapter = yield* registry.get(input.modelSelection.instanceId).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -3506,6 +3552,7 @@ export const layerWithOptions = (
                 openedCwd: input.runtimePolicy.cwd,
                 openedAgentAdapter,
                 openedAccountVersion,
+                openedAccountInstanceId,
                 folderAgent,
                 openedFolderStart: ProviderAdapter.folderStartKey(
                   input.runtimePolicy.folderTrust,

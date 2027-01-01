@@ -8,6 +8,7 @@
 // `GET /api/personal-agents?view=overview`, `GET /api/connect/pc-home/callers`)로 카드와 연결 창의 상태를 만든다.
 // 설정이 끝난 것만으로는 `Connected` 로 세지 않고, 비서가 실제로 Nabla 를 한 번 이상 부른 시각(`lastContactAt`)이 있을 때만 이어졌다고 말한다.
 // 판정은 순수 함수라 node 시험(tests/surface/test_personal_agent_card_logic.py · frontend/tests/node/personal-contact.test.mjs)이 표로 잰다.
+import { CHECKS_STOPPED_LABEL, assistantCheckState, hasCheckFields } from '../../lib/assistantChecks.js'
 import { botService, oauthReady as botOauthReady } from '../../lib/botServices.js'
 import { pictureUrl } from '../../lib/botPicture.js'
 import { FALLBACK_NAME, NO_CONTACT, SERVICE_LABELS, contactInfo, latestContact, personalCard } from '../../lib/personalAgent.js'
@@ -93,11 +94,83 @@ export function lastContactOf({ row = null, service = null, live = null, pcCalle
   return latestContact(row?.last_contact_at, row?.last_report_at, connId ? live?.contacts?.[connId] : null, hostedContactOf({ row, service, live, matchService }))
 }
 
-/** 상태와 실제 호출 여부 → 등. `connected` 이고 실제로 Nabla 를 부른(`contacted`) 때만 `Connected` 로 켜진다. */
-export const lampOf = (state, cloud = false, access = null, contacted = false) => {
+/** 여러 출처(개요 · 연결 확인표 · PC Home 호출자)의 정기 확인 정보에서 최신 값을 추린다. */
+function pickLatestCheck(candidates) {
+  let supported = false
+  let lastCheckAt = null
+  let bestMs = -Infinity
+  let checksEverySeconds = null
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue
+    if (item.supported) supported = true
+    const raw = item.lastCheckAt
+    const ms = typeof raw === 'string' && raw ? Date.parse(raw) : NaN
+    const every = typeof item.checksEverySeconds === 'number' && Number.isFinite(item.checksEverySeconds) && item.checksEverySeconds > 0
+      ? item.checksEverySeconds : null
+    if (Number.isFinite(ms)) {
+      if (ms > bestMs) {
+        bestMs = ms
+        lastCheckAt = raw
+        checksEverySeconds = every
+      } else if (ms === bestMs && checksEverySeconds === null && every !== null) {
+        checksEverySeconds = every
+      }
+    }
+  }
+  return { supported, lastCheckAt, checksEverySeconds }
+}
+
+/** 호스팅 주소로 부른 PC Home 호출자 가운데 이 비서에 해당하는 정기 확인 정보. */
+function hostedCheckOf({ row = null, service = null, live = null, matchService = false } = {}) {
+  const callers = Array.isArray(live?.pcHomeCallers) ? live.pcHomeCallers : []
+  if (!callers.length) return { supported: false, lastCheckAt: null, checksEverySeconds: null }
+  const connId = row?.connection || service?.connection || null
+  const matched = []
+  for (const caller of callers) {
+    if (!caller || typeof caller !== 'object') continue
+    const direct = Boolean(connId && caller.id === connId)
+    const byService = Boolean(matchService && service?.id && ((own(PLACES, caller.service) || caller.id) === service.id || caller.id === service.id))
+    if (!direct && !byService) continue
+    matched.push({
+      supported: hasCheckFields(caller),
+      lastCheckAt: caller.last_check_at ?? null,
+      checksEverySeconds: caller.checks_every_seconds ?? null,
+    })
+  }
+  return pickLatestCheck(matched)
+}
+
+/** 비서 줄 하나의 정기 확인 원자료(`supported` · `lastContactAt` · `lastCheckAt` · `checksEverySeconds`). 옛 서버는 `supported: false` 다. */
+export function checkDataOf({ row = null, service = null, live = null, pcCaller = null, bot = null, matchService = false } = {}) {
+  const lastContactAt = lastContactOf({ row, service, live, pcCaller, bot, matchService })
+  if (pcCaller) {
+    const botHas = hasCheckFields(bot)
+    const callerHas = hasCheckFields(pcCaller)
+    return {
+      supported: botHas || callerHas,
+      lastContactAt,
+      lastCheckAt: botHas ? (bot.last_check_at ?? null) : (callerHas ? (pcCaller.last_check_at ?? null) : null),
+      checksEverySeconds: botHas ? (bot.checks_every_seconds ?? null) : (callerHas ? (pcCaller.checks_every_seconds ?? null) : null),
+    }
+  }
+  const connId = row?.connection || service?.connection || null
+  const checksMap = live?.checks && typeof live.checks === 'object' ? live.checks : null
+  const connCheck = checksMap && connId ? own(checksMap, connId) : null
+  const picked = pickLatestCheck([
+    row ? { supported: hasCheckFields(row), lastCheckAt: row.last_check_at ?? null, checksEverySeconds: row.checks_every_seconds ?? null } : null,
+    checksMap ? { supported: true, lastCheckAt: connCheck?.last_check_at ?? null, checksEverySeconds: connCheck?.checks_every_seconds ?? null } : null,
+    hostedCheckOf({ row, service, live, matchService }),
+  ])
+  return { ...picked, lastContactAt }
+}
+
+/** 상태 · 실제 호출 · 정기 확인 끊김 여부 → 등. `connected` 이고 실제로 Nabla 를 부른(`contacted`) 때만 켜지며, 정기 확인이 끊겼을 때만 경고(`Checks stopped`)가 선다. */
+export const lampOf = (state, cloud = false, access = null, contacted = false, checksStopped = false) => {
   if (state !== 'connected') return LAMP.off
   if (access?.reconnect) return { on: false, tone: 'warn', label: 'Reconnect required' }
-  return contacted ? LAMP.on : LAMP.waiting
+  if (!contacted) return LAMP.waiting
+  if (checksStopped) return { on: true, tone: 'warn', label: CHECKS_STOPPED_LABEL }
+  return LAMP.on
 }
 
 /**
@@ -169,7 +242,7 @@ export const stateLine = (state) => own(STATE_LINES, state) || null
  *   rowsKnown - 개요를 읽었는가(기본 참). 거짓이면 등록에 기대는 판정이 `unknown` 이다(꺼진 등).
  * 반환: `[{ key, service: 서비스 | null, row, card: { key, name, face, logo, state, lamp } }]`.
  */
-export function personalEntries(rows, live = null, { cloud = true, rowsKnown = true } = {}) {
+export function personalEntries(rows, live = null, { cloud = true, rowsKnown = true, now = Date.now() } = {}) {
   const list = Array.isArray(rows) ? rows : []
   const known = Boolean(live?.connections)
   const byConnection = new Map(list.map((r) => [r.connection, r]))
@@ -180,18 +253,22 @@ export function personalEntries(rows, live = null, { cloud = true, rowsKnown = t
     const key = known && connection ? live.keys?.[service.connection] : null
     const state = connectionState(service, { row, connection, key, known, remote: live?.remote, rowsKnown })
     const named = row ? personalCard(row).name : FALLBACK_NAME
-    const lastContactAt = lastContactOf({ row, service, live })
-    entries.push({ key: service.connection, service, row,
+    const check = checkDataOf({ row, service, live })
+    const { lastContactAt } = check
+    const stopped = assistantCheckState(check, now).stopped
+    entries.push({ key: service.connection, service, row, check,
       card: { key: service.connection, name: named !== FALLBACK_NAME ? named : service.name, face: null, logo: service.id, state, lastContactAt,
-        lamp: lampOf(state, true, live?.remote?.access?.[service.connection], Boolean(lastContactAt)) } })
+        lamp: lampOf(state, true, live?.remote?.access?.[service.connection], Boolean(lastContactAt), stopped) } })
   }
   for (const row of list) {
     if (own(CLOUD_BY_CONNECTION, row.connection)) continue            // 위의 서비스 줄이 대신 그린다 - 클라우드 셋을 아직 안 세우는 동안에는 그리지 않는다(지울 수 있는 줄이 되지 않게)
     const card = personalCard(row)
     const state = connectionState(null, { row, connection: live?.connections?.[row.connection] || null, rowsKnown })
-    const lastContactAt = lastContactOf({ row, live })
-    entries.push({ key: row.connection, service: null, row, card: { key: card.key, name: card.name, face: card.face, logo: null, state, lastContactAt,
-      lamp: lampOf(state, Boolean(live?.connections?.[row.connection]?.tenant), live?.remote?.access?.[row.connection], Boolean(lastContactAt)) } })
+    const check = checkDataOf({ row, live })
+    const { lastContactAt } = check
+    const stopped = assistantCheckState(check, now).stopped
+    entries.push({ key: row.connection, service: null, row, check, card: { key: card.key, name: card.name, face: card.face, logo: null, state, lastContactAt,
+      lamp: lampOf(state, Boolean(live?.connections?.[row.connection]?.tenant), live?.remote?.access?.[row.connection], Boolean(lastContactAt), stopped) } })
   }
   return entries
 }
@@ -200,7 +277,7 @@ export function personalEntries(rows, live = null, { cloud = true, rowsKnown = t
  * PC Home 을 통해 이 PC 에 연결된 원격 봇들(`GET /api/connect/pc-home/callers`)을 Agent Hub 의 개인 에이전트 줄로 바꾼다.
  * 이미 로컬 연결 목록에 같은 id 가 있는 줄은 겹치지 않게 뺀다. `bots` 를 켜면 연결 하나를 나눠 쓰는 봇들(D775 - Grok Bot 의 봇마다)의 줄이 그 연결의 줄 바로 뒤에 선다.
  */
-export function pcHomeCallerEntries(callers, existingEntries = [], { bots = false } = {}) {
+export function pcHomeCallerEntries(callers, existingEntries = [], { bots = false, now = Date.now() } = {}) {
   const list = Array.isArray(callers) ? callers : []
   const taken = new Set((Array.isArray(existingEntries) ? existingEntries : []).map((e) => e?.key))
   const out = []
@@ -210,12 +287,15 @@ export function pcHomeCallerEntries(callers, existingEntries = [], { bots = fals
     const key = `pc-caller:${caller.id}`
     const name = typeof caller.name === 'string' && caller.name.trim() ? caller.name.trim() : caller.id
     const svc = typeof caller.service === 'string' && caller.service.trim() ? caller.service.trim() : 'other'
-    const lastContactAt = latestContact(caller.last_seen_at)
+    const check = checkDataOf({ pcCaller: caller })
+    const { lastContactAt } = check
+    const stopped = assistantCheckState(check, now).stopped
     const entry = {
       key,
       service: null,
       row: null,
       pcCaller: caller,
+      check,
       card: {
         key: caller.id,
         name,
@@ -224,25 +304,27 @@ export function pcHomeCallerEntries(callers, existingEntries = [], { bots = fals
         picture: pictureUrl(caller.picture),
         state: 'connected',
         lastContactAt,
-        lamp: lastContactAt ? LAMP.on : LAMP.waiting,
+        lamp: lampOf('connected', true, null, Boolean(lastContactAt), stopped),
       },
     }
     out.push(entry)
     for (const bot of bots && Array.isArray(caller.bots) ? caller.bots : []) {
       if (typeof bot?.id !== 'string' || typeof bot.name !== 'string' || !bot.name.trim()) continue
-      const botContactAt = latestContact(bot.last_seen_at)
-      out.push({ ...entry, key: `${key}:${bot.id}`, bot,
+      const botCheck = checkDataOf({ pcCaller: caller, bot })
+      const botContactAt = botCheck.lastContactAt
+      const botStopped = assistantCheckState(botCheck, now).stopped
+      out.push({ ...entry, key: `${key}:${bot.id}`, bot, check: botCheck,
         card: { ...entry.card, key: `${caller.id}:${bot.id}`, name: bot.name.trim(), picture: pictureUrl(bot.picture), lastContactAt: botContactAt,
-          lamp: botContactAt ? LAMP.on : LAMP.waiting } })
+          lamp: lampOf('connected', true, null, Boolean(botContactAt), botStopped) } })
     }
   }
   return out
 }
 
 /** 개인 에이전트의 줄 전부 - PC Home 으로 붙은 원격 봇(Duet · Cursor 등)이 먼저 서고 이 PC 의 연결이 뒤따른다. `rows` 는 개요의 줄, `live` 는 usePersonalConnections() 의 결과다 */
-export function personalList(rows, live, rowsKnown) {
-  const own = personalEntries(rows, live.connections ? live : null, { cloud: live.loaded, rowsKnown })
-  return [...pcHomeCallerEntries(live.pcHomeCallers, own, { bots: true }), ...own]
+export function personalList(rows, live, rowsKnown, { now = Date.now() } = {}) {
+  const own = personalEntries(rows, live.connections ? live : null, { cloud: live.loaded, rowsKnown, now })
+  return [...pcHomeCallerEntries(live.pcHomeCallers, own, { bots: true, now }), ...own]
 }
 
 /** 아직 아무도 서지 않은 고정 서비스의 자리인가 - 누르면 연결 창이 열린다 */

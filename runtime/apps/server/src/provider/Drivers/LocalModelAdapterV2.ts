@@ -47,6 +47,7 @@ import { makeProviderFailure } from "@nabla-engine/provider-core/server/failure"
 import { turnScopedSelectionTransition } from "@nabla-engine/provider-core/server/selectionTransition";
 import { editNeedsApproval } from "@nabla-engine/provider-acp/server/clientPolicy";
 import { getModelSelectionStringOptionValue } from "@nabla-engine/shared/model";
+import { lowerAgentChildPriority } from "@nabla-engine/shared/nablaProcessPriority";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -840,6 +841,7 @@ export async function execWorkspaceWriteTool(
         shell: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      lowerAgentChildPriority(child);
       let out = "";
       const append = (chunk: Buffer) => {
         if (out.length < MAX_CMD_OUTPUT) {

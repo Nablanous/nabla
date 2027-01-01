@@ -8,7 +8,7 @@
 //     남고, 보이는 동안만 돈다(Chat 을 떠나도 쉰다).
 //   · Chat 을 떠나면(다른 탭 · Settings) 런타임에 듣기를 그치라고 한다(D840) - 런타임은 그 뒤에서도 살아 있다.
 //   · 키 - 런타임 안의 Nabla 화면에 초점이 있으면 ⌘K / Ctrl+K 와 ⌘, / Ctrl+, 는 Nabla 의 것이고 한 번씩 간다. 런타임 자신의 입력칸에서 ⌘K 는 런타임의 것이다.
-//   · 칸이 뜨는 중에 청한 Inbox 는 Chat 에서 기다리다 런타임이 서면 그 안에 서고, 런타임이 그 보기를 보이지 않거나 서지 못하면 전체 화면이다.
+//   · 칸이 뜨는 중에 청한 Inbox · Tasks 는 기다리지 않고 독립 화면으로 바로 서고, 런타임이 선 뒤 Chat 으로 들어가면 같은 보기가 선택과 입력을 지킨 채 옮겨 간다.
 //   · 선 런타임의 Open in Tasks 는 Chat 의 Tasks 페이지에서 그 일을 연다.
 //   · 시작 승인 창은 런타임이 Inbox 페이지를 보이는 동안 기다리고, 런타임이 떠나면 선다. 엔진이 서기 전에 먼저 그린 Chat(D783)의 Inbox 도 같다.
 //   · Inbox 에서 승인한 handoff 의 터미널은 Chat 옆 칸에 선다(Nabla 의 같은 문서다).
@@ -202,7 +202,6 @@ test('inside the runtime\'s page an empty Inbox offers one neutral button, the n
 
 /** 로그인 청을 붙들어 칸이 뜨는 중인 채로 연다 - `release()` 가 풀면 런타임이 선다 */
 async function openBootingEngine(page, options = {}) {
-  await page.clock.install()
   await stubAdoptAll(page)
   let release
   const embedHold = new Promise((resolve) => { release = resolve })
@@ -212,79 +211,135 @@ async function openBootingEngine(page, options = {}) {
   return release
 }
 
-test('an Inbox asked for while the runtime is still loading waits on Chat and opens inside the runtime once it stands', async ({ page }) => {
+test('opening Inbox while Chat starts shows the page at once, and entering Chat later keeps what was chosen and typed', async ({ page }) => {
+  const report = {
+    id: 'rpt_1',
+    sender: { id: 'personal:jason', name: 'Jason' },
+    personal_agent: 'jason',
+    duty: 'brief',
+    title: 'Morning brief',
+    body: 'Three calls today.',
+    body_preview: 'Three calls today.',
+    body_truncated: false,
+    state: 'read',
+    notes: [],
+    received_at: '2026-11-04T01:30:00Z',
+    connection: 'conn-1',
+  }
+  await page.route('**/api/inbox/reports**', (route) => {
+    const path = urlOf(route).pathname
+    if (path === '/api/inbox/reports/rpt_1') return route.fulfill({ json: report })
+    return route.fulfill({ json: { reports: [report], total: 1 } })
+  })
   const release = await openBootingEngine(page)
   await pickTab(page, 'Inbox')
-  await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByTestId('inbox-tab')).toHaveCount(0)
+  await expect(page.getByTestId('rail-chat')).not.toHaveAttribute('aria-current', 'page')
+  const standaloneInbox = page.getByTestId('inbox-tab')
+  await expect(standaloneInbox).toBeVisible()
+  await expect(standaloneInbox).not.toHaveAttribute('data-embedded', 'true')
+  await standaloneInbox.evaluate((el) => { el.dataset.kept = 'yes' })
+  await standaloneInbox.getByTestId('news-row').click()
+  const noteField = standaloneInbox.getByLabel('Add a note')
+  await expect(noteField).toBeVisible()
+  await noteField.fill('draft note before chat')
+
   release()
-  await expect(engineSurface(page, 'inbox').getByTestId('inbox-tab')).toBeVisible()
-  expect(await runtimeCalls(page, 'openView')).toEqual(['inbox'])
-  await page.clock.runFor(3500) // 전체 화면 폴백의 마감을 넘겨도 런타임 안에 남는다.
+  await engineViewsReady(page)
+  // Chat 이 서도 열려 있는 독립 Inbox 를 강제로 빼앗지 않는다
+  await expect(standaloneInbox).toBeVisible()
+  await expect(standaloneInbox).not.toHaveAttribute('data-embedded', 'true')
+
+  await pickTab(page, 'Inbox')
   await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
+  expect(await runtimeCalls(page, 'openView')).toEqual(['inbox'])
+  const chatInbox = engineSurface(page, 'inbox').getByTestId('inbox-tab')
+  await expect(chatInbox).toBeVisible()
+  await expect(chatInbox).toHaveAttribute('data-embedded', 'true')
+  await expect(chatInbox).toHaveAttribute('data-kept', 'yes')
+  await expect(chatInbox.getByLabel('Add a note')).toHaveValue('draft note before chat')
   await expect(page.getByTestId('inbox-tab')).toHaveCount(1)
 })
 
-test('an Inbox asked for while the runtime is loading opens as a full pane when the runtime never shows it', async ({ page }) => {
+test('opening Inbox while Chat starts shows the page at once and keeps it when the runtime never shows views', async ({ page }) => {
   const release = await openBootingEngine(page, { runtime: { ignoreViews: true } })
   await pickTab(page, 'Inbox')
-  await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('rail-chat')).not.toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('inbox-tab')).toBeVisible()
+  await expect(page.getByTestId('inbox-tab')).not.toHaveAttribute('data-embedded', 'true')
   release()
-  await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 15_000 })
+  await engineViewsReady(page)
+  await expect(page.getByTestId('inbox-tab')).toBeVisible()
   await expect(page.getByTestId('inbox-tab')).not.toHaveAttribute('data-embedded', 'true')
   await expect(page.getByTestId('rail-chat')).not.toHaveAttribute('aria-current', 'page')
 })
 
-test('an Inbox asked for while the runtime is loading opens as a full pane when Chat cannot sign in', async ({ page }) => {
+test('opening Inbox while Chat starts shows the page at once and keeps it when Chat cannot sign in', async ({ page }) => {
   const release = await openBootingEngine(page, { embed: () => ({ status: 500, json: { detail: 'The engine refused this request' } }) })
   await pickTab(page, 'Inbox')
-  await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('rail-chat')).not.toHaveAttribute('aria-current', 'page')
+  await expect(page.getByTestId('inbox-tab')).toBeVisible()
+  await expect(page.getByTestId('inbox-tab')).not.toHaveAttribute('data-embedded', 'true')
   release()
-  await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByTestId('runtime-chat')).toHaveAttribute('data-view', 'failed')
+  await expect(page.getByTestId('inbox-tab')).toBeVisible()
+  await expect(page.getByTestId('inbox-tab')).not.toHaveAttribute('data-embedded', 'true')
   await expect(page.getByTestId('rail-chat')).not.toHaveAttribute('aria-current', 'page')
 })
 
-test('a thread asked for after a waiting Inbox keeps Chat: the older Inbox request does not come back as a full pane', async ({ page }) => {
+test('a thread asked for after opening Inbox while Chat starts keeps Chat without reopening Inbox inside Chat', async ({ page }) => {
   const release = await openBootingEngine(page)
   await pickTab(page, 'Inbox')
+  await expect(page.getByTestId('inbox-tab')).toBeVisible()
   await page.evaluate(async () => (await import('/src/features/engine-chat/engineStatus.js')).openInChat('thread-later'))
   release()
   await engineViewsReady(page)
   await expect.poll(() => runtimeCalls(page, 'openThread')).toEqual(['thread-later'])
-  await page.clock.runFor(3500) // 취소된 Inbox 의 폴백 마감을 넘긴다.
   await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByTestId('inbox-tab')).toHaveCount(0)
+  await expect(page.getByTestId('inbox-tab')).toBeHidden()
   expect(await runtimeCalls(page, 'openView')).toEqual([])
 })
 
-test('leaving Chat drops a waiting Inbox request for good', async ({ page }) => {
+test('leaving an early Inbox for another tab and returning to Chat does not open Inbox inside Chat', async ({ page }) => {
   const release = await openBootingEngine(page)
   await pickTab(page, 'Inbox')
+  await expect(page.getByTestId('inbox-tab')).toBeVisible()
   await page.getByTestId('rail-project').click()
   await page.getByTestId('rail-chat').click()
   release()
   await engineViewsReady(page)
-  await page.clock.runFor(3500) // 이전 Chat 의 폴백 마감을 넘긴다.
   await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByTestId('inbox-tab')).toHaveCount(0)
+  await expect(page.getByTestId('inbox-tab')).toBeHidden()
   expect(await runtimeCalls(page, 'openView')).toEqual([])
 })
 
-test('a Tasks request dropped while the runtime loads does not select its task when Chat\'s Tasks opens later', async ({ page }) => {
+test('opening Tasks while Chat starts shows the chosen task at once, and entering Chat later keeps what was chosen and typed', async ({ page }) => {
   const release = await openBootingEngine(page)
   const ref = 'task_' + '8'.repeat(32)
-  // 다른 화면의 Open in Tasks 와 같은 사건 - 뜨는 중이라 청이 걸린다. Chat 을 떠나면 그 청은 걷힌다
   await page.evaluate(async (taskRef) => (await import('/src/lib/taskBoardNav.js')).openTaskDetail(taskRef), ref)
-  await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
-  await page.getByTestId('rail-project').click()
-  await page.getByTestId('rail-chat').click()
+  await expect(page.getByTestId('rail-chat')).not.toHaveAttribute('aria-current', 'page')
+  const standaloneDetail = page.getByTestId('task-detail')
+  await expect(standaloneDetail).toBeVisible()
+  await expect(standaloneDetail).toHaveAttribute('data-ref', ref)
+  await expect(engineSurface(page, 'tasks').getByTestId('task-detail')).toHaveCount(0)
+  await standaloneDetail.evaluate((el) => {
+    el.dataset.kept = 'yes'
+    const field = document.createElement('input')
+    field.setAttribute('aria-label', 'Tasks draft probe')
+    el.prepend(field)
+  })
+  await standaloneDetail.getByLabel('Tasks draft probe').fill('typed while booting')
+
   release()
   await engineViewsReady(page)
   await pickTab(page, 'Tasks')
-  const tasks = engineSurface(page, 'tasks')
-  await expect(tasks.getByTestId('tasks-tab')).toBeVisible()
-  await expect(tasks.getByTestId('tasks-empty').or(tasks.getByTestId('tasks-groups'))).toBeVisible()
-  await expect(tasks.getByTestId('task-detail')).toHaveCount(0)
+  await expect(page.getByTestId('rail-chat')).toHaveAttribute('aria-current', 'page')
+  expect(await runtimeCalls(page, 'openView')).toEqual(['tasks'])
+  const chatDetail = engineSurface(page, 'tasks').getByTestId('task-detail')
+  await expect(chatDetail).toBeVisible()
+  await expect(chatDetail).toHaveAttribute('data-ref', ref)
+  await expect(chatDetail).toHaveAttribute('data-kept', 'yes')
+  await expect(chatDetail.getByLabel('Tasks draft probe')).toHaveValue('typed while booting')
+  await expect(page.getByTestId('task-detail')).toHaveCount(1)
 })
 
 test('Open in Tasks on a standing runtime opens the task on Chat\'s Tasks page', async ({ page }) => {

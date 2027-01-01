@@ -39,9 +39,11 @@ test('with one computer nothing is added, and with two the window starts on this
   let devices = [{ ...LAPTOP, device_id: 'direct_laptop' }]
   await page.unroute('**/api/connect/devices')
   await page.route('**/api/connect/devices', (route) => route.fulfill({ json: { devices } }))
+  const listed = page.waitForResponse('**/api/connect/devices')
   await page.reload()
+  await (await listed).finished()                                                  // 목록은 왔고, 어느 자리에도 서지 않는다
   await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
-  await expect(page.getByTestId('agent-hub-host-selector')).toBeVisible()           // 목록은 왔고, 이 창에는 서지 않는다
+  await expect(page.getByTestId('agent-hub-host-selector')).toHaveCount(0)
   await page.getByTestId('agents-add').click()
   await page.getByTestId('assisted-create-manual').click()
   await expect(form.getByTestId('specialized-base')).toContainText('Codex')

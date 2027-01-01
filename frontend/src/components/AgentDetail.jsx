@@ -17,7 +17,11 @@ import ActivityIndicator from './ActivityIndicator.jsx'
 import { useAsk } from './AskBox.jsx'
 import Notice from './Notice.jsx'
 import { IconChevronDown, IconChevronRight, IconPencil, IconTrash } from './icons.jsx'
-import { WORD_DOT_TONE, agentBlurb, agentOuterName, runsOnEndpointKey, specializedLine, startedByNabla, statusWord } from '../lib/agentCard.js'
+import { WORD_DOT_TONE, accountBlockProblem, agentBlurb, agentOuterName, runsOnEndpointKey, specializedLine, startedByNabla, statusWord } from '../lib/agentCard.js'
+import { assistantCreatorName } from '../lib/assistantChecks.js'
+import { billingUrl } from '../lib/usageBar.js'
+import StateWord from './StateWord.jsx'
+import { openExternalBilling } from '../features/accounts/AccountFixButtons.jsx'
 import { outerLabel } from '../lib/privateText.js'
 import { effortName } from '../lib/chatStatus.js'
 import { billingMark, isReviewDisabled } from '../lib/models.js'
@@ -120,7 +124,7 @@ const toTop = (titleRef) => titleRef.current?.closest('.detail')?.scrollTo({ top
  * `updateRequest` - Chat 이 청했다: 갱신 칸을 편 뒤 `onUpdateHandled()` 로 거두고, 다 되면 `onBackToChat()` 단추를 세운다
  */
 export default function AgentDetail({ agent, active, onBack = null, onChanged, onChat = null, onSignIn = null, signInCard = null, onOpenTerminal = null,
-                                      roster = [], statuses = {}, status = null, probe = null, onProbe = null, onCloseProbe = null, onStatusChanged = null, usage = null,
+                                      roster = [], statuses = {}, status = null, probe = null, onProbe = null, onCloseProbe = null, onStatusChanged = null, usage = null, account = null,
                                       models = [], onOpenSkills = null, onOpenStudio = null, onOpenLabs = null, onOpenAutomations = null, onOpenMemory = null, onRemoved = null,
                                       onOpenAgent = null, onCreateSpecialized = null,
                                       appsRequest = 0, onAppsHandled = null, removeRequest = 0, onRemoveHandled = null, onDirtyChange = null,
@@ -154,7 +158,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const appsOn = useFeature('mcp')
   const { row: chatRow, listing: chatListing } = useChatEngine(agent.id)
   const chatSettling = useEngineSettling(chatRow?.engine)
-  const { row: engineRow, agents: engineAgents, chat: chatEntry, delegates } = useAgentEngine(agent.id, agent, chatRow)
+  const { row: engineRow, agents: engineAgents, chat: chatEntry } = useAgentEngine(agent.id, agent, chatRow)
   const entry = (models || []).find((m) => m.id === agent.engine?.model_id) || null
   const onLocal = engineRow ? engineRow.baseDriver === 'localModel' : onLocalModel(agent, entry)      // 로컬 모델로 도는 에이전트다(D768)
   const local = useLocalModels(onLocal)
@@ -215,7 +219,10 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const rawName = displayName(agent.name) || agent.id
   const name = agentOuterName(rawName, displayName(agent.id) || agent.id)
   const keyName = agent.auth?.api_key_env || e.api_key_env || null
-  const word = statusWord(status)
+  const word = statusWord(status, account)
+  const accountBlock = accountBlockProblem(account)
+  const accountVendor = account?.vendor || agent.account?.vendor || agent.harness_id || null
+  const accountBillingHref = accountBlock && (accountBlock.kind === 'plan-inactive' || accountBlock.kind === 'refused') ? billingUrl(accountVendor) : null
   const ul = extractUsageLimit(probe?.res, status?.email) || extractUsageLimit(status) || extractUsageLimit(agent, status?.email)
   const accountEmail = status?.email || ul?.email || null
   const keyState = status?.key === 'present' ? 'Saved' : (status?.key === 'missing' || status?.key === 'needed') ? 'Missing' : null
@@ -458,7 +465,17 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
       } : status?.readiness?.reason_code === 'model_disabled' ? { text: 'This agent’s model is disabled.' }
         : status?.readiness?.reason_code === 'model_unavailable'
           ? { text: status.readiness.reason, action: inLabs ? { label: 'Open in Labs', onClick: () => onOpenLabs({ view: 'models', endpoint: inLabs }), testId: 'agent-open-labs' } : null }
-          : ['key', 'endpoint'].includes(status?.readiness?.source) ? { text: status.readiness.reason } : null
+          : ['key', 'endpoint'].includes(status?.readiness?.source) ? { text: status.readiness.reason }
+            : accountBlock ? {
+              text: accountBlock.kind === 'limit-reached'
+                ? [accountBlock.label, accountBlock.reason].filter(Boolean).join(' · ')
+                : accountBlock.hint,
+              action: accountBillingHref
+                ? { label: 'Open billing', href: accountBillingHref, onClick: (ev) => openExternalBilling(accountVendor, ev), testId: `billing-detail-${agent.id}` }
+                : (accountBlock.kind === 'login-expired' || accountBlock.kind === 'refused') && status?.login_available && onSignIn
+                  ? { label: 'Sign in again', onClick: onSignIn, testId: `login-detail-${agent.id}` }
+                  : null,
+            } : null
   // 마지막 시험이 실패한 채다 - 그 뒤에 된 적이 있으면 서버가 failing 으로 두지 않고, 이 화면에서 돌린 시험은 그 결과 상자가 말한다
   const testFailed = !testDismissed && !probe && !ul && status?.readiness?.state === 'failing' && status.readiness.source === 'probe'
   // 고치는 칸을 여닫으면 누른 단추가 사라진다 - 초점이 화면 밖(BODY)으로 떨어지면 이름이 받는다
@@ -502,13 +519,16 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
   const menu = moreItems.filter((item, i, all) => item.type !== 'sep' || (i > 0 && all[i - 1].type !== 'sep' && i < all.length - 1))
 
   const usageValue = ul ? <UsageLimitBadge usageLimit={ul} email={accountEmail} showEmail={false} />
-    : usage ? <UsageLine usage={usage} testId="agent-usage-line" /> : null
+    : usage ? <UsageLine usage={usage} testId="agent-usage-line" />
+      : accountBlock ? <StateWord tone="warn" title={accountBlock.hint || undefined} data-testid="agent-usage-block">{accountBlock.label}</StateWord> : null
 
-  const statusLine = (ul || status || special || accountEmail) && (
+  const madeBy = assistantCreatorName(p.created_by || engineRow?.createdBy)
+  const statusLine = (ul || status || special || madeBy || accountEmail) && (
     <>
       {ul && <UsageLimitBadge usageLimit={ul} email={accountEmail} showEmail={false} oneLine />}
       {status && !ul && <DetailStatus tone={WORD_DOT_TONE[word.tone]} word={word.word} data-testid="agent-detail-status" />}
       {special && <span className="shrink-0" data-testid="agent-detail-specialized" title={special.title}>{special.text}</span>}
+      {madeBy && <span className="min-w-0 break-words" data-testid="agent-detail-made-by"><PrivateInline text={`Made by ${madeBy}`} /></span>}
       {accountEmail && <PrivateText value={accountEmail} testId="agent-detail-account" className="min-w-0" />}
     </>
   )
@@ -678,7 +698,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
 
         {promptReady && engineRow && (
           <section className="settings-group" aria-label="Chat and permissions" data-testid="agent-engine">
-            <AgentEngine key={`engine:${agent.id}`} row={engineRow} saidAbove={modelEnded} delegates={delegates} />
+            <AgentEngine key={`engine:${agent.id}`} row={engineRow} saidAbove={modelEnded} />
           </section>
         )}
 
@@ -783,6 +803,7 @@ export default function AgentDetail({ agent, active, onBack = null, onChanged, o
                 <Row k="Source" mono v={p.source} />
                 {/* Studio 가 지은 편의 출처는 옛 이름 그대로 저장돼 있다(roster.STUDIO_ORIGIN — 데이터라 고치지 않는다) - 보일 때만 지금 이름이다(D532) */}
                 <Row k="Origin" v={p.origin === 'Builder Studio' ? 'Studio' : p.origin} />
+                <Row k="Made by" v={madeBy} testId="agent-made-by" />
                 <Row k="Added" v={p.imported_at ? p.imported_at.replace('T', ' ') : null} />
                 {agent.notes && <div className="text-xs text-mut px-4 py-3 whitespace-pre-wrap"><PrivateInline text={agent.notes} /></div>}
                 {patch != null && (

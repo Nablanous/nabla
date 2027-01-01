@@ -18,7 +18,7 @@ import pytest
 from _chat_engine_world import custom
 from _engine_fake import Refused, engine_world, nabla_door
 from _paths import REPO_ROOT
-from backend import atomic_io, chat_engine, chat_engine_leads, engine_threads, optional_modules, projects, reports, roster, storage
+from backend import atomic_io, chat_engine, chat_engine_leads, chat_engines, chat_next_plan, engine_threads, optional_modules, projects, reports, roster, storage
 from backend.automations import authoring, chat_runs, schedule, scheduler as scheduler_module, store
 from backend.automations.scheduler import Scheduler
 from backend.chat_engine import EngineError
@@ -449,6 +449,60 @@ async def test_run_now_sends_nothing_when_it_is_no_longer_allowed(world):
         await world.scheduler.fire('tidy-up', recheck=taken_back)
     assert world.words() == [] and state()['active'] is None and 'active_chat' not in state() and 'automation.fired' not in [row['event'] for row in events()]
     assert (await world.scheduler.fire('tidy-up', recheck=lambda: None))['thread_id'] == world.words()[0][0]
+
+
+@pytest.mark.parametrize('conversation', ['new', 'same'])
+@pytest.mark.parametrize('read', ['ok', 'failed', 'timeout'])
+async def test_round_just_after_a_stand_in_ends(world, monkeypatch, conversation, read):
+    monkeypatch.setattr(chat_next_plan, '_now', lambda: world.now)
+    storage.save_app_settings({'chat_next_plan': True})
+    doc = custom('reviewer')
+    chat_engine.set_switches('reviewer', {'enabled': True})
+    world.routine(agent='reviewer', conversation=conversation)
+    until = world.start + 30 * MINUTE
+    row = {'base_agent': 'codex', 'engine': {'model_id': 'codex'}, 'until': until.isoformat(),
+           'instead': chat_next_plan._runs_on(doc, None)}
+    chat_next_plan._change(lambda plans: plans['stand_ins'].update(reviewer=row))
+
+    def load_agent():
+        listing = chat_engine.listing(conn_id=chat_engine.CONNECTION_ID)
+        agent = next(a for a in listing['agents'] if a['agentId'] == 'reviewer')
+        world.engine.agent('reviewer', driver=agent['baseDriver'])
+        for thread in world.engine.threads.values():
+            thread.update(driver=agent['baseDriver'], model=agent['model'])
+
+    route = world.engine._route
+
+    def handle(request, path, body):
+        if path != chat_engines.READ_LISTS_PATH:
+            return route(request, path, body)
+        if read == 'timeout':
+            raise httpx.ReadTimeout('late', request=request)
+        if read == 'failed':
+            raise Refused(503, 'unavailable', 'Unavailable')
+        load_agent()
+        return world.engine._answer(200, {'ok': True})
+
+    monkeypatch.setattr(world.engine, '_route', handle)
+    load_agent()
+    assert world.engine.agents['reviewer']['driver'] == 'codex'
+    world.engine.calls.clear()
+    await world.tick(15)
+    [(first, _)] = world.words()
+    assert not any(path == chat_engines.READ_LISTS_PATH for _, path, _ in world.engine.calls)
+    world.engine.finish(first, 'One')
+    world.engine.calls.clear()
+    world.now = until + timedelta(seconds=0.05)
+    chat_engine.listing(conn_id='other')
+    chat_engine.listing()
+    await world.tick()
+    threads = engine_threads.THREADS_PATH
+    send = threads if conversation == 'new' else f'{threads}/{first}/messages'
+    assert [path for method, path, _ in world.engine.calls if method == 'POST' and path in (chat_engines.READ_LISTS_PATH, send)] == [
+        chat_engines.READ_LISTS_PATH, send]
+    if read == 'ok':
+        assert len(world.words()) == 2
+        assert world.engine.admissions[-1]['driver'] == 'claudeAgent'
 
 
 async def test_a_round_waits_for_an_agent_the_engine_has_not_added_yet(world):

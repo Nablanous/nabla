@@ -3,18 +3,21 @@
 // 중립 아이콘)이다. 얼굴은 장식이다 - 이름은 옆의 글이 말한다.
 import AgentAvatar from '../AgentAvatar.jsx'
 import SavedTeamIcon from '../cards/SavedTeamIcon.jsx'
-import PersonalLogo, { OwnPicture, PersonalHarnessFace, PersonalMonogram, hasPersonalLogo } from '../../features/agent-hub/PersonalLogo.jsx'
+import PersonalLogo, { AssistantPicture, OwnPicture, PersonalHarnessFace, PersonalMonogram, hasPersonalLogo } from '../../features/agent-hub/PersonalLogo.jsx'
 import { useAgentPicture } from '../../lib/agentPictures.js'
-import { useBotPicture } from '../../lib/botPictures.js'
+import { useBotCaller, useBotPicture } from '../../lib/botPictures.js'
 import { senderName } from '../../lib/inboxNews.js'
+import { useLivePersonalAgents, useWorkAssistant } from '../../lib/liveData.js'
 import { serviceFace } from '../../lib/personalAgent.js'
 import { projectSource } from '../../lib/projectReport.js'
 
 /** `agent` 개인 에이전트 문서(모르면 null) · `name` 보이는 이름 · `assignee` 봇을 모를 때 쓸 맡은 쪽(Task 의 `{ agent_id }` · `{ team_id }`). */
 export default function SenderFace({ agent = null, name = '', assignee = null, rosterAgentId = null, size = 32 }) {
   const picture = useAgentPicture(rosterAgentId)
-  const own = useBotPicture(agent?.service, name)
+  const caller = useBotCaller(agent?.connection, name)
+  const own = useBotPicture(caller ? null : agent?.service, name)
   if (picture) return <AgentAvatar agentRef={rosterAgentId} size={size} />
+  if (caller) return <AssistantPicture assistant={caller} size={size} />
   return <OwnPicture url={own} size={size}><AppFace agent={agent} name={name} assignee={assignee} size={size} /></OwnPicture>
 }
 
@@ -26,6 +29,16 @@ function AppFace({ agent, name, assignee, size }) {
   if (name) return <PersonalMonogram name={name} size={size} className="rounded-full" />
   if (assignee?.team_id) return <SavedTeamIcon teamId={assignee.team_id} size={size} />
   return <AgentAvatar agentRef={assignee?.agent_id || null} size={size} />
+}
+
+/** 비서의 얼굴(D909) - 맡긴 일의 주소를 먼저 보고, 그 밖에는 연결의 id 와 그 안의 봇 이름으로 찾는다. */
+export function AssistantIconView({ address, name, size = 20 }) {
+  const assistant = useWorkAssistant(address)
+  const { rows } = useLivePersonalAgents(!assistant)
+  if (assistant) return <AssistantPicture assistant={assistant} size={size} />
+  const connection = address.startsWith('pa:') ? address.slice(3) : ''
+  const known = connection && Array.isArray(rows) ? rows.find((row) => row.connection === connection) : null
+  return <SenderFace agent={known || (connection ? { connection } : null)} name={name} size={size} />
 }
 
 /** 보고를 보낸 이의 얼굴(D900) - 로스터의 에이전트와 팀은 제 얼굴이고, 비서는 그 서비스의 얼굴이다. `agent` 는 그 비서의 문서(모르면 없다) */

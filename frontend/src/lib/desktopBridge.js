@@ -85,6 +85,12 @@ export function desktopUpgrade() {
   return b && b.upgrade && typeof b.upgrade.open === 'function' ? b.upgrade : null
 }
 
+// 공급자 결제 페이지 - 셸의 창이면 셸이 고정 표의 주소를 시스템 브라우저로 여는 브리지({open(vendor)}), 아니면 null.
+export function desktopBilling() {
+  const b = bridge()
+  return b && b.billing && typeof b.billing.open === 'function' ? b.billing : null
+}
+
 // 페어링 링크(D725) - 사람이 누른 `nabla-pair:` 링크를 셸이 들고 있다가 주는 브리지({take, onArrived}), 브라우저로 연 웹과 이 길을 모르는 옛 셸은 null
 export function desktopPairLink() {
   const b = bridge()

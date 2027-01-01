@@ -154,8 +154,8 @@ async def test_hub_sends_only_card_facts_and_follows_active_runs(tmp_path, monke
         for aid in facts:
             custom(aid)
 
-        async def cached(doc, *, wait=0):
-            assert wait == 0
+        def cached(doc, *, cached_only=False, opened=False):
+            assert cached_only is False and opened is False
             status = facts[doc["id"]]
             return {"email": "private@example.test", "org": "Private label", "key_name": "PRIVATE_SERVICE_KEY",
                     "path": "/private/path", "last_probe": {"error": "private failure"}, "installed": 1, "logged_in": "private value",
@@ -163,7 +163,7 @@ async def test_hub_sends_only_card_facts_and_follows_active_runs(tmp_path, monke
                     "readiness": {"state": "private state", "reason_code": "private code", "reason": "private reason", **status.get("readiness", {})},
                     "snapshot": {"auth": {"source": "private source", "label": "Private label", **status.get("snapshot", {}).get("auth", {})}}}
 
-        monkeypatch.setattr(away_agents.roster_api, "screen_status_async", cached)
+        monkeypatch.setattr(away_agents.roster_api, "_bulk_status_one", cached)
         handle = RunHandle("private-run")
         pc.there.state.manager.handles[handle.run_id] = handle
         handle.runner = SimpleNamespace(
@@ -187,21 +187,25 @@ async def test_hub_sends_only_card_facts_and_follows_active_runs(tmp_path, monke
 async def test_hub_does_not_wait_for_a_sign_in_or_lose_other_cards(tmp_path, monkeypatch):
     async with two(tmp_path, monkeypatch) as pc:
         world(tmp_path, monkeypatch)
-        for aid in ("slow", "failed", "checking", "known"):
+        custom("slow", runtime="openai_compat", model_id="", engine={"base_url": "https://api.example.test/v1", "model": "sample", "submodel": "sample"})
+        for aid in ("failed", "checking", "known"):
             custom(aid)
         cancelled = asyncio.Event()
 
-        async def cached(doc):
-            if doc["id"] == "slow":
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    cancelled.set()
+        async def slow_http(doc, *, check_local_model=True):
+            assert doc["id"] == "slow" and check_local_model is False
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        def cached_cli(doc, *, cached_only=False, opened=False):
             if doc["id"] == "failed":
                 raise RuntimeError("private failure")
             return {"checking": doc["id"] == "checking", "logged_in": False, "readiness": {"state": "offline"}}
 
-        monkeypatch.setattr(away_agents.roster_api, "screen_status_async", cached)
+        monkeypatch.setattr(away_agents.roster_api, "screen_status_async", slow_http)
+        monkeypatch.setattr(away_agents.roster_api, "_bulk_status_one", cached_cli)
         status, hub = await asyncio.wait_for(pc.ask("GET", "/agent-hub"), timeout=3)
         assert status == 200 and cancelled.is_set()
         cards = {row["id"]: row for row in hub["agents"]}
@@ -260,25 +264,28 @@ async def test_hub_leaves_local_model_checks_to_this_computer(desk, monkeypatch)
 
 
 async def test_hub_gives_the_screen_lane_more_time_than_one_http_check(desk, monkeypatch):
-    # 한 줄로 읽는 40편의 뒤쪽은 느린 HTTP 한 편의 기한이 지나야 차례가 온다.
+    import time
+
+    # 한 줄로 읽는 40편의 묶음은 느린 HTTP 한 편의 기한(`_HUB_IO_TIMEOUT`)보다 오래 걸려도 끝까지 읽는다.
     docs = {f"worker{i}": {"id": f"worker{i}", "runtime": "cli"} for i in range(40)}
     docs["http"] = {"id": "http", "runtime": "openai_compat"}
     monkeypatch.setattr(away_agents, "_hub_cards", lambda: ({"agents": [{"id": aid} for aid in docs], "teams": []}, docs))
     http_finished = asyncio.Event()
-    lane = asyncio.Lock()
 
-    async def cached(doc, *, check_local_model=True):
-        if doc["runtime"] == "openai_compat":
-            try:
-                await asyncio.Event().wait()
-            finally:
-                http_finished.set()
-        async with lane:
-            if doc["id"] == "worker1":
-                await http_finished.wait()
-            return {"logged_in": False, "readiness": {"state": "offline"}}
+    def cli_status(doc, *, cached_only=False, opened=False):
+        if doc["id"] == "worker1":
+            time.sleep(away_agents._HUB_IO_TIMEOUT + 0.1)
+        return {"logged_in": False, "readiness": {"state": "offline"}}
 
-    monkeypatch.setattr(away_agents.roster_api, "screen_status_async", cached)
+    async def http_status(doc, *, check_local_model=True):
+        assert doc["runtime"] == "openai_compat" and check_local_model is False
+        try:
+            await asyncio.Event().wait()
+        finally:
+            http_finished.set()
+
+    monkeypatch.setattr(away_agents.roster_api, "_bulk_status_one", cli_status)
+    monkeypatch.setattr(away_agents.roster_api, "screen_status_async", http_status)
     status, hub = await asyncio.wait_for(desk("GET", "/agent-hub"), timeout=3)
     assert status == 200 and http_finished.is_set()
     cards = {row["id"]: row["status"] for row in hub["agents"]}
@@ -328,7 +335,7 @@ async def test_an_agent_pressed_on_the_laptop_is_made_on_the_desk_pc(tmp_path, m
         status, made = await pc.ask("POST", "/new-agents", json=body)
         assert (status, made["agentId"], made["enabled"], made["refusal"]) == (201, "cad_designer", True, None)
         assert saved_there("cad_designer")["name"] == "CAD Designer" and skill_store.load("cad_modeling")
-        assert chat_engine.read_settings()["cad_designer"] == {"enabled": True, "delegatable": True, "ceiling": "edits", "base_agent": "claude"}
+        assert chat_engine.read_settings()["cad_designer"] == {"enabled": True, "ceiling": "edits", "base_agent": "claude"}
 
         # 답을 잃은 화면이 다시 보내도, 같은 부탁이 되풀이되어도 하나다 - 화면은 이미 있는 것이 제 것인지 읽어 본다
         status, said = await pc.ask("POST", "/new-agents", json=body)
@@ -352,7 +359,7 @@ async def test_a_computer_that_lost_its_approval_saves_nothing(tmp_path, monkeyp
         body, check = engine_save(docs), asked_of(docs)
 
         async def refused(code):
-            for method, path, sent in (("GET", "/agent-hub", {}), ("GET", "/new-agents", {}), ("POST", "/new-agents", {"json": body}), ("POST", "/new-agents/check", {"json": check}),
+            for method, path, sent in (("GET", "/agent-hub", {}), ("GET", "/agent-hub/agents/reviewer", {}), ("GET", "/new-agents", {}), ("POST", "/new-agents", {"json": body}), ("POST", "/new-agents/check", {"json": check}),
                                        ("GET", "/new-agents/programs?id=use_blender", {})):
                 status, said = await pc.ask(method, path, **sent)
                 assert (status in (403, 409), said["code"]) == (True, code), (method, path, said)
@@ -377,26 +384,27 @@ async def test_a_computer_that_lost_its_approval_saves_nothing(tmp_path, monkeyp
         await refused("not_connected")
 
 
-async def test_change_card_refuses_even_an_approved_computer_and_another_account(tmp_path, monkeypatch):
+async def test_change_card_works_from_an_approved_computer_and_stays_closed_to_others(tmp_path, monkeypatch):
     from _chat_engine_world import custom
-    from backend import capability_suggestions
+    from backend import capability_suggestions, chat_engines, repository_edit
 
     async with two(tmp_path, monkeypatch) as pc:
-        world(tmp_path, monkeypatch)
-        custom("writer")
+        root = world(tmp_path, monkeypatch)
+        custom("writer", soul="You review diffs. See https://example.test/old.")
         custom("retired")
+        custom("editor", soul="Original instructions.")
+        custom("keeper", soul="Keep this.")
+        custom("guarded", soul="Do not touch.")
         path = "/chat-cards/capability"
         plan = {"type": "agent_changes", "threadId": "t", "messageId": "m", "action": "preview",
                 "proposedAt": "2099-01-01T00:00:00Z", "changes": [
-                    {"id": "writer", "action": "edit", "instructions": "Write news."}, {"id": "retired", "action": "remove"}]}
+                    {"id": "writer", "action": "edit", "instructions": "Write news. See https://example.test/new."},
+                    {"id": "retired", "action": "remove"}]}
         local = capability_suggestions.decide(plan)
         approved = {**plan, "action": "accept", "versions": {r["id"]: r["version"] for r in local["rows"]}}
         assert set(approved["versions"]) == {"writer", "retired"}
-        for request in (plan, approved, {**plan, "action": "dismiss"}, approved):
-            status, result = await pc.ask("POST", path, json=request)
-            assert status == 403 and result["detail"] == "Change agents on that computer"
-            assert "You review diffs" not in json.dumps(result)
-        assert not list((storage.root() / "config/capability-decisions").glob("*.json"))
+
+        # 다른 계정은 같은 기기 열쇠를 들고 와도 거절되고 아무것도 바뀌지 않는다.
         proxy = pc.asking._proxies[pc.device]
         stranger = pc.relay.token(Person("ana@example.test", "Ana Lee"))
         tunnel = _ClientRelayTunnel(relay_url=pc.relay.url, host_device_id=pc.device, host_public_key_ed25519=proxy.host_public_key_ed25519,
@@ -404,8 +412,87 @@ async def test_change_card_refuses_even_an_approved_computer_and_another_account
         with pytest.raises(ConnectError):
             await Line(lambda: tunnel).ask(Question("POST", "/api" + path), json.dumps(approved).encode())
         assert roster.get_agent("retired") and roster.get_agent("writer")["name"] == "Writer"
-        assert (storage.registry_dir() / "souls/writer.md").read_text().startswith("You review diffs")
+        assert (storage.registry_dir() / "souls/writer.md").read_text(encoding="utf-8").startswith("You review diffs. See https://example.test/old.")
         assert (storage.registry_dir() / "souls/retired.md").exists()
+
+        # 승인된 컴퓨터의 미리 보기는 앞뒤 글을 그대로 돌려준다(`sayable` 이 웹 주소를 자르지 않는다).
+        status, preview = await pc.ask("POST", path, json=plan)
+        assert status == 200 and preview == local
+        by_id = {row["id"]: row for row in preview["rows"]}
+        assert by_id["writer"]["diff"]["instructions"] == [
+            "You review diffs. See https://example.test/old.",
+            "Write news. See https://example.test/new.",
+        ]
+        assert by_id["retired"]["status"] == "ready" and by_id["retired"]["removesInstructions"] is True
+
+        # 승인하면 이 컴퓨터에 저장 · 삭제하고 엔진에 알리며, 다시 눌러도 같은 영수증이다.
+        told = []
+        monkeypatch.setattr(chat_engines, "tell_engine", lambda: told.append(1))
+        status, done = await pc.ask("POST", path, json=approved)
+        assert (status, done["status"], len(told)) == (200, "applied", 1)
+        assert {row["id"]: row["status"] for row in done["rows"]} == {"writer": "saved", "retired": "removed"}
+        assert (storage.registry_dir() / "souls/writer.md").read_text(encoding="utf-8").strip() == "Write news. See https://example.test/new."
+        assert roster.get_agent("retired") is None and not (storage.registry_dir() / "souls/retired.md").exists()
+        assert await pc.ask("POST", path, json=approved) == (200, done)
+
+        # 감사 줄에는 기기가 남고 `capability_applied` 는 덧붙이지 않는다.
+        assert audit.flush()
+        edited = [line for line in audit.read(kind="agent_edited", data_root=root) if line["actor"] == {"type": "device", "id": "Laptop"}]
+        removed = [line for line in audit.read(kind="agent_removed", data_root=root) if line["actor"] == {"type": "device", "id": "Laptop"}]
+        assert [line["agent"] for line in edited] == ["writer"] and [line["agent"] for line in removed] == ["retired"]
+        assert list(audit.read(kind="capability_applied", data_root=root)) == []
+
+        # 그사이 바뀐 에이전트는 stale 이고 아무것도 저장하지 않는다.
+        stale_plan = {"type": "agent_changes", "threadId": "t", "messageId": "m-stale", "action": "preview",
+                      "proposedAt": "2099-01-01T00:00:00Z", "changes": [{"id": "editor", "action": "edit", "instructions": "New text."}]}
+        status, stale_preview = await pc.ask("POST", path, json=stale_plan)
+        assert status == 200 and stale_preview["status"] == "preview"
+        current_editor = roster.get_agent("editor")
+        roster.save_agent({**current_editor, "description": "Changed in between"})
+        status, stale_done = await pc.ask("POST", path, json={
+            **stale_plan, "action": "accept", "versions": {"editor": stale_preview["rows"][0]["version"]}})
+        assert status == 200 and stale_done["status"] == "failed" and stale_done["rows"][0]["status"] == "stale"
+        assert (storage.registry_dir() / "souls/editor.md").read_text(encoding="utf-8").strip() == "Original instructions."
+        assert roster.get_agent("editor")["description"] == "Changed in between"
+
+        # Dismiss 는 영수증만 남기고 에이전트는 건드리지 않는다.
+        dismiss_plan = {"type": "agent_changes", "threadId": "t", "messageId": "m-dismiss", "action": "preview",
+                        "proposedAt": "2099-01-01T00:00:00Z", "changes": [{"id": "keeper", "action": "remove"}]}
+        status, dismissed = await pc.ask("POST", path, json={**dismiss_plan, "action": "dismiss"})
+        assert status == 200 and dismissed == {"status": "dismissed", "rows": []}
+        assert await pc.ask("POST", path, json={**dismiss_plan, "action": "accept", "versions": {"keeper": "v"}}) == (200, dismissed)
+        assert roster.get_agent("keeper") is not None
+        status, conflict = await pc.ask("POST", path, json={
+            **dismiss_plan, "changes": [{"id": "editor", "action": "remove"}], "action": "dismiss"})
+        assert status == 409 and conflict["error"]["code"] == "conflict"
+
+        # 읽기와 쓰기 사이에 승인이 거두어지면 어떤 파일도 바뀌지 않는다.
+        guard_plan = {"type": "agent_changes", "threadId": "t", "messageId": "m-guard", "action": "preview",
+                      "proposedAt": "2099-01-01T00:00:00Z", "changes": [{"id": "guarded", "action": "remove"}]}
+        status, guard_preview = await pc.ask("POST", path, json=guard_plan)
+        assert status == 200 and guard_preview["status"] == "preview"
+        snapshot = {p.relative_to(root).as_posix(): p.read_bytes() for name in ("registry", "structures", "config")
+                    for p in sorted((root / name).rglob("*")) if p.is_file() and p.suffix != ".lock"}
+        real_tx = repository_edit.transaction
+
+        class RevokeOnLock:
+            def __enter__(self):
+                self._ctx = real_tx()
+                self._ctx.__enter__()
+                pc.asked.store.revoke_client_atomic(pc.jkt)
+                return self
+
+            def __exit__(self, *exc):
+                return self._ctx.__exit__(*exc)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(repository_edit, "transaction", RevokeOnLock)
+            status, refused = await pc.ask("POST", path, json={
+                **guard_plan, "action": "accept", "versions": {"guarded": guard_preview["rows"][0]["version"]}})
+        assert status == 403 and refused == {"detail": "Allow Remote access for this computer there first"}
+        after = {p.relative_to(root).as_posix(): p.read_bytes() for name in ("registry", "structures", "config")
+                 for p in sorted((root / name).rglob("*")) if p.is_file() and p.suffix != ".lock"}
+        assert after == snapshot and roster.get_agent("guarded") is not None
 
 
 async def _value(value):
@@ -631,3 +718,132 @@ async def test_a_refusal_keeps_its_sentence_and_no_path_goes_with_it(desk, docs,
     monkeypatch.setattr(away_agents.builder_library, "create_api_agent", broken)
     assert await desk("POST", "/new-agents", json={"kind": "api", "agent": agent}) == (400, {"detail": "Could not create this agent on that computer"})
     assert saved_there("cad_designer") is None
+
+
+# ── 다른 컴퓨터의 에이전트 상세 (D923) ────────────────────────────────────────────────────
+async def test_agent_detail_returns_exact_shape_and_redacts_secrets_and_paths(tmp_path, monkeypatch):
+    from backend import app_connections, design_assistant, skill_store, studio_tools
+
+    async with two(tmp_path, monkeypatch) as pc:
+        world(tmp_path, monkeypatch)
+        # 준비된 스킬 둘(하나 붙임, 하나 선택지)과 초안 하나(선택지에서 빠짐)
+        for name, title, desc in (("review_code", "Review code", "Check diffs at https://example.test/r"),
+                                  ("write_docs", "Write docs", "Draft guides for /home/private/docs")):
+            atomic_io.write_text(storage.registry_dir() / "skills" / f"{name}.md", skill_store.compose({
+                "name": name, "title": title, "description": desc, "when_to_use": "When asked",
+                "tools": "Read", "tags": "", "visibility": "public",
+                "task": "Do the work.", "procedure": "1. Read.\n2. Reply.", "checks": "- Clear.",
+            }))
+        atomic_io.write_text(storage.registry_dir() / "skills" / "unfinished.md", "# Draft only\n")
+
+        # 특화 에이전트 + 스킬 + 도구 + 앱 + 팀 + 루틴
+        custom("reviewer", name="Reviewer", description="Reviews changes in /home/private/repo",
+               soul="You review diffs.\nSee https://example.org/rules.",
+               harness={"skills": ["review_code.md"], "effort": "high"})
+        chat_engine.write_setting("reviewer", enabled=True, ceiling="edits")
+        studio_tools.save("part-id", studio_tools.ToolCreate(
+            id="part-id", name="Part id", description="Read id from /opt/private/parts",
+            icon="tag", operation="json_pointer", expression="/id", target_agent_id="reviewer"))
+        app_connections._save({
+            "schema": 1, "agent_id": "reviewer", "record_id": "a" * 32, "revision": 0, "generations": {},
+            "connections": [{
+                "app": "github", "source": "catalog", "enabled": True, "scopes": ["read"], "state": "connected",
+                "credential": "oauth_dcr", "secret_ref": True, "added_at": "2026-12-30T00:00:00Z", "added_by": "session",
+            }],
+        }, {"revision": 0})
+        saved_team("review_team", "Review team <owner@example.test>", lead="reviewer")
+        atomic_io.write_json(storage.registry_dir() / "automations" / "nightly.json", {
+            "id": "nightly", "name": "Nightly check", "kind": "routine", "runner": "agent",
+            "enabled": True, "owner": {"agent_id": "reviewer"},
+        })
+
+        status, detail = await pc.ask("GET", "/agent-hub/agents/reviewer")
+        assert status == 200, detail
+        assert set(detail) == {
+            "agent", "version", "instructions", "model",
+            "skills", "skill_choices", "tools", "apps", "teams", "routines", "permission",
+        }
+        assert set(detail["agent"]) == {
+            "id", "name", "description", "picture", "harness_id", "model", "effort",
+            "enabled", "inChat", "status", "busy", "waiting", "editable",
+        }
+        assert detail["agent"]["editable"] is True
+        assert detail["agent"]["description"] == "Reviews changes in"
+        assert detail["version"] and isinstance(detail["version"], str)
+        assert detail["instructions"] == {"text": "You review diffs.\nSee https://example.org/rules.", "blocked": []}
+        assert set(detail["model"]) == {"id", "submodel", "effort"}
+        assert detail["model"]["id"] == "claude-code" and detail["model"]["effort"] == "high"
+        assert detail["skills"] == [{"id": "review_code", "name": "Review code", "description": "Check diffs at"}]
+        assert {row["id"] for row in detail["skill_choices"]} == {"review_code", "write_docs"}
+        assert all(set(row) == {"id", "name", "description"} for row in detail["skill_choices"])
+        assert detail["tools"] == [{"id": "part-id", "name": "Part id", "description": "Read id from"}]
+        assert detail["apps"] == [{"id": "github", "name": "GitHub"}]
+        assert detail["teams"] == [{"id": "review_team", "name": "Review team"}]
+        assert detail["routines"] == [{"id": "nightly", "name": "Nightly check", "enabled": True}]
+        assert detail["permission"] == "edits"
+
+        # 비밀 줄과 경로 줄이 든 지시문은 보내지 않고 까닭만 돌려준다.
+        secret_val = "sk-" + "a1B2c3D4" * 5
+        custom("leaky_secret", soul=f"Be careful.\nToken: {secret_val}")
+        custom("leaky_path", soul="Read /home/private/secret-folder/notes.md")
+        status, sec = await pc.ask("GET", "/agent-hub/agents/leaky_secret")
+        assert status == 200 and sec["instructions"]["text"] is None and sec["instructions"]["blocked"]
+        assert secret_val not in json.dumps(sec)
+        status, pth = await pc.ask("GET", "/agent-hub/agents/leaky_path")
+        assert status == 200 and pth["instructions"]["text"] is None and pth["instructions"]["blocked"]
+        assert "secret-folder" not in json.dumps(pth)
+
+        # 기본 에이전트와 없는 id 는 404 다.
+        for missing in ("claude", "codex", "nobody", "BAD_ID"):
+            assert (await pc.ask("GET", f"/agent-hub/agents/{missing}"))[0] == 404
+
+        # 내장 특화 에이전트 · Studio 폼 · 설계 도우미는 보이지만 고칠 수 없다.
+        custom("builtin_helper", soul="Shipped instructions.")
+        atomic_io.write_json(roster.agent_path("builtin_helper"), {**roster.get_agent("builtin_helper"), "source": "builtin"})
+        status, built = await pc.ask("GET", "/agent-hub/agents/builtin_helper")
+        assert status == 200 and built["agent"]["editable"] is False and built["skill_choices"] == []
+        assert built["instructions"] == {"text": "Shipped instructions.", "blocked": []}
+
+        monkeypatch.setattr(design_assistant, "engine_profile", lambda: design_assistant.EngineProfile(
+            agent_id="del", name="Del", description="Designs teams", instructions="Help design teams.", ceiling="plan"))
+        status, helper = await pc.ask("GET", "/agent-hub/agents/del")
+        assert status == 200 and helper["agent"]["editable"] is False and helper["instructions"]["text"] == "Help design teams."
+        assert helper["permission"] == "plan"
+
+        # 변경 카드로 저장할 때 미리 보기의 agentVersion 이 상세의 version 과 같고, 그사이 바뀌면 달라진다.
+        plan = {
+            "type": "agent_changes", "threadId": "agent-hub:reviewer", "messageId": "m-edit-1",
+            "proposedAt": "2099-01-01T00:00:00Z", "action": "preview",
+            "changes": [{"id": "reviewer", "action": "edit", "name": "Code Reviewer", "skills": ["review_code", "write_docs"]}],
+        }
+        status, preview = await pc.ask("POST", "/chat-cards/capability", json=plan)
+        assert status == 200 and preview["rows"][0]["status"] == "ready"
+        assert preview["rows"][0]["agentVersion"] == detail["version"]
+        status, applied = await pc.ask("POST", "/chat-cards/capability", json={
+            **plan, "action": "accept", "versions": {"reviewer": preview["rows"][0]["version"]}})
+        assert status == 200 and applied["status"] == "applied"
+        status, after = await pc.ask("GET", "/agent-hub/agents/reviewer")
+        assert status == 200 and after["agent"]["name"] == "Code Reviewer" and after["version"] != detail["version"]
+        assert [s["id"] for s in after["skills"]] == ["review_code", "write_docs"]
+
+        for private in ("owner@example.test", "/home/private", "/opt/private", "api_key_env", "homePath"):
+            assert private not in json.dumps(detail)
+
+
+async def test_agent_detail_checks_remote_access_again_after_reading(tmp_path, monkeypatch):
+    app = make_app(tmp_path / "nabla", monkeypatch)
+    approved = True
+
+    def read_then_revoke(_agent_id):
+        nonlocal approved
+        approved = False
+        return {"agent": {"id": "private", "name": "Private name"}, "version": "v",
+                "instructions": {"text": "Secret text", "blocked": []}, "model": {"id": "", "submodel": "", "effort": ""},
+                "skills": [], "skill_choices": [], "tools": [], "apps": [], "teams": [], "routines": [], "permission": None}, None
+
+    monkeypatch.setattr(away_agents, "_hub_agent_detail", read_then_revoke)
+    device = ingress.Device("laptop-key", "dev_laptop", "Laptop", lambda: approved)
+    transport = httpx.ASGITransport(app=own_computers._Asked(app, device))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        answer = await client.get("/api/agent-hub/agents/private")
+        assert not approved and answer.status_code == 403 and "Private name" not in answer.text and "Secret text" not in answer.text

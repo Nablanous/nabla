@@ -147,6 +147,22 @@ def test_a_killed_server_run_is_recovered_and_resumable(root, monkeypatch):
     assert r.json()["resumed_from"] == rid
 
 
+@pytest.mark.parametrize("status", ["evaluating", "unsure", None])
+def test_recovery_keeps_decision_checkpoint_without_rewriting_older_records(root, status):
+    from backend import atomic_io
+    from backend.executor.decision_steps import CHECKPOINT
+
+    d = _orphan(root, "orphan000099")
+    if status:
+        atomic_io.write_json(d / CHECKPOINT, {"a" * 64: status})
+    recovered = run_recovery.recover(d)
+    assert recovered["status"] == "stopped"
+    if status:
+        assert recovered["decision_steps"] == {"a" * 64: status}
+    else:
+        assert "decision_steps" not in recovered
+
+
 def test_startup_recovers_orphans_before_serving(root):
     d = _orphan(root, "orphan000001")
     app = main_mod.create_app()

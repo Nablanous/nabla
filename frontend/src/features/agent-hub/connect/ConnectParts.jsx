@@ -49,7 +49,7 @@ export function ProviderFacts({ tone = null, lines, testId }) {
 
 /** 공급자 줄 하나(D699 - 명세 3.3) - 얼굴 · 이름 · 흐린 한 줄, 오른쪽에 동작 · 켜기 스위치 · ⋯(오른쪽 누름도 같은 메뉴다). 줄 아래의 칸(로그인 · 설치 · 키)은 `children` 이다 -
  *  묶음의 나눔선이 줄과 칸 사이에 서지 않게 둘을 한 덩어리로 감싼다. `title` 은 줄에 보이는 이름이 읽기 이름(`name`)과 다를 때다. `indent` 는 구독 줄 아래의 계정 줄이다(얼굴 칸만큼 들여 그 구독에 딸린 것으로 읽힌다) */
-export function ProviderRow({ logo = null, name, title = name, meta, flip = null, action = null, menu = null, testId, agentId = null, indent = false, children = null }) {
+export function ProviderRow({ logo = null, name, title = name, meta, metaPrefix = null, flip = null, action = null, menu = null, testId, agentId = null, indent = false, children = null }) {
   const ctx = useContextMenu()
   const items = Array.isArray(menu) && menu.length ? menu : null
   return (
@@ -60,7 +60,17 @@ export function ProviderRow({ logo = null, name, title = name, meta, flip = null
           <div className="settings-row-text">
             <div className="settings-row-title truncate">{hasEmail(title) ? <PrivateInline text={title} /> : title}</div>
             {/* 연결된 줄의 둘째 글은 `Signed in as a@b.com` 이다 - 메일은 가린 글이고 툴팁에 싣지 않는다(D703) */}
-            {meta && (hasEmail(meta)
+            {metaPrefix ? (
+              <div className="settings-row-desc flex min-w-0 flex-wrap items-center gap-x-1" data-testid={testId ? `${testId}-meta` : undefined}>
+                <span className="shrink-0 font-medium text-warn" title={metaPrefix.title || undefined} data-testid={testId ? `${testId}-block` : undefined}>{metaPrefix.text}</span>
+                {meta && (
+                  <>
+                    <span aria-hidden="true" className="max-sm:hidden">·</span>
+                    {hasEmail(meta) ? <PrivateInline text={meta} className="private-line" /> : <span className="truncate" title={meta}>{meta}</span>}
+                  </>
+                )}
+              </div>
+            ) : meta && (hasEmail(meta)
               ? <div className="settings-row-desc" data-testid={testId ? `${testId}-meta` : undefined}><PrivateInline text={meta} className="private-line" /></div>
               : <div className="settings-row-desc truncate" title={meta} data-testid={testId ? `${testId}-meta` : undefined}>{meta}</div>)}
           </div>

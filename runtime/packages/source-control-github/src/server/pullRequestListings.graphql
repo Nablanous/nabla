@@ -78,6 +78,11 @@ fragment PullRequestRow on PullRequest {
       commit {
         statusCheckRollup {
           state
+          # Ask for contexts alongside state: without it, GitHub GraphQL can answer SUCCESS when
+          # pending and skipped checks share a commit.
+          contexts(first: 1) {
+            totalCount
+          }
         }
       }
     }

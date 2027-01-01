@@ -197,7 +197,7 @@ def test_an_agent_file_that_cannot_be_read_is_not_an_agent_that_is_gone(computer
 def test_offering_every_agent_reads_them_once(computer, monkeypatch):
     """에이전트마다 전체 목록을 다시 지으면 에이전트 60개에서 `thread_agents` 가 40초를 넘었다."""
     built, real = [], chat_engine._all_agents
-    monkeypatch.setattr(chat_engine, "_all_agents", lambda: built.append(1) or real())
+    monkeypatch.setattr(chat_engine, "_all_agents", lambda **kw: built.append(1) or real(**kw))
     bot = computer.connect("duet")
     tasks.set_connection_access("duet", everything=True)
     offered = bot.agents()

@@ -26,11 +26,7 @@ import { useEnvironmentScope } from "../state/session";
 import { makeThreadFixture } from "../test-fixtures";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import type { Project } from "../types";
-import {
-  NABLA_ORG_REGION_OPEN_KEY,
-  NABLA_ORG_SCOPE_KEY,
-  NablaThreadOrgBadge,
-} from "./NablaOrgRegion";
+import { NABLA_ORG_REGION_OPEN_KEY, NABLA_ORG_SCOPE_KEY } from "./NablaOrgRegion";
 import { NABLA_SETTLED_ROWS } from "./nablaSettledTail";
 import { setNablaEmbedded } from "./nablaEmbedded";
 import { readNablaOrgsPayload, setNablaOrgs, type NablaOrgs } from "./nablaOrgs";
@@ -1000,43 +996,6 @@ describe("the organization region of the engine sidebar", () => {
       .toHaveTextContent("Approve this computer on Desk.");
     await say(null);
     expect(drawn()).toBe(0);
-  });
-
-  it("names the organization of an open thread by its own computer", async () => {
-    using stack = new DisposableStack();
-    stack.defer(() => {
-      vi.mocked(usePrimaryEnvironmentId).mockReset();
-      setNablaOrgs(null);
-      setNablaEmbedded(false);
-    });
-    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(ENVIRONMENT);
-    setNablaEmbedded(true);
-    const away = { orgId: "own:desk/acme", computer: "Desk", environmentId: "desk", problem: "" };
-    setNablaOrgs({
-      organizations: [
-        { id: "acme", name: "Acme · Office" },
-        { id: away.orgId, name: "Acme · Desk" },
-      ],
-      threads: [{ threadId: "same", orgId: "acme", projectName: "api" }],
-      away: [{ ...away, threads: [{ threadId: "same", title: "Same", projectName: "web" }] }],
-      sessions: [],
-    });
-    const badge = (environmentId: string) => (
-      <AppAtomRegistryProvider>
-        <NablaThreadOrgBadge
-          threadRef={{
-            environmentId: EnvironmentId.make(environmentId),
-            threadId: ThreadId.make("same"),
-          }}
-        />
-      </AppAtomRegistryProvider>
-    );
-    await using screen = await render(badge(ENVIRONMENT));
-    expect(screen.container.textContent).toBe("Acme · Office · api");
-    await screen.rerender(badge("desk"));
-    expect(screen.container.textContent).toBe("Acme · Desk · web");
-    await screen.rerender(badge("elsewhere"));
-    expect(screen.container.textContent).toBe("");
   });
 
   it("keeps a thread that waits on me visible, folded and unfolded, with its row menu", async () => {

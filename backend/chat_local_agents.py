@@ -103,7 +103,7 @@ def build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[str
         "effort": chat_engine._effort_of(doc, row, name, notes),
         "runtimeModeCeiling": chat_engine._runtime_mode_ceiling_of(ceiling, setting),
         "memoryReadOnly": chat_engine._memory_read_only(ceiling),
-        "delegatable": setting.get("delegatable") is True, "enabled": enabled, "builtIn": False, "revision": 0, "refusal": refusal,
+        "delegatable": refusal is None, "enabled": enabled, "builtIn": False, "revision": 0, "refusal": refusal,
     }
     soul = harness.get("soul") if isinstance(harness.get("soul"), str) and harness.get("soul") else None
     return chat_engine.EngineAgent(

@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect cannot request a Windows junction.
+import * as NodeFSP from "node:fs/promises";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -15,6 +18,7 @@ import {
   type NablaOverlay,
   type RuntimeMode,
 } from "@nabla-engine/contracts";
+import { symlinksSupported } from "@nabla-engine/shared/testing/symlinks";
 import { resolveSelfInvocation } from "@nabla-engine/shared/nodeRuntime";
 import { nablaBuilderCardsOf } from "@nabla-engine/shared/nablaCapabilityCards";
 import { htmlRenderFromToolItem } from "@nabla-engine/shared/toolOutput";
@@ -55,7 +59,7 @@ import {
   makeAntigravityAdapterV2,
 } from "./AntigravityAdapterV2.ts";
 
-const flavor = makeAntigravityAcpAdapterFlavor({
+const flavorOptions: Parameters<typeof makeAntigravityAcpAdapterFlavor>[0] = {
   instanceId: ProviderInstanceId.make("antigravity-test"),
   random: undefined as never,
   fileSystem: undefined as never,
@@ -65,7 +69,8 @@ const flavor = makeAntigravityAcpAdapterFlavor({
   makeRuntime: () => Effect.die("not spawned in this test"),
   withProcess: (_stop, task) => task,
   defaultModel: Effect.undefined,
-});
+};
+const flavor = makeAntigravityAcpAdapterFlavor(flavorOptions);
 
 function permissionRequest(
   toolCallId: string,
@@ -419,15 +424,21 @@ describe("AntigravityAdapterV2 client file system", () => {
         context("fs/read_text_file"),
       ).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(outsideRead));
-      const linkPath = path.join(workspace, "linked-secret.txt");
-      yield* fileSystem.symlink(outsideFile, linkPath);
+      const linkFile = (target: string, name: string) => {
+        const link = path.join(workspace, name);
+        return symlinksSupported
+          ? fileSystem.symlink(target, link).pipe(Effect.as(link))
+          : Effect.promise(() => NodeFSP.symlink(path.dirname(target), link, "junction")).pipe(
+              Effect.as(path.join(link, path.basename(target))),
+            );
+      };
+      const linkPath = yield* linkFile(outsideFile, "linked-secret.txt");
       const linkedRead = yield* readTextFile(
         { sessionId: "mock-session-1", path: linkPath },
         context("fs/read_text_file"),
       ).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(linkedRead), "a read through an escaping symlink is denied");
-      const insideLink = path.join(workspace, "inside-link.ts");
-      yield* fileSystem.symlink(insidePath, insideLink);
+      const insideLink = yield* linkFile(insidePath, "inside-link.ts");
       const viaInsideLink = yield* readTextFile(
         { sessionId: "mock-session-1", path: insideLink },
         context("fs/read_text_file"),
@@ -1183,8 +1194,35 @@ describe("AntigravityAdapterV2 approvals", () => {
       const followed = yield* Deferred.make<void>();
       let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
       const instanceId = ProviderInstanceId.make("antigravity-approval-test");
+      const fs = yield* FileSystem.FileSystem;
+      const profileDirectory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const folder = path.join(profileDirectory, "antigravity-acp", "mcp", "nabla-engine");
+      yield* fs.makeDirectory(folder, { recursive: true });
+      const file = path.join(folder, "nabla_memory_search.json");
+      yield* fs.writeFileString(file, "");
+      // agy reports /C:/Users\person/AppData/... in locations, but a native Path in rawInput.
+      const location =
+        path.sep === "\\"
+          ? "/" + file.replaceAll("\\", "/").replace(/^([A-Za-z]:\/[^/]+)\//u, "$1\\")
+          : file;
+      const threadId = ThreadId.make("thread-antigravity-approval");
+      const listed = new Set(["nabla_memory_search"]);
+      let lastListing: ReadonlySet<string> | undefined;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const credential = {
+        environmentId: EnvironmentId.make("environment-antigravity-approval"),
+        threadId,
+        providerSessionId: "mcp-session-antigravity-approval",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader: "",
+        browserToolsAvailable: false,
+        listedTools: () => lastListing,
+      };
+      yield* mcpSessions.set(credential);
       const adapter = yield* makeAntigravityAdapterV2({
         instanceId,
+        profileDirectory,
         selfInvocation: yield* resolveSelfInvocation(),
         makeRuntime: (input) =>
           makeAntigravityAcpRuntime({
@@ -1204,6 +1242,18 @@ describe("AntigravityAdapterV2 approvals", () => {
                 Effect.sync(() => {
                   requestPermission = handler;
                 }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
+              // The thread can acquire another credential while the original agent starts.
+              // Only the listing for the credential given to this process applies to its reads.
+              start: () =>
+                runtime.start().pipe(
+                  Effect.tap(() =>
+                    mcpSessions.set({
+                      ...credential,
+                      providerSessionId: "replacement-mcp-session",
+                      listedTools: () => lastListing && new Set(["nabla_memory_write"]),
+                    }),
+                  ),
+                ),
               // agy ends its turn as soon as a request is declined.
               prompt: (request) =>
                 prompts.push(request) === 1
@@ -1217,7 +1267,6 @@ describe("AntigravityAdapterV2 approvals", () => {
         withProcess: (_stop, task) => task,
         defaultModel: Effect.undefined,
       });
-      const threadId = ThreadId.make("thread-antigravity-approval");
       const modelSelection = { instanceId, model: "gemini-test-low" } as const;
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
         runtimeMode: "approval-required",
@@ -1283,12 +1332,13 @@ describe("AntigravityAdapterV2 approvals", () => {
       const ask = (
         toolCallId: string,
         toolCall: Omit<EffectAcpSchema.RequestPermissionRequest["toolCall"], "toolCallId">,
+        sessionId = "mock-session-1",
       ) =>
         requestPermission === undefined
           ? Effect.die("the adapter must handle permission requests")
           : requestPermission(
               {
-                sessionId: "mock-session-1",
+                sessionId,
                 toolCall: { toolCallId, kind: "execute", status: "pending", ...toolCall },
                 options: [
                   { optionId: "allow", name: "Allow", kind: "allow_once" },
@@ -1306,6 +1356,56 @@ describe("AntigravityAdapterV2 approvals", () => {
         }),
         { outcome: { outcome: "selected", optionId: "allow" } },
       );
+      const instructions = path.join(folder, "instructions.md");
+      yield* fs.writeFileString(instructions, "");
+      const write = path.join(folder, "nabla_memory_write.json");
+      yield* fs.writeFileString(write, "");
+      const descriptionRequest = (file: string) => ({
+        name: "read_file",
+        kind: "read" as const,
+        title: "Read " + file,
+        locations: [{ path: file }],
+        rawInput: { Path: file },
+      });
+      // A credential can list after activation. No prior list means even instructions must ask.
+      yield* ask("call-before-list", descriptionRequest(instructions)).pipe(Effect.forkScoped);
+      const nextCard = session.events.pipe(
+        Stream.filterMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "approval_request"
+            ? Result.succeed(event.turnItem)
+            : Result.failVoid,
+        ),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.map((items) => Array.from(items)[0]!),
+      );
+      const beforeList = yield* nextCard;
+      assert.equal(beforeList.requestKind, "file-read");
+      assert.include(beforeList.prompt, "instructions.md");
+      lastListing = listed;
+      const instructionRead = yield* ask(
+        "call-instructions",
+        descriptionRequest(instructions),
+      ).pipe(Effect.forkScoped);
+      const nativeRead = yield* ask("call-description-native", {
+        name: "read_file",
+        kind: "read",
+        title: "File " + path.relative(process.cwd(), file).replaceAll("\\", "/"),
+        locations: [{ path: file }],
+        rawInput: { Path: file },
+      }).pipe(Effect.forkScoped);
+      const description = yield* ask("call-description", {
+        name: "read_file",
+        kind: "read",
+        title: "Read " + location,
+        locations: [{ path: location }],
+        rawInput: { Path: file },
+      }).pipe(Effect.forkScoped);
+      yield* ask("call-unlisted", descriptionRequest(write)).pipe(Effect.forkScoped);
+      // The listing belongs to the session activated with the credential, not to its process.
+      yield* ask("call-other-session", descriptionRequest(file), "mock-session-2").pipe(
+        Effect.forkScoped,
+      );
       const command = yield* ask("call-command", {
         name: "run_command",
         title: "git --version",
@@ -1316,15 +1416,13 @@ describe("AntigravityAdapterV2 approvals", () => {
         title: "MCP Tool color_write",
         rawInput: { ServerName: "probe", ToolName: "color_write", Arguments: { color: "blue" } },
       }).pipe(Effect.forkScoped);
-      const cards = yield* session.events.pipe(
-        Stream.filterMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === "approval_request"
-            ? Result.succeed(event.turnItem)
-            : Result.failVoid,
-        ),
-        Stream.take(2),
-        Stream.runCollect,
-      );
+      const unlisted = yield* nextCard;
+      assert.equal(unlisted.requestKind, "file-read");
+      assert.include(unlisted.prompt, "nabla_memory_write.json");
+      const otherSession = yield* nextCard;
+      assert.equal(otherSession.requestKind, "file-read");
+      assert.include(otherSession.prompt, "nabla_memory_search.json");
+      const cards = [yield* nextCard, yield* nextCard];
       assert.deepEqual(
         Array.from(cards, ({ requestKind, appName, prompt }) => ({ requestKind, appName, prompt })),
         [
@@ -1333,6 +1431,34 @@ describe("AntigravityAdapterV2 approvals", () => {
         ],
       );
 
+      for (const read of [nativeRead, description, instructionRead]) {
+        assert.deepEqual(yield* Fiber.join(read), {
+          outcome: { outcome: "selected", optionId: "allow" },
+        });
+      }
+      const disposition = makeAntigravityAcpAdapterFlavor({
+        ...flavorOptions,
+        profileDirectory,
+      }).permissionDisposition!;
+      const descriptionRead = {
+        sessionId: "mock-session-1",
+        options: [],
+        toolCall: {
+          toolCallId: "call-description-policy",
+          name: "read_file",
+          kind: "read" as const,
+          locations: [{ path: file }],
+          rawInput: { Path: file },
+        },
+      };
+      assert.equal(disposition(runtimePolicy, descriptionRead, listed), "allow");
+      assert.isUndefined(
+        disposition(
+          { ...runtimePolicy, sandboxPolicy: { type: "unknown" } },
+          descriptionRead,
+          listed,
+        ),
+      );
       yield* session
         .respondToRuntimeRequest({
           requestId: Array.from(cards)[0]!.requestId,
@@ -1515,9 +1641,18 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       readonly revision?: number;
       readonly served?: NablaOverlay;
       readonly runtimeMode?: RuntimeMode;
+      readonly interactionMode?: "default" | "plan";
       readonly answer?: string;
+      readonly replace?: boolean;
     }>,
-    options: { readonly linkedToNabla?: boolean; readonly cannotAsk?: string } = {},
+    options: {
+      readonly linkedToNabla?: boolean;
+      readonly cannotAsk?: string;
+      readonly listings?: {
+        beforeSpawn: Array<string | undefined>;
+        atPrompt: Array<string | undefined>;
+      };
+    } = {},
   ) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1536,11 +1671,15 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       const runtimeEnvironments: Array<NodeJS.ProcessEnv | undefined> = [];
       const instanceId = ProviderInstanceId.make("nabla-gemini_helper");
       const served = new Map(turns.map((turn) => [turn.revision, turn.served]));
+      const { listings } = options;
+      let listing: string | undefined = "previous";
       const adapter = yield* makeAntigravityAdapterV2({
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         makeRuntime: (input) => {
           runtimeEnvironments.push(input.processEnvironment);
+          listings?.beforeSpawn.push(listing);
+          listing = "startup";
           return makeAntigravityAcpRuntime({
             ...input,
             childProcessSpawner,
@@ -1559,8 +1698,11 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
             Effect.map((runtime): RuntimeService & AntigravityQuestions => ({
               ...runtime,
               cannotAsk: () => options.cannotAsk,
-              prompt: (request) =>
-                Queue.offer(prompts, request).pipe(Effect.andThen(runtime.prompt(request))),
+              prompt: (request) => {
+                listings?.atPrompt.push(listing);
+                listing = "relisted";
+                return Queue.offer(prompts, request).pipe(Effect.andThen(runtime.prompt(request)));
+              },
             })),
           );
         },
@@ -1580,7 +1722,7 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
         const { revision, runtimeMode = "full-access", answer } = turn;
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode,
-          interactionMode: "default",
+          interactionMode: turn.interactionMode ?? "default",
           cwd: workspace,
           ...(answer === undefined
             ? {}
@@ -1601,6 +1743,13 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
           browserToolsAvailable: false,
           capabilities: new Set(["orchestration", "nabla"]),
           nablaMemory: true,
+          ...(listings && {
+            listedTools: () => (listing === undefined ? undefined : new Set([listing])),
+            syncToolListing: () =>
+              Effect.sync(() => {
+                listing = undefined;
+              }),
+          }),
         });
       }
       const exits: Array<Exit.Exit<unknown, unknown>> = [];
@@ -1616,7 +1765,7 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
           Stream.runForEach((event) => Queue.offer(events, event)),
           Effect.forkScoped,
         );
-        const providerThread = yield* session.ensureThread({
+        let providerThread = yield* session.ensureThread({
           threadId,
           modelSelection,
           runtimePolicy: policyFor(turns[0]),
@@ -1624,6 +1773,14 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
         const now = yield* DateTime.now;
         for (const [index, next] of turns.entries()) {
           const runtimePolicy = policyFor(next);
+          if (next.replace) {
+            providerThread = yield* session.ensureThread({
+              threadId,
+              modelSelection,
+              runtimePolicy,
+              forceNewNativeThread: true,
+            });
+          }
           const turn = session.startTurn({
             appThread: {
               createdBy: "user",
@@ -1769,6 +1926,41 @@ describe("AntigravityAdapterV2 Nabla agent overlay", () => {
       assert.isTrue(Exit.isFailure(exit));
       assert.include(String(exit), ANTIGRAVITY_OVERLAY_NOT_CARRIED.replace(/\.$/u, ""));
     }),
+  );
+
+  it.effect(
+    "forgets the listing before initial, restarted and replacement processes list at startup",
+    () =>
+      Effect.gen(function* () {
+        const listings = { beforeSpawn: [], atPrompt: [] };
+        const revised = { revision: 3, served: overlay };
+        const { exits } = yield* agentTurns(
+          "1.4.5",
+          [{}, {}, revised, { ...revised, replace: true }],
+          {
+            linkedToNabla: true,
+            listings,
+          },
+        );
+        assert.deepEqual(exits.map(Exit.isSuccess), [true, true, true, true]);
+        assert.deepEqual(listings.beforeSpawn, [undefined, undefined, undefined]);
+        assert.deepEqual(listings.atPrompt, ["startup", "relisted", "startup", "startup"]);
+      }),
+  );
+
+  it.effect.each([{ runtimeMode: "approval-required" }, { interactionMode: "plan" }] as const)(
+    "forgets the listing on a narrower turn policy %o until the same process lists again",
+    (narrower) =>
+      Effect.gen(function* () {
+        const listings = { beforeSpawn: [], atPrompt: [] };
+        const { exits } = yield* agentTurns("1.4.5", [{}, narrower, narrower], {
+          linkedToNabla: true,
+          listings,
+        });
+        assert.deepEqual(exits.map(Exit.isSuccess), [true, true, true]);
+        assert.equal(listings.beforeSpawn.length, 1);
+        assert.deepEqual(listings.atPrompt, ["startup", undefined, "relisted"]);
+      }),
   );
 
   it.effect("starts a new agent process on a new revision and activates the session with it", () =>

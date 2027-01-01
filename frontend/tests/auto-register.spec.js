@@ -7,6 +7,7 @@
 import { test, expect } from './nablaTest.js'
 import { stubLoginTerminal } from './login-terminal.js'
 import { openAgentPage, routinesTab } from './agentHub.js'
+import { stubStatuses } from './agentsTab.js'
 import { railItem } from './frame.js'
 import { engineDraft, stubEngineChat } from './engineFixture.js'
 import { ONBOARDING_DONE } from './people.js'
@@ -158,10 +159,7 @@ test.describe('startup registration and access', () => {
       roster = [...roster, ...added]
       return route.fulfill({ json: { added, skipped: [], errors: [], disabled_models: ['startup-review'] } })
     })
-    await page.route('**/api/registry/roster/*/status*', (route) => route.fulfill({ json: {
-      logged_in: !route.request().url().includes('startup-kimi'),
-      readiness: { state: 'unknown' },
-    } }))
+    await stubStatuses(page, (id) => ({ logged_in: !id.includes('startup-kimi'), readiness: { state: 'unknown' } }))
     // 첫 실행 창(D740)은 first-run-window.spec.js 가 잰다 - 여기서는 기록을 끝낸 사람이라 창이 서지 않는다
     await page.route('**/api/onboarding', (route) => route.fulfill({ json: ONBOARDING_DONE }))
     return calls

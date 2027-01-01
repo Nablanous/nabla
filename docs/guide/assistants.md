@@ -11,16 +11,35 @@ Connect an assistant that you already talk to, such as Claude Duet, Grok Bot, Mu
 1. In **Agent Hub**, select the assistant under **Personal Agents**. One you have not connected is grey and says **Connect**.
 2. Beside **This computer**, select **Set up**. Sign in to Nabla with the Google account that was invited, and turn on **Make this computer reachable**. **Allow Remote MCP apps** is already on.
 3. Go back to the assistant's window and give the assistant Nabla's address. The table below shows how.
-4. When the assistant opens the sign-in page, use the same Google account, keep your computer checked and select **Allow**.
+4. When the assistant opens the sign-in page, use the same Google account and keep your computer checked. Choose [**Full access** or **Ask first**](#decide-what-it-may-do), then select **Allow**.
 5. In Nabla, select **Check connection**. When it shows **Connected**, the assistant has filled its place under **Personal Agents**.
 
 | Assistant | How to give it the address |
 | --- | --- |
 | Grok Bot, Muse | Select **Copy message and open …** and send that message to it. |
 | Claude Duet | Open Claude's connectors from the window and add Nabla there. |
-| Dots, Gemini | Copy the **MCP URL** and add it in ChatGPT or Gemini as a custom app. |
+| Dots | In [ChatGPT Plugins](https://chatgpt.com/plugins), select **+** then **Add custom MCP server**. Enter a name, paste the **MCP URL** and choose **OAuth**. |
+| Gemini | In the Gemini web app, paste the **MCP URL** under **Connected Apps** → **Custom apps**. |
 
-Gemini offers custom apps only in the US, in English and with a personal account. Do not add Nabla to a Grok Team Bot that you share: everyone in that team could reach your computer.
+OpenAI lists custom MCP servers for ChatGPT Business, Enterprise and Edu on the web. After you choose **OAuth** in ChatGPT, read the warning, check **I understand and want to continue**, select **Create as a plugin**, install the plugin and sign in with Google.
+
+To add a custom app in Gemini, you must be 18 or older and in the US. Use Gemini in English with a personal Google account and turn on **History**.
+
+Do not add Nabla to a Grok Team Bot that you share: everyone in that team could reach your computer.
+
+## Let it check Nabla on its own
+
+Nabla can't wake an assistant that lives in another company's app. The assistant looks in on a schedule of its own instead, every three hours at first. When it opens Nabla for the first time, Nabla tells it how to set that up. You can also ask for it: say *Open Nabla and set up your regular check* in its chat.
+
+At each check it sees what is waiting, such as your message in a channel, your answer to a report, or a chat of its own that finished. It also keeps what matters about you and your projects in Nabla's [memory](memory.md). It may ask whether it should look for news about your projects once a day.
+
+Open the assistant in **Agent Hub** to see how often it checks, under **Checks Nabla**. **Checks stopped** means that it has not come for a while. Ask it again.
+
+| App | Good to know |
+| --- | --- |
+| Grok Bot | Set Nabla's tools to **Always allow** in Grok. Otherwise a check waits for you to approve it. |
+| Dots | ChatGPT may not run Nabla inside a scheduled task. |
+| Gemini | Gemini asks you before each change. |
 
 ## Its name and picture
 
@@ -32,11 +51,22 @@ A Grok bot stands in Agent Hub under its own name and with its own profile pictu
 
 ## Give it work
 
-Talk to it as you always do, for example: *Ask Codex on my computer to fix the failing test in web-app*. Before it starts something, it asks you in the same chat. When you agree once, that counts for the rest of the chat.
+Talk to it as you always do, for example: *Ask Codex on my computer to fix the failing test in web-app*. Before it starts something, it asks you in the same chat, unless you gave it **Full access**. When you agree once, that counts for the rest of the chat.
 
 You can follow the work in Nabla. The assistant's chats are under their project in **Chat**, where you can read along and write too. Its reports come to your [Inbox](inbox.md).
 
-An assistant can use every agent, team and project on this computer. It can also make a new agent or a routine for you. Both stay off until you turn them on.
+An assistant can use every agent, team and project on this computer. When the same kind of work keeps coming back, it can suggest a new agent or a team for it. It asks you in its chat, and after your yes the agent or team is ready to use. You find it in **Agent Hub**, where it says which assistant made it. An assistant can make five of them a day and keep twenty. It can also make a routine for you, which stays off until you turn it on.
+
+To end something early, tell the assistant to stop it. It can stop only what it started itself.
+
+## Let your agents ask it
+
+An agent in [Chat](chat.md) can hand work to an assistant too. Say it in the chat, for example: *Ask Grok Bot what people on X say about our release*. Agents know the names of your connected assistants and what each one is good at, so an agent can also suggest it.
+
+The request stands under **Assistants** beside the chat. In a narrow window it stands above the message box. An assistant that checks Nabla on its own takes the request at its next check. For the others you carry it over: select **Copy**, select **Open** and paste the text there. The answer returns to the chat that asked. Until then, **Withdraw** takes the request back.
+
+- [Inbox](inbox.md) lists only the requests that you have to paste yourself.
+- In **Workspace**, open your organization and select **Assistants**. You see what each assistant was asked and what it answered, and you can change what it is good at.
 
 ## Call it in a channel
 
@@ -65,14 +95,16 @@ When another computer joins or becomes the main one, Nabla on your connected com
 
 ## Decide what it may do
 
-Select the assistant in **Agent Hub**:
+You choose this when you sign in. To change it later, select the assistant in **Agent Hub** and pick another **Access**:
 
-| Setting | What it does |
+| Access | What it does |
 | --- | --- |
-| **Before starting work** | **Ask first**, or **Don't ask** for 24 hours, for 7 days or for good. It still asks before it pays, deletes, merges or shows a secret. |
-| **Edit files** | Off at first, so that it can only read and plan. |
+| **Ask first** | It reads without asking. Before it starts work, it asks you once in its chat. After your yes, it can edit files and run commands on this computer for that job. |
+| **Full access** | It starts work, edits files and runs commands right away, for 24 hours, for 7 days or for good. Commands can read secrets or permanently delete files. |
 
-It never gets **Full access**, and it cannot merge or deploy on its own. When it changes files in a git project, it works in its own copy.
+With both, it can use all your agents, teams and projects. An agent that you set up yourself keeps the permissions you gave it. Work that costs money still waits for you in **Inbox**.
+
+An assistant that you connected before keeps its old limits until you choose. **Inbox** and **Agent Hub** ask you once for all of them: select **Give full access** or **Keep current access**.
 
 With **Message each other**, under **Settings › Agent access**, your assistants and agents can write to one another.
 
@@ -90,4 +122,4 @@ In its chat, say *Manage web-app in Nabla*. It tells you the goal and asks you o
 
 - Your computer must be on, with Nabla open and signed in to the same Google account.
 - What an assistant reads here goes to the company that runs it, like the rest of your chat with it. That includes memory about you and your projects, but not what belongs to an [organization](people.md). The one exception is a channel where you call it. It gets your message and up to six earlier ones, never one that another person wrote.
-- In most apps, Nabla cannot check that the assistant really asked you. Turn on **Edit files** and **Don't ask** only for an assistant you trust.
+- In most apps, Nabla cannot check that the assistant really asked you. Choose **Full access** only for an assistant you trust.

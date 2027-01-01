@@ -196,7 +196,11 @@ def _grok_result(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
     subs: list[str] = []
     labels: dict[str, str] = {}
     efforts: dict[str, list[str]] = {}
+    # 옛 계정의 캐시는 지금 계정의 권한을 말해 주지 않는다. 이 이름들은 `grok models` 응답에서만 더한다.
+    gated = {c["model"] for c in model_catalog.load().combos if c["harness"] == "grok" and c.get("discovery_only")}
     for slug, entry in models.items():
+        if slug in gated:
+            continue
         if not isinstance(slug, str) or not isinstance(entry, dict) or slug in subs or not model_catalog.grok_plan_model(slug):
             continue
         info = entry.get("info") if isinstance(entry.get("info"), dict) else {}
@@ -374,6 +378,13 @@ def _merge_entry(entry: dict[str, Any], disc: dict[str, Any]) -> dict[str, Any]:
         if s not in merged:
             merged.append(s)
     e["submodels"] = merged
+    # 새 이름이 목록에 든 뒤에만 같은 투영으로 이름표와 강도, 기본 강도를 채운다.
+    if entry.get("catalog") and merged != entry.get("submodels"):
+        from backend import model_catalog
+
+        cat = model_catalog.load()
+        if any(c.get("discovery_only") and c["model"] in merged for c in cat.row_combos(str(entry.get("id")))):
+            e = model_catalog.project_row(e, cat)
     # submodel_labels: 발견분 위에 registry 명시분이 이긴다. 위 submodels 도 아래
     # submodel_efforts 도 additive 인데 여기만 통째 교체면, 라벨을 선언한 엔트리가
     # 캐시 있는 환경에서만 벤더 display_name 으로 되돌아가 환경마다 UI 가 달라진다.

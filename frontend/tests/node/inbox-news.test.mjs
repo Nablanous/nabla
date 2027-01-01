@@ -1,7 +1,7 @@
 // Inbox 의 `News` 의 글(lib/inboxNews.js, D900) - 줄은 한 문장이고, 연 보고에는 같은 말이 두 번 서지 않는다
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { newsLine, newsText, senderName } from '../../src/lib/inboxNews.js'
+import { earlierReports, newsLine, newsText, senderName } from '../../src/lib/inboxNews.js'
 
 const routine = (more = {}) => ({ kind: 'routine', routine_id: 'nabla_app_round', routine: 'App round', ...more })
 
@@ -28,4 +28,27 @@ test('an open report says its first sentence once', () => {
 test('a sender that is gone keeps the name in its reports', () => {
   assert.equal(senderName({ sender: { id: 'agent:codex', name: 'Codex' } }), 'Codex')
   assert.equal(senderName({ sender: { id: 'personal:', name: '' } }), 'Unknown sender')
+})
+
+const open = { id: 'rpt_b', received_at: '2026-10-12T00:00:00Z' }
+const newer = { id: 'rpt_a', received_at: '2026-10-13T00:00:00Z' }
+const older = { id: 'rpt_c', received_at: '2026-10-11T00:00:00Z' }
+
+test('the rows after the open report stay in sender order', () => {
+  assert.deepEqual(earlierReports([newer, open, older], open), [older])
+})
+
+test('a missing open report excludes newer rows', () => {
+  assert.deepEqual(earlierReports([newer, older], open), [older])
+})
+
+test('a report older than the latest fifty has no earlier rows on that page', () => {
+  const latest = Array.from({ length: 50 }, (_, i) => ({ ...newer, id: 'rpt_' + (99 - i) }))
+  assert.deepEqual(earlierReports(latest, open), [])
+})
+
+test('the smaller id comes earlier within the same second', () => {
+  const first = { ...open, id: 'rpt_a' }
+  const last = { ...open, id: 'rpt_c' }
+  assert.deepEqual(earlierReports([last, first], open), [first])
 })

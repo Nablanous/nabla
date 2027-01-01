@@ -124,6 +124,10 @@ contextBridge.exposeInMainWorld('nabla', {
     upgrade: {
       open: () => ipcRenderer.invoke('plan:openUpgrade'),
     },
+    // 공급자 결제 페이지 — 화면의 `Open billing` 이 공급자 이름만 넘긴다(셸이 고정 표의 주소를 시스템 브라우저로 연다). 답은 { ok, error? } 다.
+    billing: {
+      open: (vendor) => ipcRenderer.invoke('account:openBilling', { vendor: textOf(vendor) }),
+    },
     // 사람이 누른 페어링 링크(D725) — take() 는 셸이 든 링크를 한 번만 준다(없으면 빈 글). 새 링크가 오면 onArrived 가 내용 없이 알린다.
     pairLink: {
       take: () => ipcRenderer.invoke('pair:take'),

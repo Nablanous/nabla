@@ -6,6 +6,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
@@ -47,8 +48,11 @@ import {
   isPromptlessWake,
   missingWakeMessageIds,
 } from "../nabla/promptlessWake.ts";
+import { CONTINUE_PROMPT } from "../nabla/continuePrompt.ts";
+import { isConversationMissing } from "../nabla/missingConversation.ts";
 import { stopRefusedProviderWake } from "../nabla/providerWake.ts";
 import { makeReadyForMessage } from "../nabla/readyForMessage.ts";
+import { withoutSideWakes } from "../nabla/sideWakes.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -524,14 +528,17 @@ export const layer: Layer.Layer<
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
-      const handoffs = projection.contextHandoffs.filter(
+      // Nabla: a turn beside the conversation is told nothing of it; handoffs wait for the next turn.
+      const beside = run.besideConversation === true;
+      const contextHandoffs = beside ? [] : projection.contextHandoffs;
+      const handoffs = contextHandoffs.filter(
         (handoff) =>
           !isSideChatHandoff(handoff) &&
           (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
           isPendingForRun(handoff),
       );
       // Carried forward until a provider turn accepts it, also after a provider switch.
-      const sideChatHandoff = projection.contextHandoffs.find(
+      const sideChatHandoff = contextHandoffs.find(
         (handoff) =>
           isSideChatHandoff(handoff) &&
           handoff.delivery === undefined &&
@@ -575,6 +582,7 @@ export const layer: Layer.Layer<
           readonly error: Error;
           readonly message?: string;
           readonly fromNabla?: boolean;
+          readonly class?: OrchestrationV2ProviderFailureClass;
         }) {
           yield* Effect.logWarning("orchestration-v2.provider-turn-start-settled-failure", {
             threadId: run.threadId,
@@ -599,7 +607,7 @@ export const layer: Layer.Layer<
               failure: makeProviderFailure({
                 cause: failed.error,
                 message: failed.message ?? startFailureMessage(failed.error),
-                class: "provider_error",
+                class: failed.class ?? "provider_error",
                 fromNabla: failed.fromNabla,
               }),
             },
@@ -620,7 +628,9 @@ export const layer: Layer.Layer<
             )
             .map((candidate) => [candidate.id, candidate]),
         );
-        const previousNativeRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
+        const previousNativeRun = withoutSideWakes(projection).runs.reduce<
+          OrchestrationV2Run | undefined
+        >(
           (previous, candidate) =>
             candidate.ordinal < run.ordinal &&
             candidate.providerThreadId !== null &&
@@ -1117,6 +1127,8 @@ export const layer: Layer.Layer<
         const missedRuns = projection.runs.filter(
           (source) =>
             !resumeFellBack &&
+            !beside &&
+            source.besideConversation !== true &&
             source.ordinal < run.ordinal &&
             source.providerThreadId === providerThread.id &&
             (source.status === "failed" || source.status === "interrupted") &&
@@ -1442,7 +1454,7 @@ export const layer: Layer.Layer<
             }),
           );
         }
-        const uncertainDelivery = projection.contextHandoffs.some(
+        const uncertainDelivery = contextHandoffs.some(
           (handoff) =>
             handoff.toProviderThreadId === providerThread.id &&
             handoff.delivery?.nativeThreadId === providerThread.nativeThreadRef?.nativeId &&
@@ -1524,6 +1536,25 @@ export const layer: Layer.Layer<
         resumedHandoffContext = undefined;
         resumedRetryHandoff = [];
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
+        if (beside && resumed._tag === "Failure") {
+          // Nabla: what can reach the conversation's session too stops the queue, as for any turn.
+          if (!isConversationMissing(resumed.failure)) {
+            return yield* loadFromProvider(Effect.fail(resumed.failure));
+          }
+          // A new session would be told the whole conversation. Only this session is gone, so the
+          // failure's class keeps the queue going.
+          yield* settleStartFailure({
+            signal: "side-turn-resume-failure",
+            title: "Couldn't resume the session that woke",
+            error: resumed.failure,
+            message:
+              startFailureMessage(resumed.failure) ??
+              "The session whose background work ended can't be resumed. Your conversation is not affected.",
+            fromNabla: true,
+            class: "validation_error",
+          });
+          return undefined;
+        }
         // Another client is still writing to the native thread, or the provider may have
         // resumed it without answering. A fresh session would split the conversation.
         if (
@@ -2003,7 +2034,13 @@ export const layer: Layer.Layer<
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
-          const text = goalCommand ? userText : withInlineContext(context, userText);
+          // Inline history takes startTurn instead of Claude's resumeTurn, so it needs the same instruction.
+          const text =
+            turnInput.resume && session.driver === CLAUDE_PROVIDER && context !== ""
+              ? `${context}\n\n${CONTINUE_PROMPT}`
+              : goalCommand
+                ? userText
+                : withInlineContext(context, userText);
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
           const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;

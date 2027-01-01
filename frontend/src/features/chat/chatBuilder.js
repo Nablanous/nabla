@@ -1,5 +1,7 @@
 // 채팅 안의 빌더 카드 저장 길(계약 `runtime/docs/nabla/interface.md` 6절). 꼴 바꾸기는 builderDocs.js.
 import { api } from '../../api.js'
+import AgentLogo from '../../components/AgentLogo.jsx'
+import { readDecisionApis } from '../../lib/decisionApis.js'
 import { otherFaces } from '../../lib/agentPictures.js'
 import { refreshEvals, refreshRegistry, refreshSkills, refreshTeams } from '../../lib/liveData.js'
 import { openProvider } from '../connect-apps/openStep.js'
@@ -90,16 +92,7 @@ const creatingStructure = (kind, plan) => creating({
 
 const agents = agentSaves({ api, models: async () => (await refreshRegistry().catch(() => null))?.models ?? [] })
 
-const storeTeam = creatingStructure('team', (docs, team) => docs.teamDocument(team))
-// 팀이 서기 전에 켠다 - 사람이 곧바로 말을 걸어도 리더가 모두에게 일을 넘길 수 있다. 다시 눌러도 같은 자리다
-const openMembers = saving('create', async (_docs, _team, agents) => {
-  for (const id of agents) await api.engine.setAgent(id, { delegatable: true })
-}, refreshEngineAgents)
-/** `opens` 는 카드가 다른 에이전트의 일도 맡게 된다고 알린 팀원이다 - 사람이 그 카드에서 팀을 만들 때 `Allow delegation` 이 켜진다 */
-const saveTeam = async (team, opens = []) => {
-  if (opens.length) await openMembers(team, opens)
-  return storeTeam(team)
-}
+const saveTeam = creatingStructure('team', (docs, team) => docs.teamDocument(team))
 
 export const chatBuilder = {
   agentChanges: agentChanges(api.engine.decideCapability, agentsChanged),
@@ -108,6 +101,13 @@ export const chatBuilder = {
   faces: (agents) => newFaces(agents, otherFaces(agents.map(({ id }) => id))),
   knownApp,
   knownTool,
+  // 카드에 제안한 판과 같은 도구의 이름과 수신 회사만 보낸다.
+  decisionTool: answersTo(async ({ tool, version }) => {
+    if (!/^[a-z0-9_][a-z0-9_-]{0,63}$/.test(tool)) return null
+    const saved = await api.studioTools.get(tool)
+    return saved.operation === 'decision' && saved.version === version
+      ? { name: saved.name, destination: saved.destination } : null
+  }),
   tools: programsThere(api.engine.expertTools, TOOLS_AGAIN_MS),
   saveSkill: creating({
     plan: (docs, skill) => ({ fields: docs.skillFields(skill), source: 'builder',
@@ -117,7 +117,10 @@ export const chatBuilder = {
     exists: async ({ fields, target_agent_id }, { holds }) => holds((await api.skill(fields.name)).fields, fields)
       && (!target_agent_id || (await api.studioSkills.get(fields.name)).attachedAgentIds.includes(target_agent_id)),
   }, refreshSkills),
-  /** 새 도구, 또는 `baseVersion` 이 가리키는 저장된 도구의 새 코드(D805). 저장한 뒤 답을 놓쳤으면 같은 것이 이미 서 있다 */
+  // 카드에는 회사와 모델만 준다. 키 상태와 예산은 보내지 않는다.
+  providerLogo: AgentLogo,
+  decisionProviders: async () => (await readDecisionApis())?.providers.map(({ provider, model, destination }) => ({ provider, model, destination })) || [],
+  /** 코드와 Decision 카드(D805, D921). 저장한 뒤 답을 놓쳤으면 같은 것이 이미 서 있다. */
   saveTool: creating({
     plan: (_docs, tool) => tool,
     send: ({ id, ...fields }) => (fields.baseVersion ? api.studioTools.update(id, fields) : api.studioTools.create({ id, ...fields, source: 'builder' })),

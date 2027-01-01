@@ -7,6 +7,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -19,13 +20,19 @@ import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import { fileContentRevision } from "@nabla-engine/shared/fileContentRevision";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { symlinksSupported } from "@nabla-engine/shared/testing/symlinks";
 import { vi } from "vite-plus/test";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
-  return { ...actual, realpath: vi.fn(actual.realpath), open: vi.fn(actual.open) };
+  return {
+    ...actual,
+    realpath: vi.fn(actual.realpath),
+    open: vi.fn(actual.open),
+    writeFile: vi.fn(actual.writeFile),
+  };
 });
 
 const injectShortReads = Effect.fn("injectShortReads")(function* (target: string) {
@@ -678,6 +685,163 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           ),
         ),
       ),
+    );
+
+    const notes = Effect.gen(function* () {
+      const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* makeTempDir;
+      const target = { cwd, relativePath: "notes.md" };
+      const file = path.join(cwd, target.relativePath);
+      const save = (contents: string, ...bases: string[]) =>
+        service.writeFile({ ...target, contents, ifRevisions: bases.map(fileContentRevision) });
+      return { service, fs, file, target, save };
+    });
+
+    it.effect("keeps the agent's exact bytes when a save names an older read", () =>
+      Effect.gen(function* () {
+        const { service, fs, file, target, save } = yield* notes;
+        yield* fs.writeFileString(file, "first line\n");
+        const opened = yield* service.readFile(target);
+        const agent = "\uFEFFfirst line\r\nwritten by the agent\r\n";
+        yield* fs.writeFileString(file, agent);
+
+        const result = yield* Effect.result(save(opened.contents + "typed\n", opened.contents));
+        expect(Buffer.from(yield* fs.readFile(file)).toString("utf8")).toBe(agent);
+        expect(result).toMatchObject({ failure: { _tag: "WorkspaceFileChangedError" } });
+      }),
+    );
+
+    it.effect("does not recreate a deleted file even if it was empty", () =>
+      Effect.gen(function* () {
+        const { service, fs, file, target, save } = yield* notes;
+        yield* fs.writeFileString(file, "");
+        const opened = yield* service.readFile(target);
+        yield* fs.remove(file);
+
+        const result = yield* Effect.result(save("typed", opened.contents));
+        expect(yield* fs.exists(file)).toBe(false);
+        expect(result).toMatchObject({ failure: { _tag: "WorkspaceFileChangedError" } });
+      }),
+    );
+
+    it.effect("accepts a retry when the first save's answer was lost", () =>
+      Effect.gen(function* () {
+        const { fs, file, save } = yield* notes;
+        yield* fs.writeFileString(file, "before");
+        yield* save("after", "before");
+        yield* save("after", "before");
+        expect(yield* fs.readFileString(file)).toBe("after");
+      }),
+    );
+
+    it.effect("commits exactly one complete concurrent save from the same text", () =>
+      Effect.gen(function* () {
+        const { fs, file, save } = yield* notes;
+        yield* fs.writeFileString(file, "before");
+        const drafts = ["a".repeat(65537), "b".repeat(65539)];
+        const results = yield* Effect.forEach(
+          drafts,
+          (draft) => Effect.result(save(draft, "before")),
+          { concurrency: "unbounded" },
+        );
+        expect(results.map((result) => result._tag).sort()).toEqual(["Failure", "Success"]);
+        expect(results).toContainEqual(
+          expect.objectContaining({
+            failure: expect.objectContaining({ _tag: "WorkspaceFileChangedError" }),
+          }),
+        );
+        expect(yield* fs.readFileString(file)).toBe(
+          drafts[results.findIndex((result) => result._tag === "Success")],
+        );
+      }),
+    );
+
+    it.effect("creates and overwrites without revisions", () =>
+      Effect.gen(function* () {
+        const { service, fs, file, target } = yield* notes;
+        yield* service.writeFile({ ...target, contents: "created" });
+        expect(yield* fs.readFileString(file)).toBe("created");
+        yield* service.writeFile({ ...target, contents: "overwritten" });
+        expect(yield* fs.readFileString(file)).toBe("overwritten");
+      }),
+    );
+
+    it.effect.each(["\uFEFFone\n", "one\r\ntwo\r\n"])(
+      "compares the text as read and preserves its encoding for %j",
+      (original) =>
+        Effect.gen(function* () {
+          const { service, fs, file, target, save } = yield* notes;
+          yield* fs.writeFileString(file, original);
+          const opened = yield* service.readFile(target);
+          yield* save(opened.contents + "typed", opened.contents);
+          expect(Buffer.from(yield* fs.readFile(file)).toString("utf8")).toBe(original + "typed");
+        }),
+    );
+
+    it.effect("compares the suffix beyond the 1 MiB preview against every accepted revision", () =>
+      Effect.gen(function* () {
+        const { service, fs, file, target, save } = yield* notes;
+        const prefix = "x".repeat(1024 * 1024);
+        const large = prefix + "y";
+        yield* fs.writeFileString(file, large);
+        expect((yield* service.readFile(target)).truncated).toBe(true);
+        const result = yield* Effect.result(save("stale", prefix));
+        expect(result).toMatchObject({ failure: { _tag: "WorkspaceFileChangedError" } });
+        yield* save("updated", prefix, large);
+        expect(yield* fs.readFileString(file)).toBe("updated");
+      }),
+    );
+
+    it.effect("refuses a file larger than 8 MiB even when the prefix matches", () =>
+      Effect.gen(function* () {
+        const { fs, file, save } = yield* notes;
+        const prefix = "x".repeat(8 * 1024 * 1024);
+        yield* fs.writeFileString(file, prefix + "y");
+        const result = yield* Effect.result(save("stale", prefix));
+        expect(result).toMatchObject({ failure: { _tag: "WorkspaceFileChangedError" } });
+        expect(yield* fs.readFileString(file)).toBe(prefix + "y");
+      }),
+    );
+
+    it.effect("holds the file lock until an interrupted client's disk write finishes", () =>
+      Effect.gen(function* () {
+        const { service, fs, file, target, save } = yield* notes;
+        yield* fs.writeFileString(file, "before");
+        yield* writeTextFile(target.cwd, "other.md", "before");
+        const started = Promise.withResolvers<void>();
+        const disk = Promise.withResolvers<void>();
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const write = vi
+          .mocked(NodeFSP.writeFile)
+          .mockImplementation(async (path, data, options) => {
+            if (data === "first") {
+              started.resolve();
+              await disk.promise;
+            }
+            await native.writeFile(path, data, options);
+          });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            disk.resolve();
+            write.mockReset();
+          }),
+        );
+
+        const first = yield* Effect.forkChild(save("first", "before"));
+        yield* Effect.promise(() => started.promise);
+        yield* Fiber.interrupt(first);
+        const next = yield* Effect.forkChild(Effect.result(save("second", "before")));
+        yield* service.writeFile({ cwd: target.cwd, relativePath: "other.md", contents: "other" });
+        disk.resolve();
+        expect(yield* Fiber.join(next)).toMatchObject({
+          failure: { _tag: "WorkspaceFileChangedError" },
+        });
+        expect(yield* fs.readFileString(file)).toBe("first");
+      }),
     );
 
     it.effect("rejects writes outside the workspace root", () =>

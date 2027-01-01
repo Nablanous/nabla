@@ -461,6 +461,8 @@ export const ProjectFileFailure = Schema.Literals([
   "resolved_path_outside_root",
   "path_not_file",
   "binary_file",
+  // Only for writes that supply ifRevisions.
+  "changed_on_disk",
   "operation_failed",
 ]);
 export type ProjectFileFailure = typeof ProjectFileFailure.Type;
@@ -517,6 +519,9 @@ export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
   contents: Schema.String,
+  // Revisions of the texts this save may replace. The requested contents also match on retry.
+  // A missing file never matches. Omit to create or overwrite unconditionally.
+  ifRevisions: Schema.optional(Schema.Array(Schema.String)),
 });
 export type ProjectWriteFileInput = typeof ProjectWriteFileInput.Type;
 

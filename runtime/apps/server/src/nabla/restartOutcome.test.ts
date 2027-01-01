@@ -1,6 +1,7 @@
 import { expect, it, vi } from "@effect/vitest";
 import {
   MessageId,
+  NodeId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
@@ -308,19 +309,31 @@ it.effect(
     }),
 );
 
-it.effect("a message behind the turn waits for the person, unless their answer releases it", () =>
+it.effect("a person's queued message stays held even after they answer a question", () =>
   Effect.gen(function* () {
     const behind = (changes: Record<string, unknown> = {}) => ({
       runs: [
         run(),
-        run({ id: "run-2", ordinal: 2, status: "queued", startedAt: null, ...changes }),
+        run({
+          id: "run-2",
+          ordinal: 2,
+          userMessageId: "person",
+          status: "queued",
+          startedAt: null,
+          ...changes,
+        }),
       ],
     });
-    expect(yield* goesOn(working(behind()))).toBe(false);
-    expect(yield* goesOn(working({ ...behind(), ...question() }))).toBe(true);
+    const messages = { person: { createdBy: "user", creationSource: "web" } } as const;
+    expect(yield* goesOn(working(behind()), { messages })).toBe(false);
+    expect(yield* goesOn(working({ ...behind(), ...question() }), { messages })).toBe(false);
     // Held before the restart, it is held after it; a recovered unread steer goes on by itself.
-    expect(yield* goesOn(working(behind({ queueHeld: true })))).toBe(true);
-    expect(yield* goesOn(working(behind({ restartUnreadOfRunId: "run:older" })))).toBe(true);
+    for (const changes of [{ queueHeld: true }, { restartUnreadOfRunId: "run:older" }]) {
+      expect(yield* goesOn(working(behind(changes)), { messages })).toBe(true);
+      expect(yield* goesOn(working({ ...behind(changes), ...question() }), { messages })).toBe(
+        true,
+      );
+    }
   }),
 );
 
@@ -386,6 +399,19 @@ it.effect("queued messages that release on their own do not hold an update", () 
       notification: { source: { kind: "background_task" }, outcome: "updated", summary: "Done" },
     } as const;
     expect(yield* withQueue([queued("run-2", 2, "buffered")], { buffered })).toBe(false);
+    for (const continues of [true, false]) {
+      const behindQuestion = (...ids: string[]) =>
+        withQueue(
+          ids.map((id, index) => queued(`run-${index + 2}`, index + 2, id)),
+          { agent, routine, server, person, buffered },
+          question(),
+          continues,
+        );
+      expect(yield* behindQuestion("agent", "routine", "server")).toBe(true);
+      expect(yield* behindQuestion("agent", "person")).toBe(false);
+      expect(yield* behindQuestion("buffered")).toBe(false);
+      expect(yield* behindQuestion("missing")).toBe(false);
+    }
     // Without stop history, an agent message fails closed so a stopped chat is never missed.
     expect(
       yield* goesOn(working({ runs: [run(), queued("run-2", 2, "agent")] }), {
@@ -451,8 +477,9 @@ it.effect("a queued agent message still holds an update when the person stopped 
       reason: string,
       activeMessage: Partial<OrchestrationV2ConversationMessage>,
       queuedMessage: Partial<OrchestrationV2ConversationMessage>,
+      changes: Record<string, unknown> = {},
     ) =>
-      goesOn(working({ runs: [activeRun, queuedRun] }), {
+      goesOn(working({ runs: [activeRun, queuedRun], ...changes }), {
         messages: { first: person, active: activeMessage, queued: queuedMessage },
         stops: {
           runs: [stoppedRun, activeRun, queuedRun] as unknown as ReadonlyArray<OrchestrationV2Run>,
@@ -461,7 +488,22 @@ it.effect("a queued agent message still holds an update when the person stopped 
       });
 
     expect(yield* check("Stopped by user", routine, agent)).toBe(false);
+    expect(yield* check("Stopped by user", routine, agent, question())).toBe(true);
     expect(yield* check("Stopped from Workspace", routine, agent)).toBe(false);
+    const notice = (
+      outcome: "updated" | "completed",
+    ): Partial<OrchestrationV2ConversationMessage> => ({
+      createdBy: "agent",
+      creationSource: "server",
+      notification: {
+        source: { kind: "delegated_task", taskIds: [NodeId.make("task")] },
+        outcome,
+        summary: "Task notice",
+      },
+    });
+    expect(yield* check("Stopped by user", routine, notice("updated"))).toBe(false);
+    expect(yield* check("Stopped by user", person, notice("updated"))).toBe(true);
+    expect(yield* check("Stopped by user", routine, notice("completed"))).toBe(true);
     // A routine releases even in a stopped chat, and a person's turn ends the stop.
     expect(yield* check("Stopped by user", routine, routine)).toBe(true);
     expect(yield* check("Stopped by user", person, agent)).toBe(true);
@@ -553,6 +595,12 @@ it.effect("empty queues perform no extra stop-history reads", () =>
     );
     yield* Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      currentProjection = working(question());
+      expect((yield* recovery.goingOnAfterRestart([threadId])).has(threadId)).toBe(true);
+      expect(getMessagesById).not.toHaveBeenCalled();
+      expect(getThreadRecords).not.toHaveBeenCalled();
+
+      currentProjection = working();
       expect((yield* recovery.goingOnAfterRestart([threadId])).has(threadId)).toBe(true);
       expect(getThreadRecords).not.toHaveBeenCalled();
 

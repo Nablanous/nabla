@@ -1,9 +1,6 @@
 import {
   type MessageId,
   NABLA_HARNESS_DRIVER,
-  type NablaBuildStep,
-  type NablaBuildTeamInput,
-  type NablaEngineAgent,
   type OrchestrationV2ProjectedTurnItem,
 } from "@nabla-engine/contracts";
 import {
@@ -18,19 +15,6 @@ import { cardText } from "../inlineCard/inlineCard.logic";
 import type { AgentModel, BuilderBase } from "./builderHost";
 
 export { buildCallOf, replyPrefix };
-
-/** The members that take no work from other agents yet. Approving their team turns that on. */
-export const closedMembers = (
-  { lead, members }: Pick<NablaBuildTeamInput, "lead" | "members">,
-  agents: ReadonlyArray<NablaEngineAgent>,
-) =>
-  agents.filter(
-    ({ agentId, delegatable, refusal }) =>
-      !delegatable &&
-      refusal === null &&
-      agentId !== lead &&
-      members.some(({ agent }) => agent === agentId),
-  );
 
 /** Whether the chosen model matched Nabla's catalog (`confirmed`) or is an unlisted custom API ID (`unverified`). */
 export type AgentModelCatalogStatus = "confirmed" | "unverified";
@@ -53,8 +37,7 @@ export interface AgentPlacementBlocked {
     | "key_missing"
     | "unsupported_provider"
     | "model_unavailable"
-    | "missing_model"
-    | "person_only";
+    | "missing_model";
   readonly title: string;
   readonly action?: "agents" | "connect";
   /** The installed agent that only needs a sign-in, by its id. */
@@ -75,7 +58,6 @@ export type AgentPlacementResult =
 export interface PlacementRequest {
   readonly model?: string | undefined;
   readonly provider?: string | undefined;
-  readonly delegatable?: boolean | undefined;
 }
 
 /** The provider and the model that a card's turn ran on. */
@@ -283,9 +265,6 @@ const notReady = (base: BuilderBase | undefined, label: string): AgentPlacementR
         },
       };
 
-const takesNoWork = ({ name }: BuilderBase) =>
-  blocked("person_only", `${name} agents can't work for other agents yet`, "agents");
-
 /** Whether the plan means DeepSeek Harness itself, by its name or by its own id of a model. */
 const namesCodingAgent = (base: BuilderBase, { provider, model }: PlacementRequest) => {
   const asked = provider?.trim().toLowerCase() ?? "";
@@ -305,11 +284,8 @@ const namesCodingAgent = (base: BuilderBase, { provider, model }: PlacementReque
 const basesFor = (all: ReadonlyArray<BuilderBase>, request: PlacementRequest) => {
   const model = request.model?.trim() ?? "";
   const companyOf = ({ provider }: BuilderBase) => canonicalProvider(provider);
-  const able = all.filter(
-    (base) => !(isCodingAgent(base) && base.personOnly === true && request.delegatable === true),
-  );
   const served = new Set(
-    able
+    all
       .filter(
         (base) =>
           isCodingAgent(base) &&
@@ -319,8 +295,8 @@ const basesFor = (all: ReadonlyArray<BuilderBase>, request: PlacementRequest) =>
       )
       .map(companyOf),
   );
-  const onKey = new Set(able.filter((base) => isApiBase(base) && isUsable(base)).map(companyOf));
-  return able.filter((base) => {
+  const onKey = new Set(all.filter((base) => isApiBase(base) && isUsable(base)).map(companyOf));
+  return all.filter((base) => {
     if (isApiBase(base)) return !served.has(companyOf(base));
     return !isCodingAgent(base) || served.has(companyOf(base)) || !onKey.has(companyOf(base));
   });
@@ -397,11 +373,6 @@ export function resolveAgentPlacement(
 
   const wantedProvider = canonicalProvider(requested.provider);
   const wantedModel = requested.model?.trim() ?? "";
-  const leftOut = all.find((base) => base.personOnly === true && !bases.includes(base));
-  if (leftOut !== undefined && namesCodingAgent(leftOut, requested)) {
-    return takesNoWork(leftOut);
-  }
-
   if (wantedProvider.length > 0) {
     const plan = COMPANY_PLANS[wantedProvider];
     if (
@@ -554,16 +525,14 @@ export function resolveAgentPlacement(
 
   const first = readyEngines[0];
   if (first === undefined) {
-    return leftOut !== undefined && isUsable(leftOut)
-      ? takesNoWork(leftOut)
-      : blocked(
-          "no_base",
-          "Connect a provider first",
-          "agents",
-          engineBases.find(
-            (base) => !base.ready && base.disabled !== true && base.connect === undefined,
-          ),
-        );
+    return blocked(
+      "no_base",
+      "Connect a provider first",
+      "agents",
+      engineBases.find(
+        (base) => !base.ready && base.disabled !== true && base.connect === undefined,
+      ),
+    );
   }
   const chatHit =
     chat.model === undefined || chat.model.trim().length === 0
@@ -579,15 +548,15 @@ export function resolveAgentPlacement(
  */
 export function placePicked(
   bases: ReadonlyArray<BuilderBase>,
-  { provider, delegatable, ...plan }: PlacementRequest,
+  { provider, ...plan }: PlacementRequest,
   picked: string | null | undefined,
   chat: ChatModel,
 ): AgentPlacementResult {
   const model = picked ?? plan.model;
-  const planned = resolveAgentPlacement(bases, { model, provider, delegatable }, chat);
+  const planned = resolveAgentPlacement(bases, { model, provider }, chat);
   return planned.ok || model === undefined || model === plan.model
     ? planned
-    : resolveAgentPlacement(bases, { model, delegatable }, chat);
+    : resolveAgentPlacement(bases, { model }, chat);
 }
 
 /**
@@ -635,13 +604,6 @@ interface FlowStep {
   readonly id: string;
   readonly after: ReadonlyArray<string>;
 }
-
-/** A planned workflow's steps, each with what it waits for: the step before it unless it says. */
-export const stepsInOrder = (steps: ReadonlyArray<NablaBuildStep>) =>
-  steps.map((step, index) => {
-    const before = steps[index - 1];
-    return { ...step, after: step.after ?? (before === undefined ? [] : [before.id]) };
-  });
 
 /** Steps side by side in a column can run together; each waits only for columns before its own. */
 export function flowColumns<Step extends FlowStep>(

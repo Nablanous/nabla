@@ -412,13 +412,17 @@ def model_rows() -> list[dict[str, Any]]:
 
     `storage.list_models()` 는 인증 CLI 프로브를 실행할 수 있다. 대화 · 위임 판정 경로는 선언과 기존 관측만 읽고,
     최종 프리플라이트는 기존 실행 경로에 맡긴다. 파일이 없거나 깨졌으면 빈 목록이다."""
-    from backend import model_catalog, model_discovery
+    from backend import model_discovery
 
-    try:
-        rows = json.loads(atomic_io.read_text(storage.registry_dir() / "models.json"))
-    except (OSError, ValueError):
-        return []
-    return model_discovery.with_new_models([row for row in model_catalog.project_rows(rows) if isinstance(row, dict)]) if isinstance(rows, list) else []
+    def _load() -> list[dict[str, Any]]:
+        try:
+            rows = storage.read_model_rows()
+        except (OSError, ValueError):
+            return []
+        return model_discovery.with_new_models(rows)
+
+    # 요청 범위 안에서는 `storage.read_model_rows()` 투영본과 발견 병합을 한 번만 짓는다(D927)
+    return list(read_scope.once(("roster.model_rows", str(storage.registry_dir())), _load))
 
 
 def model_row(model_id: Any) -> Optional[dict[str, Any]]:
@@ -427,7 +431,12 @@ def model_row(model_id: Any) -> Optional[dict[str, Any]]:
     에이전트 문서를 받아 `storage.list_models()` 를 읽는 `model_entry(doc)` 와 달리 모델 id 를 받는다."""
     if not isinstance(model_id, str) or not model_id:
         return None
-    return next((row for row in model_rows() if row.get("id") == model_id), None)
+    # 같은 id 가 두 줄이면 첫 줄이 그 모델이다 - `storage.save_model` 도 첫 줄을 고친다
+    by_id = read_scope.once(
+        ("roster.model_row_by_id", str(storage.registry_dir())),
+        lambda: {row["id"]: row for row in reversed(model_rows()) if isinstance(row.get("id"), str)},
+    )
+    return by_id.get(model_id)
 
 
 def declared_entry(doc: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -1030,8 +1039,9 @@ def list_agents() -> list[dict[str, Any]]:
     if _STRICT_IO.get():                       # 잠긴 파일이 있으면 OSError 다 - 그 답은 기억하지 않는다
         return list(read_scope.once(("roster.list_agents:strict", str(d)), _read_strict))
 
-    def _read_all() -> list[dict[str, Any]]:
+    def _read_all() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         out: list[dict[str, Any]] = []
+        by_stem: dict[str, dict[str, Any]] = {}
         for p in sorted(d.glob("*.json")):
             try:
                 doc = _read_agent(p)
@@ -1039,27 +1049,34 @@ def list_agents() -> list[dict[str, Any]]:
                 continue
             if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"]:     # 문자열이 아닌 id 는 부를 수 없다
                 out.append(doc)
+                if p.stem == doc["id"] and _ID_RE.fullmatch(doc["id"]):
+                    by_stem[p.stem] = doc
         from backend.accounts import store as accounts
         ids = {doc["id"] for doc in out}
         out += [doc for doc in accounts.list_accounts() if doc["id"] not in ids]
-        return out
+        return out, by_stem
 
-    return list(read_scope.once(("roster.list_agents", str(d)), _read_all))
+    docs, _ = read_scope.once(("roster.list_agents", str(d)), _read_all)
+    return list(docs)
 
 
-def agent_path(agent_id: Any) -> Optional[Path]:
-    """로스터 편의 파일 경로 — id 가 규칙(`_ID_RE`)에 맞고 링크 · reparse point 없이 해석된 경로가 로스터 폴더 안일 때만(D117).
-
-    이 검증이 없던 때는 `GET·DELETE /api/registry/roster/{id}` 에 역슬래시와 `..` 를 실은 id 가 레지스트리 밖
-    `.json` 을 읽어 응답으로 내고 지웠다(감사 S-2). 규칙 밖 id 나 링크 경로는 "없는 에이전트" 다 — 호출부는 404 로 답한다.
-    """
+def _agent_path(agent_id: Any, *, must_exist: bool = False) -> Optional[Path]:
+    """`agent_path` 의 몸. `must_exist` 가 참이면 실제로 존재하는 보통 파일일 때만 경로를 돌려준다."""
     if not isinstance(agent_id, str) or not _ID_RE.fullmatch(agent_id):
         return None
     from backend.accounts import store as accounts
 
     d = roster_dir()
+    reg_root = storage.registry_dir()
     try:
-        accounts._validate_managed_dir(d, "Roster", root=storage.registry_dir())
+        if _STRICT_IO.get():
+            accounts._validate_managed_dir(d, "Roster", root=reg_root)
+        else:
+            # 요청 범위 안에서 같은 로스터 폴더 검증을 되풀이하지 않는다(D927)
+            read_scope.once(
+                ("roster.managed_dir", str(d), str(reg_root)),
+                lambda: (accounts._validate_managed_dir(d, "Roster", root=reg_root), True)[1],
+            )
     except OSError:
         if _STRICT_IO.get():
             raise
@@ -1070,7 +1087,7 @@ def agent_path(agent_id: Any) -> Optional[Path]:
     try:
         info = os.lstat(p)
     except FileNotFoundError:
-        return p
+        return None if must_exist else p
     except OSError:
         if _STRICT_IO.get():
             raise
@@ -1078,6 +1095,15 @@ def agent_path(agent_id: Any) -> Optional[Path]:
     if accounts._is_reparse_or_link(p) or not stat.S_ISREG(info.st_mode):
         return None
     return p
+
+
+def agent_path(agent_id: Any) -> Optional[Path]:
+    """로스터 편의 파일 경로 — id 가 규칙(`_ID_RE`)에 맞고 링크 · reparse point 없이 해석된 경로가 로스터 폴더 안일 때만(D117).
+
+    이 검증이 없던 때는 `GET·DELETE /api/registry/roster/{id}` 에 역슬래시와 `..` 를 실은 id 가 레지스트리 밖
+    `.json` 을 읽어 응답으로 내고 지웠다(감사 S-2). 규칙 밖 id 나 링크 경로는 "없는 에이전트" 다 — 호출부는 404 로 답한다.
+    """
+    return _agent_path(agent_id, must_exist=False)
 
 
 def get_agent(agent_id: str) -> Optional[dict[str, Any]]:
@@ -1110,7 +1136,20 @@ def get_agent(agent_id: str) -> Optional[dict[str, Any]]:
 
 def agent_in_scope(agent_id: str) -> Optional[dict[str, Any]]:
     """`get_agent` 와 같은 문서 - 요청 범위(`read_scope`) 안에서는 편마다 한 번만 읽는다. 받은 것은 읽기만 한다."""
-    return read_scope.once(("roster.get_agent", str(roster_dir()), repr(agent_id), _STRICT_IO.get()), lambda: get_agent(agent_id))
+    d = roster_dir()
+    strict = _STRICT_IO.get()
+
+    def _lookup() -> Optional[dict[str, Any]]:
+        # 같은 범위에서 `list_agents()` 가 이미 읽은 파일 가운데 파일 이름이 id 이고 보통 파일인 편만 재사용한다(D927)
+        if not strict and isinstance(agent_id, str):
+            listed = read_scope.peek(("roster.list_agents", str(d)))
+            if listed is not None:
+                hit = listed[1].get(agent_id)
+                if hit is not None and _agent_path(agent_id, must_exist=True) is not None:
+                    return hit
+        return get_agent(agent_id)
+
+    return read_scope.once(("roster.get_agent", str(d), repr(agent_id), strict), _lookup)
 
 
 def exists(agent_id: str) -> bool:
@@ -1494,7 +1533,7 @@ def delete_agent(agent_id: str, *, spec_write: bool = False, keep_instructions: 
             def restore_engine():
                 if chat_engine.read_settings().get(agent_id) != engine_setting:
                     chat_engine.write_setting(
-                        agent_id, enabled=engine_setting["enabled"], delegatable=engine_setting["delegatable"],
+                        agent_id, enabled=engine_setting["enabled"], delegatable=engine_setting.get("delegatable"),
                         ceiling=engine_setting.get("ceiling"), base_agent=engine_setting.get("base_agent"),
                         base_agent_unbound=engine_setting.get("base_agent_unbound"),
                     )

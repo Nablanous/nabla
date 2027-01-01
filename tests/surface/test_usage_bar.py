@@ -351,12 +351,25 @@ def test_account_problem_names_what_blocks_an_account_and_how_to_fix_it(tmp_path
     assert all(p["hint"] for p in out if p)
     # 사이드바 줄(rowState)과 막힘 이름이 같은 낱말이다 - 한 곳(PROBLEM_LABEL)에서만 정한다
     names = _js(tmp_path, ("PROBLEM_LABEL", []))[0]
-    assert names == {"not-connected": "Not connected", "login-expired": "Login expired", "unavailable": "Usage unavailable"}
+    assert names == {
+        "not-connected": "Not connected",
+        "login-expired": "Login expired",
+        "plan-inactive": "Plan inactive",
+        "refused": "Access refused",
+        "limit-reached": "Limit reached",
+        "unavailable": "Usage unavailable",
+    }
     rows = _js(tmp_path,
                ("rowState", [{"status": "no_auth"}, ctx]),
                ("rowState", [{"status": "auth_expired", "failure_kind": "stale-token"}, ctx]),
+               ("rowState", [{"status": "error", "failure_kind": "plan-inactive"}, ctx]),
+               ("rowState", [{"status": "error", "failure_kind": "refused"}, ctx]),
+               ("rowState", [{"status": "no_data", "closed": {"why": "limit", "until": None}}, ctx]),
                ("rowState", [{"status": "unavailable"}, ctx]))
-    assert [r["label"] for r in rows] == [names["not-connected"], names["login-expired"], names["unavailable"]]
+    assert [r["label"] for r in rows] == [
+        names["not-connected"], names["login-expired"], names["plan-inactive"],
+        names["refused"], names["limit-reached"], names["unavailable"],
+    ]
 
 
 # ── 6. 행 조립 ────────────────────────────────────────────────────────

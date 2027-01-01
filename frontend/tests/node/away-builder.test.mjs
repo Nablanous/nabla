@@ -32,11 +32,46 @@ function computer(answers = {}) {
 }
 beforeEach(fresh)
 
-test('another computer never offers to preview or apply agent changes', () => {
-  const builder = computer()
-  assert.equal(builder.agentChanges, undefined)
-  assert.equal(typeof builder.decideCapability, 'function')
-  assert.deepEqual(asked, [])
+test('agent changes preview, accept with versions, and dismiss on that computer', async () => {
+  const plan = { threadId: 't-1', messageId: 'm-1', proposedAt: '2026-12-30T00:00:00Z', changes: [{ id: 'editor', action: 'edit', name: 'News editor' }] }
+  const previewRow = { id: 'editor', action: 'edit', status: 'ready', version: 'v1' }
+  const CAP = 'POST chat-cards/capability'
+  const answers = [
+    [200, { status: 'preview', rows: [previewRow] }],
+    [200, { status: 'applied', rows: [{ id: 'editor', action: 'edit', status: 'saved' }] }],
+    [200, { status: 'dismissed', rows: [] }],
+  ]
+  const builder = computer({ [CAP]: () => answers.shift() })
+  const shown = await read(builder.agentChanges.preview(plan))
+  assert.deepEqual(shown.data, { status: 'preview', rows: [previewRow] })
+  assert.deepEqual(await builder.agentChanges.decide(plan, { editor: 'v1' }), { status: 'applied', rows: [{ id: 'editor', action: 'edit', status: 'saved' }] })
+  assert.deepEqual(await builder.agentChanges.decide(plan), { status: 'dismissed', rows: [] })
+  assert.deepEqual(asked, [
+    [CAP, { type: 'agent_changes', ...plan, action: 'preview' }],
+    [CAP, { type: 'agent_changes', ...plan, action: 'accept', versions: { editor: 'v1' } }],
+    [CAP, { type: 'agent_changes', ...plan, action: 'dismiss' }],
+  ])
+})
+
+test('agent changes distinguish an older computer 403 from a door refusal or lost answer', async () => {
+  const plan = { threadId: 't-1', messageId: 'm-2', proposedAt: '2026-12-30T00:00:00Z', changes: [{ id: 'editor', action: 'remove' }] }
+  const CAP = 'POST chat-cards/capability'
+  const older = await read(computer({ [CAP]: [403, { detail: 'Change agents on that computer' }] }).agentChanges.preview(plan))
+  assert.deepEqual([older.phase, older.error.local, older.error.unreached], ['failed', true, undefined])
+
+  for (const code of ['remote_access_needed', 'computer_offline']) {
+    const blocked = await read(computer({ [CAP]: said(DOOR, code) }).agentChanges.preview(plan))
+    assert.deepEqual([blocked.phase, blocked.error.cause, blocked.error.unreached, blocked.error.local], ['failed', DOOR[code][1], true, undefined], code)
+    assert.deepEqual(
+      await failure(computer({ [CAP]: said(DOOR, code) }).agentChanges.decide(plan, { editor: 'v1' })),
+      { message: DOOR[code][1], cause: DOOR[code][1], unreached: true },
+      code,
+    )
+  }
+  for (const [, answer] of UNHEARD.slice(0, 4)) {
+    const lost = await failure(computer({ [CAP]: answer }).agentChanges.decide(plan, { editor: 'v1' }))
+    assert.deepEqual([lost.cause, lost.unreached], [undefined, undefined])
+  }
 })
 
 test('a card offers what that computer has, and never asks this one', async () => {

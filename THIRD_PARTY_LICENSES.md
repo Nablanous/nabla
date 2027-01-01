@@ -325,6 +325,9 @@ The agent, bot, model-provider and model logos of the web UI, and the marks of t
 license and the terms are in [`frontend/src/assets/agent-logos/MANIFEST.md`](frontend/src/assets/agent-logos/MANIFEST.md) (machine-readable twin `MANIFEST.json`, checked by
 `tests/governance/test_agent_logos.py`). What was copied, and under which license:
 
+- **TypeSafe AI** (MIT, Copyright (c) 2026 TypeSafe AI). The unmodified [light](https://github.com/typesafe-ai/n8n-nodes-typesafe-ai/blob/ee25052e4ea5d0c25bd7a598f0a495812f0d2e62/nodes/TypeSafeAi/typeSafeAi.svg) and [dark](https://github.com/typesafe-ai/n8n-nodes-typesafe-ai/blob/ee25052e4ea5d0c25bd7a598f0a495812f0d2e62/nodes/TypeSafeAi/typeSafeAi.dark.svg) marks from `typesafe-ai/n8n-nodes-typesafe-ai` are `image/typesafe-light.svg` and `image/typesafe-dark.svg`. The MIT text below applies.
+- **Artificial Analysis**. The [official symbol](https://artificialanalysis.ai/img/brand-kit/icon.svg) is `image/artificial-analysis.svg`, used unchanged to identify the service under the [brand kit guidelines](https://artificialanalysis.ai/brand-kit/).
+- **Perplexity**. [The mark](https://github.com/simple-icons/simple-icons/blob/16.35.0/icons/perplexity.svg) is `mark/perplexity.svg` from Simple Icons 16.35.0, CC0-1.0, with no separate license entry.
 - **Simple Icons 16.35.0** (CC0-1.0) — `mark/{claude,claude-code,mistral,qwen,cursor,opencode,ollama,openrouter,copilot,cline,trae,pi}.svg`, byte for byte from the `simple-icons` npm
   package (integrity `sha512-TCfl/2+GTrx0nCo4pEWGvxhOb8c6NsqOU1OpwjtF4lwJAthB8IYVD0fuIMjLMg6JFuG1YBO0t1iETQqJLqkoJA==`) and checked against
   https://github.com/simple-icons/simple-icons/tree/16.35.0. CC0 asks for no notice and is recorded for traceability, with one exception: `mark/copilot.svg` (`githubcopilot`) is GitHub's own
@@ -718,6 +721,7 @@ Copyright (c) 2026 OpenClaw Foundation
 Copyright (c) 2025 Mario Zechner
 Copyright (c) 2025-2026 Can Bölük
 Copyright (c) 2026 Stencil Labs, Inc.
+Copyright (c) 2026 TypeSafe AI
 Copyright (c) 2026 GitHub Inc.
 Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
 
@@ -900,6 +904,7 @@ directly from the monorepo as well as `--fork`/`--clone`), and `desktop/scripts/
 - Studied for behavior only, nothing copied: the `PATH` of a Mac app opened from Finder (D832): `packages/shared/src/shell.ts` and `apps/server/src/os-jank.ts` of https://github.com/pingdotgg/t3code (MIT, Copyright (c) 2026 T3 Tools Inc.): asking the login shell once with a time limit, telling its answer from what startup files print, and carrying `__MISE_DIFF` and `JAVA_HOME` along with `PATH`. Independently written in Python in `backend/hostpath.py`. No upstream code was copied.
 - Upstream backports into `runtime/` under the same MIT License (`LICENSE` at each commit checked identical to `runtime/LICENSE`, Copyright (c) 2026 T3 Tools Inc., tracked per file in `runtime/FORK_PATCHES.md`):
   - `c3853775447b466b402f38452ce81bcb1617e491` (https://github.com/pingdotgg/t3code, PR #40316, "fix(server): slash commands sent during a turn wait instead of steering"): `isSlashCommand`, `resolveMessageDispatch`, orchestrator steering/promotion/edit guards, `QueuedRunsControl` tooltip copy, composer user docs, and accompanying tests.
+  - `d367c452072ab371f2734c9ec26d221a80097b0e` (https://github.com/pingdotgg/t3code, PR #69525): preserve the current queued edit in `queuedRunEdit`, `ChatView`, `QueuedRunsControl`, `useQueuedRunEdit`, and the phone app (`mobile/app/src/features/threads/ThreadQueueControl.tsx`, `threadQueueControlPresentation.ts`, `mobile/app/src/state/queued-run-edit.ts`), with accompanying web, shared, and mobile tests.
 - Non-permissive packages shipped in the engine bundle require a recorded owner decision in `desktop/notice-texts/manifest.json` before a release build (`--strict`) includes them. `@cursor/sdk`, `@cursor/sdk-win32-x64`, `@cursor/sdk-linux-x64`, and `heic-to` were removed from the shipped engine (D666, D683); the remaining items are:
 
 | Package | Version | Stated terms | Where it ships |

@@ -81,6 +81,8 @@ const SLOTS = Object.freeze({
     inbox: null, SessionMessages: null, OrgMessageStatusRow: null, TaskBoard: null, ClaimChip: null, ClaimField: null,
     // `ProjectShare`(조직 프로젝트 머리의 Copy invite link · Share 창, Room.jsx - `{ model, project }`, D747). 그 조직의 초대 자격이 없으면 스스로 아무것도 그리지 않는다
     ProjectShare: null,
+    // 한가한 시간 읽어두기용 팀·원격 조직 도우미(D927)
+    readAhead: null,
   }),
 })
 

@@ -139,7 +139,7 @@ const agentTexts = (copy: InlineCardCopy, agent: NewAgentPlan): ReadonlyArray<In
   { title: agent.id, text: agent.description },
   {
     title: copy.permissions,
-    text: [copy.access[agent.access ?? "read"], ...(agent.delegatable ? [copy.delegatable] : [])],
+    text: [copy.access[agent.access ?? "read"]],
   },
   { title: copy.instructions, text: agent.instructions },
 ];
@@ -211,7 +211,7 @@ function usePlacement(
   }
   const placed = resolveAgentPlacement(
     bases.data.filter(({ kind }) => kind !== "api"),
-    { model: suggestion.model, delegatable: agent.delegatable },
+    { model: suggestion.model },
     proposal.chatModel,
   );
   if (!placed.ok) {

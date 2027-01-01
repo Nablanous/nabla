@@ -16,7 +16,7 @@ CLI 는 `backend/chat_engine_cli.py` 가 잇는다. 거절 · 오류 문장은 �
   `inherit` 가 아니면 엔진이 그 층을 걷어 낼 수 없어 지원하지 않는 칸으로 거절한다.
 - **칸을 조용히 버리지 않는다.** 엔진이 이 단계에서 싣지 못하는 칸(MCP 서버 · 번들 · raw · 폴백 모델 · 동적 워크플로 켬 · v2 의 도구 규칙 · 훅 …)을
   가진 편은 `unsupported_fields` 로 거절한다 — `agent_specs.run_refusal` 과 같은 원칙이다(켜진 칸을 버리고 돌지 않는다).
-- **켜짐 · 위임 · 기반 · 상한(5).** 사람이 켜는 "Use in chat" 스위치(`enabled`)와 위임 허용(`delegatable`, 기본 꺼짐 — D648 4)은
+- **켜짐 · 기반 · 상한.** 사람이 켜는 "Use in chat" 스위치(`enabled`)는
   `config/engine-agents.json` 에 산다(이 PC 의 사실이라 `/config/` — gitignore). Agent Hub 에서 만든 v1 편의 기반 등록(`base_agent`)과 권한 상한
   (`ceiling`)도 같은 자리다 — v1 편은 `harness.permission`(v2 칸)을 가질 수 없고, 계정 폴더(D173)를 추적되는 로스터 파일에 적지 않는다.
 - **오버레이(4.2).** soul(`registry/souls/<이름>`, 8000자 상한) 다음 에이전트 스킬(`prompt_composer.skill_plan` 의 합산 상한)이고 절 제목은
@@ -34,6 +34,7 @@ CLI 는 `backend/chat_engine_cli.py` 가 잇는다. 거절 · 오류 문장은 �
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -287,9 +288,11 @@ def settings_path() -> Path:
 
 
 def _clean_setting(row: Any) -> dict[str, Any]:
-    """한 에이전트의 설정 - 꼴이 틀린 칸은 버린다(넓히는 쪽으로 읽지 않는다: 켜짐 · 위임은 정확히 참일 때만 참)."""
+    """한 에이전트의 설정. 옛 위임 값은 다른 설정을 고칠 때 보존만 한다(D929)."""
     row = row if isinstance(row, dict) else {}
-    out: dict[str, Any] = {"enabled": row.get("enabled") is True, "delegatable": row.get("delegatable") is True}
+    out: dict[str, Any] = {"enabled": row.get("enabled") is True}
+    if isinstance(row.get("delegatable"), bool):
+        out["delegatable"] = row["delegatable"]
     if row.get("ceiling") in CEILINGS:
         out["ceiling"] = row["ceiling"]
     if row.get("runtime_mode_ceiling") in RUNTIME_MODES:
@@ -352,7 +355,7 @@ _UNSET = object()
 
 
 #: 설계 어시스턴트(D650) · 팀의 줄 없는 판 - `Use in chat` 의 기본이 켬이다(특화 에이전트는 꺼짐)
-ASSISTANT_DEFAULTS = {"enabled": True, "delegatable": False}
+ASSISTANT_DEFAULTS = {"enabled": True}
 
 _settings_held = threading.local()
 
@@ -385,7 +388,7 @@ def write_setting(agent_id: str, *, enabled: Any = _UNSET, delegatable: Any = _U
     with settings_lock():
         current, problem = settings_state()
         _require_readable(problem)
-        row = dict(current.get(agent_id) or {"enabled": False, "delegatable": False, **(missing or {})})
+        row = dict(current.get(agent_id) or {"enabled": False, **(missing or {})})
         for key, value in (("enabled", enabled), ("delegatable", delegatable), ("ceiling", ceiling),
                            ("runtime_mode_ceiling", runtime_mode_ceiling), ("base_agent", base_agent)):
             if value is _UNSET:
@@ -533,7 +536,7 @@ def _base_of(doc: dict[str, Any], setting: dict[str, Any]) -> tuple[Optional[dic
     base_id = setting.get("base_agent")
     if not base_id:
         return doc, None
-    base = roster.get_agent(base_id)
+    base = roster.agent_in_scope(base_id)
     if base is None or roster.agent_class(base) != roster.BASE:
         return None, _refusal("unsupported_base", "The installed agent this agent was built on is gone. Build the agent again in Agent Hub.")
     if base.get("enabled") is False:
@@ -829,6 +832,12 @@ def redact_secrets(text: str) -> str:
     return _KEY_VALUE.sub(lambda match: match.group(1) + REDACTED, out)
 
 
+@functools.lru_cache(maxsize=256)
+def _redacted_instructions(text: str) -> str:
+    """지침의 비밀 꼴을 가린다. 고치지 않은 에이전트의 지침은 늘 같은 글이라, 목록을 지을 때마다 다시 훑지 않는다."""
+    return redact_secrets(text)
+
+
 def _takes(row: dict[str, Any]) -> str:
     """코드로 만든 도구가 받는 것 - 정의를 읽지 않고도 바로 부르게 한다."""
     if not row.get("inputs"):
@@ -842,7 +851,7 @@ def _instructions(item: EngineAgent) -> str:
     from backend.executor import prompt_composer
 
     if item.assistant is not None:
-        return redact_secrets(str(item.assistant.instructions or "").strip())
+        return _redacted_instructions(str(item.assistant.instructions or "").strip())
     parts: list[str] = []
     soul = _soul_text(item.soul)
     if soul:
@@ -863,7 +872,7 @@ def _instructions(item: EngineAgent) -> str:
         from backend import chat_engine_leads
 
         parts += chat_engine_leads.instruction_parts(item.team)
-    return redact_secrets("\n\n".join(parts).strip())
+    return _redacted_instructions("\n\n".join(parts).strip())
 
 
 def _build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[str, Any]]) -> EngineAgent:
@@ -928,8 +937,8 @@ def _build(doc: dict[str, Any], setting: dict[str, Any], rows: dict[str, dict[st
         "baseDriver": driver, "homePath": home, "model": model, "modelLabel": None, "allowedModels": [model] if model else [], "effort": effort,
         "runtimeModeCeiling": _runtime_mode_ceiling_of(ceiling, setting),
         "memoryReadOnly": _memory_read_only(ceiling),
-        # 사람의 API 키로 도는 하네스의 편은 저장된 스위치와 상관없이 다른 에이전트의 일을 받지 않는다
-        "delegatable": setting.get("delegatable") is True and not chat_harness_agents.on_your_key(on_harness),
+        # 옛 엔진도 읽는 결과다. 사람의 API 키를 쓰는 하네스에는 맡기지 않는다(D880).
+        "delegatable": refusal is None and not chat_harness_agents.on_your_key(on_harness),
         "enabled": enabled, "builtIn": False, "revision": 0, "refusal": refusal,
         **(chat_harness_agents.fields(on_harness, row, model) if on_harness is not None else {}),
     }
@@ -1041,14 +1050,21 @@ def _fingerprint(item: EngineAgent) -> str:
 
 
 @read_scope.scoped
-def engine_agents() -> list[EngineAgent]:
+def engine_agents(*, include_teams: bool = True) -> list[EngineAgent]:
     """특화 에이전트 전부 - 설치된 설계 어시스턴트(D650)가 맨 앞이고, 로스터의 커스텀 편(v1 · v2)마다 한 줄, 로스터 순서 그대로. 같은 instance id 로 접히는
     편들은 모두 거절한다(어느 편의 것인지 모호한 이름을 등록하지 않는다). 판(`revision`)은 그 줄의 지문에서 짓는 정수다(53비트 안 - 엔진의 JSON 수에 그대로 담긴다).
-    요청 범위(`read_scope`) 안에서는 한 번만 짓는다 - 에이전트마다 `find` 를 부르는 읽기가 이 목록을 에이전트 수만큼 다시 짓지 않게. 줄은 나눠 쓰니 읽기만 한다."""
-    return list(read_scope.once(("chat_engine.engine_agents", str(storage.root()), roster._STRICT_IO.get()), _all_agents))
+    요청 범위(`read_scope`) 안에서는 한 번만 짓는다 - 에이전트마다 `find` 를 부르는 읽기가 이 목록을 에이전트 수만큼 다시 짓지 않게. 줄은 나눠 쓰니 읽기만 한다.
+    `include_teams=False` 는 팀 줄을 버리는 화면(`away_agents._hub_cards`)이 저장된 팀의 엔진 행을 짓지 않게 건너뛴다(D927)."""
+    items, _ = _agents_and_stand_ins(include_teams=include_teams)
+    return list(items)
 
 
-def _all_agents() -> list[EngineAgent]:
+def _agents_and_stand_ins(*, include_teams: bool = True) -> tuple[list[EngineAgent], dict[str, dict[str, Any]]]:
+    key = ("chat_engine.engine_agents", str(storage.root()), roster._STRICT_IO.get(), include_teams)
+    return read_scope.once(key, lambda: _all_agents(include_teams=include_teams))
+
+
+def _all_agents(*, include_teams: bool = True) -> tuple[list[EngineAgent], dict[str, dict[str, Any]]]:
     from backend import chat_next_plan
 
     settings, problem = settings_state()
@@ -1069,10 +1085,20 @@ def _all_agents() -> list[EngineAgent]:
         out.append(item)
     from backend import chat_engine_leads
 
-    out += chat_engine_leads.team_items(settings, rows, problem, specialized=[item for item in out if item.assistant is None], standing=standing)
+    if include_teams:
+        out += chat_engine_leads.team_items(settings, rows, problem, specialized=[item for item in out if item.assistant is None], standing=standing)
     taken: dict[str, list[EngineAgent]] = {}
     for item in out:
         taken.setdefault(item.summary["instanceId"], []).append(item)
+    team_prefix = NABLA_INSTANCE_PREFIX + chat_engine_leads.TEAM_AGENT_PREFIX
+    if not include_teams and any(iid.startswith(team_prefix) for iid in taken):
+        # 특화 에이전트 id 가 우연히 저장된 팀 줄의 instance id 와 겹칠 때만 팀 id 를 대조한다(D927)
+        team_iids = {instance_id(aid) for aid in chat_engine_leads.team_ids()}
+        for iid, same in taken.items():
+            if iid in team_iids:
+                for item in same:
+                    item.structural = _refusal("instance_conflict", "Another agent maps to the same chat instance id. Rename one of them.")
+                    item.summary["refusal"] = item.structural
     for same in taken.values():
         if len(same) > 1:
             for item in same:
@@ -1087,11 +1113,13 @@ def _all_agents() -> list[EngineAgent]:
             item.apps = chat_engine_apps.live_apps(item.agent_id, chat_engine_apps.access_of(item.ceiling))
         if item.summary["baseDriver"] == chat_local_agents.DRIVER:
             chat_local_agents.attach(item)
-        if item.refusal is None:
+        if item.refusal is not None:
+            item.summary["delegatable"] = False
+        else:
             item.instructions = _instructions(item)
         item.summary["accountVersion"] = account_version(item.agent_id, item.summary["baseDriver"], item.account_id, item.summary["homePath"])
         item.summary["revision"] = int(_fingerprint(item)[:13], 16)
-    return out
+    return out, standing
 
 
 def connection_refusal(item: EngineAgent, conn_id: Optional[str]) -> Optional[dict[str, str]]:
@@ -1120,6 +1148,18 @@ def _hidden_from(item: EngineAgent, scope: Optional[frozenset[str]]) -> bool:
     return scope is not None and item.team is not None and item.team["teamId"] not in scope
 
 
+_last_stand_ins: Optional[tuple[Path, dict[str, dict[str, Any]]]] = None
+
+
+def refresh_stand_ins() -> None:
+    """마지막 4.1 답과 달라졌으면 보내기 전에 엔진이 다시 읽게 한다. 엔진이 되물을 때까지 저장소 잠금을 쥐지 않는다."""
+    from backend import chat_engines, chat_next_plan
+
+    last = _last_stand_ins
+    if last is not None and last[0] == storage.root() and last[1] != chat_next_plan.standing():
+        chat_engines.tell_engine()
+
+
 @read_scope.scoped
 def listing(items: Optional[list[EngineAgent]] = None, *, conn_id: Optional[str] = None) -> dict[str, Any]:
     """계약 4.1 의 답 - `{revision, agents, installed, connectable}`. 맨 위 판은 줄마다의 (id, 판) 목록과 나머지 두 칸의 지문이라 어느 줄이 바뀌어도 바뀐다. `conn_id` 가 Nabla
@@ -1128,7 +1168,13 @@ def listing(items: Optional[list[EngineAgent]] = None, *, conn_id: Optional[str]
     `connectable` 은 연결 카드(`nabla_build_provider`)가 받을 수 있는 이름이다(D880) - 그 카드는 Nabla 의 채팅에만 서므로 다른 연결에는 비어 있다."""
     from backend import agent_catalog, chat_engines
 
-    items = engine_agents() if items is None else items
+    global _last_stand_ins
+    snapshot = None
+    if items is None:
+        items, standing = _agents_and_stand_ins()
+        if conn_id == CONNECTION_ID:
+            # 목록을 짓는 사이에도 대역이 끝날 수 있어, 이 답에 쓴 줄을 그대로 기억한다.
+            snapshot = (storage.root(), standing)
     scope = _team_scope(conn_id)
     agents = []
     for item in items:
@@ -1138,12 +1184,15 @@ def listing(items: Optional[list[EngineAgent]] = None, *, conn_id: Optional[str]
         refused = connection_refusal(item, conn_id) if row["refusal"] is None else None
         if refused is not None:
             row["refusal"] = refused
+            row["delegatable"] = False
             row["revision"] = int(_fingerprint(replace(item, summary=row))[:13], 16)
         agents.append(row)
     installed = chat_engines.chat_installed()
     rest = {"installed": installed, "connectable": [] if conn_id and conn_id != CONNECTION_ID else agent_catalog.connectable(installed)}
     data = json.dumps({"agents": [[a["agentId"], a["revision"]] for a in agents], **rest},
                       sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    if snapshot is not None:
+        _last_stand_ins = snapshot
     return {"revision": hashlib.sha256(data.encode("utf-8")).hexdigest()[:16], "agents": agents, **rest}
 
 
@@ -1176,6 +1225,9 @@ def _owner_extras(item: EngineAgent, settings: dict[str, dict[str, Any]]) -> dic
     elif getattr(item.assistant, "model_label", None):
         # 공급자가 고정한 모델의 화면 이름(D673) - 엔진 쪽 모델 이름(`model`)은 Codex 에 주는 이름이라 사람에게 보이지 않는다
         extra["modelLabel"] = str(item.assistant.model_label)
+    prov = item.doc.get("provenance") if isinstance(item.doc.get("provenance"), dict) else {}
+    if isinstance(prov.get("created_by"), dict):
+        extra["createdBy"] = prov["created_by"]
     return extra
 
 
@@ -2130,6 +2182,8 @@ def _guide_marks() -> tuple[tuple[str, str, Any], ...]:
 
     lazy = optional_modules.lazy
     return (
+        ("{decision_providers}", "backend.decision_providers", lambda: ", ".join(
+            f"{p.name} (`{name}`, `{p.model}`)" for name, p in lazy("backend.decision_providers").PROVIDERS.items())),
         ("{fields}", "backend.selection", lambda: lazy("backend.selection.building").field_names()),
         ("{kinds}", "backend.expertise", lambda: lazy("backend.expertise.needs").kinds()),
         ("{shapes}", "backend.expertise", lambda: lazy("backend.expertise.ways").kinds()),
@@ -2307,6 +2361,8 @@ def tools_save(body: Any) -> dict[str, Any]:
         return {"problems": studio_tools.check_payload({key: value for key, value in body.items() if key not in ("check", "agentId", "instanceId", "threadId")})}
     _, author, payload = _library_caller(body)
     try:
+        if payload.get("operation") == "decision":
+            raise _invalid("Create or edit decision tools in Studio")
         if payload.get("operation") == "script" and not studio_tools.keeps_code(payload):
             raise _invalid("Only the person can save new code. Show it to them with nabla_build_tools")
         saved = studio_tools.save_payload(payload, author)
@@ -2338,7 +2394,16 @@ def tools_call(body: Any, *, conn_id: str) -> dict[str, Any]:
         request = studio_tools.ToolCall.model_validate(payload)
         row = tools_read(ident)
         if row["operation"] != "mcp":
-            return {**studio_tools.call(ident, request), "studioTool": row["name"]}
+            allowed = conn_id == CONNECTION_ID and not read_only and (item is None or memory_keys.access_for_permission(item.ceiling) != "read")
+            if row["operation"] == "decision":
+                if not allowed:
+                    raise EngineError(403, "denied", "This session cannot use a decision budget")
+                if not request.baseVersion:
+                    request.baseVersion = row["version"]
+            result = studio_tools.call(ident, request, allow_decision=allowed and row["operation"] == "decision")
+            if row["operation"] == "decision":
+                result["output"] = json.dumps(result["output"], ensure_ascii=False)
+            return {**result, "studioTool": row["name"]}
         # 읽기 전용 대화에서는 바깥에 무엇을 할지 모르는 MCP 툴만 막는다 - 나머지 연산은 아무것도 바꾸지 않는다
         if read_only or (item is not None and memory_keys.access_for_permission(item.ceiling) == "read"):
             raise EngineError(403, "denied", "Read-only and Plan sessions cannot run MCP tools")
@@ -3604,14 +3669,15 @@ def embed_url(thread_id: Optional[str] = None, *, remote: bool = False, page: Op
 def set_switches(agent_id: str, body: Any) -> dict[str, Any]:
     """`PUT /api/engine/agents/{agentId}` - 프로필, `{localModel}`(이 PC 의 모델로 도는 편의 모델 바꾸기), `{tools}`(그 편에 붙은 Studio 도구의 온 목록),
     `{baseAgent, model?, effort?, permissionCeiling?, runtimeModeCeiling?}`(다른 계정이나 다른 회사로 옮기기, `agent_moves`) 또는
-    `{enabled?, delegatable?, permissionCeiling?, runtimeModeCeiling?}`.
+    `{enabled?, permissionCeiling?, runtimeModeCeiling?}`.
     켜기로 풀리지 않는 거절이 있는 편은 켤 수 없다(409, 까닭을 말한다). 끄기는 언제든 된다."""
     from backend import chat_local_agents, repository_edit
 
     body = _object(body)
-    allowed = {"enabled", "delegatable", "permissionCeiling", "runtimeModeCeiling", "library", "localModel", "tools", "baseAgent", "model", "effort"} | builder_templates.PROFILE_KEYS
-    if not body or set(body) - allowed:
-        raise _invalid("Send enabled, delegatable, permissionCeiling, runtimeModeCeiling, baseAgent, localModel, tools, profileIcon, profileColor or profileHead")
+    allowed = {"enabled", "permissionCeiling", "runtimeModeCeiling", "library", "localModel", "tools", "baseAgent", "model", "effort"} | builder_templates.PROFILE_KEYS
+    # 옛 앱이 보내는 불리언은 호환용이다. 저장하지 않고 실제 상태를 돌려준다.
+    if not body or set(body) - allowed - {"delegatable"}:
+        raise _invalid("Send enabled, permissionCeiling, runtimeModeCeiling, baseAgent, localModel, tools, profileIcon, profileColor or profileHead")
     if ("localModel" in body or "tools" in body) and len(body) > 1:
         raise _invalid("Change the model or the tools separately from other settings")
     if "baseAgent" in body and set(body) - {"baseAgent", "model", "effort", "permissionCeiling", "runtimeModeCeiling"}:
@@ -3620,7 +3686,7 @@ def set_switches(agent_id: str, body: Any) -> dict[str, Any]:
         raise _invalid("Send model and effort together with baseAgent")
     for flag in ("enabled", "delegatable"):
         if flag in body and not isinstance(body[flag], bool):
-            raise _invalid("Send enabled and/or delegatable as true or false")
+            raise _invalid(f"Send {flag} as true or false")
     if "permissionCeiling" in body and body["permissionCeiling"] not in CEILINGS:
         raise _invalid("permissionCeiling must be plan, research, edits or full")
     if "runtimeModeCeiling" in body and body["runtimeModeCeiling"] not in RUNTIME_MODES:
@@ -3734,8 +3800,9 @@ def _set_switches(agent_id: str, body: dict[str, Any], found: Optional[dict[str,
     patch: dict[str, Any] = {}
     if "enabled" in body:
         patch["enabled"] = body["enabled"]
-    if "delegatable" in body:
-        patch["delegatable"] = body["delegatable"]
+    if set(body) == {"delegatable"}:
+        settings_writable()
+        return owner_view(agent_id)
     if "permissionCeiling" in body or "runtimeModeCeiling" in body:
         resolved_ceiling, resolved_mode = _resolve_ceiling_pair(body.get("permissionCeiling"), body.get("runtimeModeCeiling"))
         patch["ceiling"] = resolved_ceiling
@@ -3779,7 +3846,7 @@ def _check_studio_ids(ids: list[str], mcp_ids: list[str]) -> None:
         raise _invalid("Choose up to six Studio tools and sixteen distinct tools and MCP servers in total")
 
 
-_CREATE_KEYS = {"id", "name", "description", "baseAgent", "localModel", "model", "effort", "instructions", "skills", "mcp", "permissionCeiling", "runtimeModeCeiling", "delegatable", "studioTools", "studioToolIds", "newSkills", "newTools"} | builder_templates.PROFILE_KEYS
+_CREATE_KEYS = {"id", "name", "description", "baseAgent", "localModel", "model", "effort", "instructions", "skills", "mcp", "permissionCeiling", "runtimeModeCeiling", "studioTools", "studioToolIds", "newSkills", "newTools"} | builder_templates.PROFILE_KEYS
 
 
 def create_agent(body: Any) -> dict[str, Any]:
@@ -3787,11 +3854,17 @@ def create_agent(body: Any) -> dict[str, Any]:
     return owner_view(save_new_agent(body))
 
 
-def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable[[str], None]] = None) -> str:
+def save_new_agent(
+    body: Any,
+    *,
+    enabled: bool = True,
+    record: Optional[Callable[[str], None]] = None,
+    created_by: Optional[dict[str, str]] = None,
+) -> str:
     """특화 에이전트를 새로 쓰고 그 id 를 돌려준다. v1 커스텀 로스터 편(출처 `Agent Hub` · `made_as: custom` · `harness_mode: inherit`)과
     지시문이 있으면 `registry/souls/<id>.md`(없으면 soul 이 없다, D699 2), 고른 기반 등록 · 상한 · 켜짐(`enabled: true`)을 쓴다. 검증은 `roster.save_agent` 의 `roster.validate_agent` 와 스킬 · 카탈로그 검사를 지난다.
     기반 등록 대신 `localModel`(`ollama:<모델>` · `labs:<끝점>`)을 고르면 이 PC 의 그 모델로 도는 편을 만들고, 그 모델의 행도 같은 id 로 쓴다(`chat_local_agents`, D768).
-    한 `repository_edit.transaction` 안에서 soul → 꺼진 설정 줄(기반 · 상한 · 위임) → 모델 행 → 로스터 편 → 켜기 차례로 쓰고, 어느 쓰기가 실패하면 이 요청이 쓴 것을 거꾸로 걷는다
+    한 `repository_edit.transaction` 안에서 soul → 꺼진 설정 줄(기반 · 상한) → 모델 행 → 로스터 편 → 켜기 차례로 쓰고, 어느 쓰기가 실패하면 이 요청이 쓴 것을 거꾸로 걷는다
     (저장소 · 잠금 실패는 503, 거절된 문서는 400). 걷지 못한 것이 있으면 503 이 그렇다고 말한다. 앞선 실패가 남긴 같은 글의 soul 은 다른 쓰임이 부르지 않을 때만 같은 id 의 다시 만들기가 잇는다(`_leftover_soul`).
     `enabled=False` 는 비서가 만드는 길의 꺼진 채 만들기다(D754). Chat 스위치만 두지 않고 로스터의 `enabled` 도 끈다 - 줄이 없으면 켜진 것으로 읽는 곳(목록 · 맡기기 · 팀)이
     이 칸을 읽는다. 둘 다 사람이 Agent Hub 에서 켤 때 켜진다(`_set_switches`). `record(id)` 는 마지막에 부르는 곁 기록(호스트의 주인 기록)이고, 실패하면 쓴 것을 모두 걷는다.
@@ -3799,8 +3872,8 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
     from backend import agent_pictures, agent_specs, chat_harness_agents, chat_local_agents, repository_edit, safepath, studio_tools
 
     body = _object(body)
-    if set(body) - _CREATE_KEYS:
-        raise _invalid("An agent holds id, name, description, baseAgent, localModel, model, effort, instructions, skills, mcp, permissionCeiling, runtimeModeCeiling, delegatable, profileIcon, profileColor, profileHead, newSkills, newTools, studioToolIds and studioTools")
+    if set(body) - _CREATE_KEYS - {"delegatable"}:    # 옛 앱의 입력은 모양과 사람 전용 제약만 확인한다
+        raise _invalid("An agent holds id, name, description, baseAgent, localModel, model, effort, instructions, skills, mcp, permissionCeiling, runtimeModeCeiling, profileIcon, profileColor, profileHead, newSkills, newTools, studioToolIds and studioTools")
     body, found = chat_local_agents.prepare(body) if "localModel" in body else (chat_harness_agents.prepare(body), None)
     name = body.get("name")
     if not isinstance(name, str) or not roster.visible_name(name) or len(name.strip()) > 80 or "\n" in name:
@@ -3906,7 +3979,8 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
                **(chat_local_agents.definition(model_row) if model_row is not None else shape), "harness": harness,
                "source": roster.USER_SOURCE,
                "provenance": {"source": "form", "imported_at": datetime.now().isoformat(timespec="seconds"), "origin": "Agent Hub",
-                              "checksum": None, "made_as": roster.CUSTOM}}
+                              "checksum": None, "made_as": roster.CUSTOM,
+                              **({"created_by": dict(created_by)} if isinstance(created_by, dict) else {})}}
         doc.update(profile)
         if not enabled:
             doc["enabled"] = False                               # 로스터의 상태 칸이다 - 정의 파일은 사람이 만든 편과 같다(`roster._save_roster`)
@@ -3920,7 +3994,7 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
                 if model_row is None:
                     _check_model_choice(doc, model, effort)
                 settings_writable()                              # 읽을 수 없는 설정 파일이면 아무것도 쓰기 전에 409 다
-                # 쓰는 차례(R1 P1): soul → 꺼진 설정 줄(기반 계정 · 상한 · 위임) → 로스터 편 → 켜기. 편은 늘 제 계정 · 상한 줄이 먼저 선 뒤에 생기고, 켜짐은 편이 선 뒤에만
+                # 쓰는 차례(R1 P1): soul → 꺼진 설정 줄(기반 계정 · 상한) → 로스터 편 → 켜기. 편은 늘 제 계정 · 상한 줄이 먼저 선 뒤에 생기고, 켜짐은 편이 선 뒤에만
                 # 적힌다 - 어느 자리에서 멈춰도(프로세스가 죽어도) 상한 · 계정 없는 편이나 편 없는 켜진 줄이 남지 않는다. 예외는 쓴 것을 거꾸로 걷는다(`_undo_create`).
                 # 기반 등록(계정 폴더가 사는 곳)은 이 PC 의 설정에 적는다 - 추적되는 로스터 파일에 계정 폴더를 적지 않는다(D173)
                 wrote: list[str] = []
@@ -3929,7 +4003,7 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
                     if soul_text is not None and not leftover:
                         atomic_io.create_text(soul_path, soul_text)  # `_taken` 뒤에 다른 손이 만든 파일은 덮지 않는다(FileExistsError)
                         wrote.append("soul")                         # 이어 쓴 잔여물은 이 요청이 쓴 것이 아니다 - 실패해도 되돌림이 지우지 않는다(A/P3)
-                    write_setting(agent_id, enabled=False, delegatable=delegatable, ceiling=ceiling,
+                    write_setting(agent_id, enabled=False, ceiling=ceiling,
                                   runtime_mode_ceiling=stored_mode_ceiling, base_agent=base_id)
                     wrote.append("setting")
                     if model_row is not None:
@@ -3968,32 +4042,84 @@ def save_new_agent(body: Any, *, enabled: bool = True, record: Optional[Callable
     return agent_id
 
 
-def save_for_review(asked: dict[str, Any], *, record: Optional[Callable[[str], None]] = None) -> tuple[str, str]:
-    """비서가 청한 에이전트(D754)를 꺼진 채 저장한다 → (새 id, 도는 모델 행의 id). 원격 MCP 의 `agent_create`(호스트 · 짝지은 PC)와 엔진의 `engine_agent_create` 제안이
-    함께 쓴다. 사람이 Agent Hub 에서 만드는 문(`save_new_agent`) 그대로이고, 권한 상한은 그 창의 기본값(plan)이다 - 사람이 켜면서 올린다.
-    `asked` 는 도구의 칸(`name` · `description` · `persona` · `base_agent` · `model_id` · `submodel`)이다. 잠깐 읽지 못한 것을 없는 것으로 보지 않고 `OSError` 로 낸다."""
-    from backend import chat_harness_agents, repository_edit
+def describe_base_for(
+    base_id: Any,
+    model_id: Any,
+    submodel: Any = None,
+    *,
+    subscription_only: bool = True,
+) -> dict[str, str]:
+    """`agent_create(turn_on=True)` 가 묻기 전에 기반 · 모델 · 표시 문구를 검증해 푼다."""
+    from backend import chat_harness_agents, task_conditions
+
+    with roster.strict_io():
+        chosen_base, chosen_model_id = base_for(base_id, model_id, subscription_only=subscription_only)
+        body = chat_harness_agents.prepare({"baseAgent": chosen_base, **({"model": submodel} if submodel else {})})
+        _, shape = _cli_shape(body)
+        if submodel:
+            _check_model_choice({"id": "preview", **shape}, body.get("model"), body.get("effort"))
+        base_doc = roster.get_agent(chosen_base) or {}
+        base_name = _text(base_doc.get("name"), 80) or chosen_base
+        resolved_model = str(body.get("model") or task_conditions.model_options(chosen_base)[1] or chosen_model_id)
+        runs_on = f"{base_name} ({resolved_model})" if resolved_model else base_name
+        return {
+            "base_id": chosen_base,
+            "base_name": base_name,
+            "model_id": chosen_model_id,
+            "model": resolved_model,
+            "runs_on": runs_on,
+        }
+
+
+def save_for_review(
+    asked: dict[str, Any],
+    *,
+    record: Optional[Callable[[str], None]] = None,
+    enabled: bool = False,
+    can_edit: bool = False,
+    created_by: Optional[dict[str, str]] = None,
+    subscription_only: bool = False,
+) -> tuple[str, str]:
+    """비서가 청한 에이전트(D754 · D926)를 저장한다 → (새 id, 도는 모델 행의 id). 원격 MCP 의 `agent_create`(호스트 · 짝지은 PC)와 엔진의 `engine_agent_create` 제안이
+    함께 쓴다. 사람이 Agent Hub 에서 만드는 문(`save_new_agent`) 그대로이고, 기본은 꺼진 채 `plan` 상한이다. `enabled=True` 면 사람의 확인(또는 Don't ask) 뒤에
+    켜진 채 저장하며 `can_edit=True` 일 때만 상한을 `edits` 로 둔다. `subscription_only` 면 기반은 설치된 구독 앱뿐이다 - 사람이 켜 보기 전에 도는 편은 쓴 만큼 돈이 나가지 않는다."""
+    from backend import chat_engines, chat_harness_agents, repository_edit
 
     try:
         with roster.strict_io(), repository_edit.transaction():
-            base_id, model_id = base_for(asked.get("base_agent"), asked.get("model_id"))
+            base_id, model_id = base_for(asked.get("base_agent"), asked.get("model_id"), subscription_only=subscription_only)
+            ceiling = "edits" if can_edit else "plan"
             named = (("description", "description"), ("instructions", "persona"), ("model", "submodel"))
-            body = {"name": asked.get("name"), "baseAgent": base_id, **chat_harness_agents.held_access(base_id, "plan"),
-                    **{key: asked[field] for key, field in named if asked.get(field)}}
-            return save_new_agent(body, enabled=False, record=record), model_id
+            body = {
+                "name": asked.get("name"),
+                "baseAgent": base_id,
+                **chat_harness_agents.held_access(base_id, ceiling),
+                **{key: asked[field] for key, field in named if asked.get(field)},
+            }
+            aid = save_new_agent(body, enabled=enabled, record=record, created_by=created_by)
+        if enabled:
+            with suppress(Exception):
+                chat_engines.tell_engine()
+        return aid, model_id
     except repository_edit.DocumentConflict as exc:              # 저장소 잠금 자리를 믿을 수 없다(링크가 든 폴더)
         raise EngineError(409, "conflict", str(exc)) from None
 
 
-def base_for(base_id: Any, model_id: Any) -> tuple[str, str]:
+def base_for(base_id: Any, model_id: Any, *, subscription_only: bool = False) -> tuple[str, str]:
     """(기반, 그 모델 행의 id). 규칙은 `_cli_shape` 하나다 - 기반을 말하지 않았으면 로스터 순서에서 그 규칙을 통과하는 첫 기반이다."""
     wanted = model_id.strip() if isinstance(model_id, str) and model_id.strip() else None
+    subscription_bases = (*build_bases(), *spare_bases())
     if isinstance(base_id, str) and base_id.strip():
-        found = _cli_shape({"baseAgent": base_id.strip()})[1]["engine"]["model_id"]
+        chosen = base_id.strip()
+        if subscription_only and chosen not in subscription_bases:
+            raise _invalid(
+                "Only installed subscription agents (Claude Code, Codex or Antigravity) can be used as a base here"
+            )
+        found = _cli_shape({"baseAgent": chosen})[1]["engine"]["model_id"]
         if wanted not in (None, found):
-            raise _invalid(f"{base_id.strip()} runs on {found}, not {wanted}. Leave the model ID out or choose another installed agent")
-        return base_id.strip(), found
-    for candidate in (*build_bases(), *spare_bases()):
+            raise _invalid(f"{chosen} runs on {found}, not {wanted}. Leave the model ID out or choose another installed agent")
+        return chosen, found
+    for candidate in subscription_bases:
         with suppress(EngineError):
             found = _cli_shape({"baseAgent": candidate})[1]["engine"]["model_id"]
             if wanted in (None, found):
@@ -4118,7 +4244,7 @@ def _written(agent_id: str, soul_path: Path) -> list[Optional[bytes]]:
 def _undo_create(agent_id: str, soul_path: Path, wrote: list[str], made: Optional[list[Optional[bytes]]] = None) -> list[str]:
     """만들기의 되돌림 - 이 요청이 쓴 것(`wrote` - soul · 설정 줄 · 로스터 편)을 거꾸로 걷고, 걷지 못한 것의 이름을 돌려준다. 되돌림의 실패는 삼키지 않는다 - 부른 쪽이
     503 으로 알리고 로그에 남긴다. 남은 soul 은 같은 글의 다시 만들기가 잇고(`_leftover_soul`), 남은 설정 줄은 꺼진 채라 다시 만들기가 네 칸을 모두 다시 적는다.
-    로스터 편이 남으면(걷기가 실패했거나 걷은 뒤에도 파일이 있으면) 설정 줄과 soul 은 걷지 않는다 - 남은 편이 그 둘(계정 · 상한 · 위임이 적힌 꺼진 줄, 편이 부르는
+    로스터 편이 남으면(걷기가 실패했거나 걷은 뒤에도 파일이 있으면) 설정 줄과 soul 은 걷지 않는다 - 남은 편이 그 둘(계정 · 상한이 적힌 꺼진 줄, 편이 부르는
     프롬프트)에 기대므로, 걷으면 프롬프트 없고 계정 · 상한 없는 편이 남는다(#663 재검토 R6-A A2). 503 이 말하는 대로 편은 고른 계정 · 접근으로 꺼진 채 남는다.
     편을 내는 도중에 끊겨 표지가 없어도(R7-A F3) 걷기 전에 편 파일을 찾아본다 - 있거나 찾지 못하면 아무것도 걷지 않고 셋 다 남은 것으로 알린다.
     `made`(`_written` - 다 쓴 뒤의 바이트)와 지금 파일이 다르면 그 사이에 누가 고친 편이다 - 그 사람의 것이라 걷지 않는다."""

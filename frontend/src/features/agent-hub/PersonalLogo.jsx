@@ -8,8 +8,8 @@ import { useState } from 'react'
 import { LogoMark } from '../../components/AgentLogo.jsx'
 import HarnessLogo from '../../components/HarnessLogo.jsx'
 import { logoAsset, resolver } from '../../lib/agentLogos.js'
-import { isCharacter } from '../../lib/botPicture.js'
-import { initials } from '../../lib/personalAgent.js'
+import { isCharacter, pictureUrl } from '../../lib/botPicture.js'
+import { initials, serviceFace } from '../../lib/personalAgent.js'
 
 const a11yOf = (label) => (label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' })
 
@@ -79,4 +79,10 @@ export function PersonalFace({ entry, size = 32 }) {
         : card.face ? <PersonalHarnessFace agentRef={card.face} size={size} /> : <PersonalMonogram name={card.name} size={size} />}
     </OwnPicture>
   )
+}
+
+/** 연결이 고른 사진(주인의 사진, 없으면 봇의 사진)과 서비스만 있는 메시지와 일에도 같은 얼굴을 쓴다. */
+export function AssistantPicture({ assistant: { name, picture, service }, size }) {
+  const card = { name, picture: pictureUrl(picture), face: serviceFace(service) }
+  return <PersonalFace entry={{ card, connectionService: service }} size={size} />
 }

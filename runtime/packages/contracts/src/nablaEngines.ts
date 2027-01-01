@@ -143,12 +143,18 @@ export const NablaEngineUsageLimits = Schema.Struct({
 });
 export type NablaEngineUsageLimits = typeof NablaEngineUsageLimits.Type;
 
+/** Closer cause of an account refusal, when the provider's text tells. */
+export const NablaEngineClosedBecause = Schema.Literals(["plan"]);
+export type NablaEngineClosedBecause = typeof NablaEngineClosedBecause.Type;
+
 /** Why an account takes no work from agents now, for any of its models (D906). */
 export const NablaEngineClosed = Schema.Struct({
   /** `limit`: its plan is used up. `refused`: its provider turned it away at its last run. */
   why: Schema.Literals(["limit", "refused"]),
   /** When it takes work again; null when nothing tells. */
   until: Schema.NullOr(IsoDateTime),
+  /** Closer cause of a refusal, when known. Absent otherwise. */
+  because: Schema.optionalKey(NablaEngineClosedBecause),
 });
 export type NablaEngineClosed = typeof NablaEngineClosed.Type;
 

@@ -14,6 +14,7 @@ import MoreButton from '../../components/layout/MoreButton.jsx'
 import { IconFolder, IconUpload } from '../../components/icons.jsx'
 import { Button, useAsk } from '../../components/ui/index.js'
 import { extensionSlot } from '../../lib/extensions.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { refreshBundles, refreshEvals, refreshSkills, useLiveSkills } from '../../lib/liveData.js'
 import { groupSkillRef, matchesSkill, onlySkills, reasonText } from '../../lib/skills.js'
 import { readStored, writeStored } from '../../lib/storage.js'
@@ -88,7 +89,14 @@ export default function Skills({ active = true, roster = [], selectedItem = null
   const reviewing = mode === 'view' && !shelf.picked && !sel && proposals.rows.length > 0
   // 고른 편이 없으면 첫 스킬이 열려 있다 - 사람이 고르기 전에는 기억하지 않는다
   const shownName = sel || (!shelf.picked && !reviewing && proposals.settled ? skills?.[0]?.name || null : null)
-  const current = detail && detail.name === shownName ? detail : null
+  const skillCacheKey = shownName ? `studio:skill:${shownName}` : ''
+  const current = detail && detail.name === shownName
+    ? detail
+    : (skillCacheKey && lastSeen.has(skillCacheKey) ? { name: shownName, data: lastSeen.peek(skillCacheKey) } : null)
+
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setDetail(null)
+  }), [])
 
   const remember = (name) => { setSel(name); writeStored(SKILL_KEY, name) }
   const toView = () => { setMode('view'); setFocus(null); setConverted(null); setProblem(null) }
@@ -119,16 +127,19 @@ export default function Skills({ active = true, roster = [], selectedItem = null
     remember(null)
   }, [skills, group, groupSettled, sel, mode])
 
-  // 상세 — 열린 편이 바뀌거나 목록을 다시 읽으면(탭에 돌아옴 · 저장 — 붙인 곳이 바뀌었을 수 있다) 다시 읽는다
-  // 묶음 열쇠는 제공자가 읽는다 - 제공자가 없으면 읽지 않고(위 효과가 저장된 열쇠를 지운다) 도서관 라우트로도 보내지 않는다
+  // 상세 — 열린 편이 바뀌거나 목록을 다시 읽으면(탭에 돌아옴 · 저장 — 붙인 곳이 바뀌었을 수 있다) 기억한 답을 먼저 보이고 뒤에서 다시 읽는다(D927)
   useEffect(() => {
     if (!active || !shownName || mode === 'edit') return undefined
-    const read = groupSkillRef(shownName) ? groups.readSkill(shownName) : api.skill(shownName)
-    if (!read) return undefined
+    const read = () => (groupSkillRef(shownName) ? groups.readSkill(shownName) : api.skill(shownName))
+    if (groupSkillRef(shownName) && typeof groups.readSkill !== 'function') return undefined
     let stale = false
-    read
+    const key = `studio:skill:${shownName}`
+    lastSeen.read(key, () => {
+      const p = read()
+      return p || Promise.reject(new Error('unavailable'))
+    }, { scopes: ['local'], force: true })
       .then((data) => { if (!stale) setDetail({ name: shownName, data }) })
-      .catch((err) => { if (!stale) setDetail({ name: shownName, error: studioError(err, { doing: 'open the skill' }) }) })
+      .catch((err) => { if (!stale && err?.message !== 'unavailable') setDetail({ name: shownName, error: studioError(err, { doing: 'open the skill' }) }) })
     return () => { stale = true }
   }, [active, shownName, skills, retry, mode])  // eslint-disable-line react-hooks/exhaustive-deps
 

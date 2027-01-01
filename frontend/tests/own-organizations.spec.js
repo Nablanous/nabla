@@ -573,16 +573,17 @@ test('a computer that is no longer connected is connected from the empty room, a
   expect(laptop.refused).toEqual([])
 })
 
+const teamTarget = (teamId, name) => ({ id: `squad--${teamId}`, kind: 'team', teamId, name, leadName: 'App Lead', driver: 'codex', available: true, accountVersion: 'v1', refusal: null })
+
 test('the agents and teams of my other computer have their own faces in its room', async ({ page }) => {
   // 이 PC 에도 같은 id 의 에이전트가 있고 얼굴이 다르다
   await page.route((url) => url.pathname === '/api/registry/agent-pictures', (route) => route.fulfill({ json: { app_lead: { icon: 'review', color: 'pink', head: 'twin' } } }))
   const card = { name: 'App Lead', description: '', model: 'GPT', effort: 'high', enabled: true, inChat: true, harness_id: 'codex', status: {} }
   const hub = { agents: [{ ...card, id: 'app_lead', picture: { icon: 'compass', color: 'blue', head: 'helmet' } }], teams: [{ name: 'Nabla App', members: [{ agent: 'app_lead' }, { name: 'Claude Code', harness_id: 'claude-code' }] }] }
-  const team = (teamId, name) => ({ id: `team--${teamId}`, kind: 'team', teamId, name, leadName: 'App Lead', driver: 'codex', available: true, accountVersion: 'v1', refusal: null })
   const todo = { ref: 'todo_' + '1'.repeat(32), kind: 'todo', title: 'Try it on a second PC', person: null, state: 'idle', address: null, actions: ['edit'],
     todo: { revision: 'r1', team: { id: 'app', name: 'Nabla App' }, done_when: [], links: [], started: null, done: null, stopped: false } }
   const laptop = computer('dev_laptop', 'Laptop', {
-    targets: [...TARGETS, team('app', 'Nabla App'), team('new', 'Made just now')],
+    targets: [...TARGETS, teamTarget('app', 'Nabla App'), teamTarget('new', 'Made just now')],
     board: board({ todo: [todo] }),
     rooms: { [LAB]: { threads: [
       thread('l-lead', 'Fix the list', { agentId: 'app_lead', agentName: 'App Lead', driver: 'codex' }),
@@ -613,8 +614,147 @@ test('the agents and teams of my other computer have their own faces in its room
   await taskCard(page, todo.ref).getByTestId('board-card-title').click()
   await expect(page.getByRole('dialog').locator('.team-seat .bot-face')).toHaveAttribute('data-face', 'compass blue')
   if (process.env.NABLA_ORG_SHOTS) await page.screenshot({ path: process.env.NABLA_ORG_SHOTS + '/room-todo.png' })
+  await expect(page.getByTestId('todo-team')).toHaveText('Nabla App')
   expect(laptop.asked.filter((key) => key === 'GET /api/agent-hub')).toHaveLength(1)
 })
+
+test('a to-do on my other computer saves, clears and starts with its own team', async ({ page }) => {
+  const app = teamTarget('app', 'Nabla App')
+  const hub = {
+    agents: [{ id: 'app_lead', name: 'App Lead', harness_id: 'codex', picture: { icon: 'compass', color: 'blue', head: 'helmet' } }],
+    teams: [{ name: app.name, members: [{ agent: 'app_lead' }] }],
+  }
+  const row = { ref: 'todo_' + '2'.repeat(32), kind: 'todo', title: 'Check the release notes', state: 'idle', actions: ['edit', 'start', 'finish', 'remove'],
+    todo: { revision: 'r1', team: null, done_when: [], links: [], started: null, done: null, stopped: false } }
+  const path = `/api/organizations/${NIGHT}/projects/${LAB}/todos/${row.ref}`
+  const patches = []
+  const starts = []
+  let release
+  const laptop = computer('dev_laptop', 'Laptop', {
+    targets: [...TARGETS, teamTarget('docs', 'Docs'), app],
+    board: board({ todo: [row] }),
+    async more({ key, body, reply }) {
+      if (key === 'GET /api/agent-hub') await reply(hub)
+      else if (key === `PATCH ${path}`) {
+        patches.push(body())
+        if (patches.length === 3) await new Promise((resolve) => { release = resolve })
+        row.todo.team = body().team === app.teamId ? { id: app.teamId, name: app.name, agent_id: app.id } : null
+        row.todo.revision = 'r' + (patches.length + 1)
+        await reply({ todo: { ...row.todo, id: row.ref, title: row.title } })
+      } else if (key === `POST ${path}/start`) {
+        starts.push(body())
+        await reply({ threadId: 'started' })
+      } else return false
+      return true
+    },
+  })
+  // 이 PC 에서 같은 id 의 다른 팀을 먼저 읽어 둔다.
+  const local = { meta: { id: app.teamId, name: 'Office App' }, graph: { nodes: [{ id: 'lead', kind: 'agent', agent_ref: 'office' }], edges: [] } }
+  await openWith(page, [laptop], { ...OPENED, on: { 'GET /api/structures': () => ({ json: [local] }) } })
+  await railItem(page, 'Agent Hub').click()
+  await expect(page.getByText(local.meta.name, { exact: true }).first()).toBeVisible()
+  await railItem(page, 'Workspace').click()
+  const open = async () => {
+    await room(page).getByTestId('room-view-tasks').click()
+    await taskCard(page, row.ref).getByTestId('board-card-title').click()
+  }
+  await open()
+  const dialog = page.getByTestId('todo-dialog')
+  const team = dialog.getByTestId('todo-team')
+  await expect(team).toHaveText('No team')
+  await team.press('ArrowDown')
+  const option = dialog.getByRole('menuitemradio', { name: app.name })
+  await expect(dialog.getByRole('menuitemradio')).toHaveCount(3)
+  await expect(option.locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await page.keyboard.press('End')
+  await expect(option).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(team).toHaveText(app.name)
+  await expect(team.locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.reload()
+  await railItem(page, 'Workspace').click()
+  await open()
+  await expect(team).toHaveText(app.name)
+  await team.click()
+  await dialog.getByRole('menuitemradio', { name: 'No team' }).click()
+  await expect(team).toHaveText('No team')
+  await expect.poll(() => row.todo.team).toBeNull()
+  await team.click()
+  await option.click()
+  await dialog.getByRole('button', { name: 'Start now' }).click()
+  await expect.poll(() => !!release).toBe(true)
+  expect(starts).toEqual([])
+  release()
+  await expect(dialog).toHaveCount(0)
+  expect(patches).toEqual([{ base_revision: 'r1', team: 'app' }, { base_revision: 'r2', team: null }, { base_revision: 'r3', team: 'app' }])
+  expect(starts).toEqual([{ base_revision: 'r4', agent: { id: app.id, accountVersion: app.accountVersion }, request_id: expect.any(String) }])
+})
+
+for (const width of [1440, 390]) {
+  for (const result of ['teams', 'empty', '503']) {
+    test(`Start now stays in place while my other computer loads teams (${result}, ${width}px)`, async ({ page }) => {
+      const row = { ref: 'todo_' + '1'.repeat(32), kind: 'todo', title: 'Check the release notes', state: 'idle', actions: ['edit', 'start', 'finish', 'remove'],
+        todo: { revision: 'r1', team: null, done_when: [], links: [], started: null, done: null, stopped: false } }
+      const gate = Promise.withResolvers()
+      const laptop = computer('dev_laptop', 'Laptop', {
+        board: board({ todo: [row] }),
+        targets: result === 'teams' ? [...TARGETS, teamTarget('app', 'Nabla App')] : TARGETS,
+        targetsStatus: result === '503' ? 503 : 200,
+        async more({ key }) {
+          if (key === 'GET /api/engine/targets') await gate.promise
+          return false
+        },
+      })
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await openWith(page, [laptop], { ...OPENED, theme: result === 'teams' ? 'light' : 'dark' })
+      if (width === 390) await rows(page).first().click()
+      await room(page).getByTestId('room-view-tasks').click()
+      await taskCard(page, row.ref).getByTestId('board-card-title').click()
+      const dialog = page.getByTestId('todo-dialog')
+      const start = dialog.getByRole('button', { name: 'Start now' })
+      await expect(start).toBeVisible()
+      const before = await start.boundingBox()
+      const heights = await dialog.locator('.skeleton').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
+      gate.resolve()
+      await expect(dialog.getByText('No team', { exact: true })).toBeVisible()
+      await expect(dialog.getByTestId('todo-team')).toHaveCount(result === 'teams' ? 1 : 0)
+      expect(Math.abs((await start.boundingBox()).y - before.y)).toBeLessThan(1)
+      expect(heights).toEqual([32])
+    })
+  }
+}
+
+for (const targetsStatus of [200, 503]) {
+  test(`a to-do on my other computer keeps its team read-only when the team list is ${targetsStatus === 200 ? 'empty' : 'unavailable'}`, async ({ page }) => {
+    const rows = [null, { id: 'app', name: 'Nabla App' }].map((team, i) => ({
+      ref: 'todo_' + String(i + 1).repeat(32), kind: 'todo', title: 'Release ' + i, state: 'idle', actions: ['edit'],
+      todo: { revision: 'r1', team, done_when: [], links: [], started: null, done: null, stopped: false },
+    }))
+    // 입력칸이 읽은 목록이 낡았다. 시작할 수 없는 할 일도 다시 읽고, 실패하면 지난 팀을 고르게 하지 않는다.
+    const laptop = computer('dev_laptop', 'Laptop', { targets: [...TARGETS, teamTarget('app', 'Old name')], board: board({ todo: rows }) })
+    await page.clock.install()
+    await openWith(page, [laptop], OPENED)
+    await room(page).getByTestId('room-agent').click()
+    await expect(page.getByTestId('room-agent-item').filter({ hasText: 'Old name' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await room(page).getByTestId('room-view-tasks').click()
+    Object.assign(laptop, { targets: TARGETS, targetsStatus })
+    await page.clock.fastForward(61_000)
+    const reads = laptop.calls.targets
+    const dialog = page.getByTestId('todo-dialog')
+    for (const row of rows) {
+      await taskCard(page, row.ref).getByTestId('board-card-title').click()
+      await expect(dialog.getByLabel('Title')).toBeEditable()
+      await expect.poll(() => laptop.calls.targets).toBeGreaterThan(reads)
+      await expect(dialog.getByTestId('todo-team')).toHaveCount(0)
+      if (row.todo.team) await expect(dialog).toContainText(row.todo.team.name)
+      else await expect(dialog.getByText('No team', { exact: true })).toBeVisible()
+      await dialog.getByRole('button', { name: 'Close' }).click()
+    }
+  })
+}
 
 test('someone without an organization here opens the ones on another computer from the foot of the list', async ({ page }) => {
   const laptop = computer('dev_laptop', 'Laptop', { connected: false, approve: '4821' })

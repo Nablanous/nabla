@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
 import { fmtRowTime } from '../../lib/format.js'
 import { fullWhen } from '../../lib/fullWhen.js'
-import { newsLine } from '../../lib/inboxNews.js'
+import { earlierReports, newsLine } from '../../lib/inboxNews.js'
 import { Button } from '../ui/index.js'
 
 const SHOWN = 5
@@ -12,14 +12,15 @@ const SHOWN = 5
 export default function EarlierReports({ report, onOpen }) {
   const [rows, setRows] = useState([])
   const [all, setAll] = useState(false)
+  const { id, received_at } = report
   const sender = report.sender.id
   useEffect(() => {
     let stale = false
     api.senderReports(sender).then(({ reports }) => {
-      if (!stale) setRows(reports.slice(reports.findIndex((row) => row.id === report.id) + 1))
+      if (!stale) setRows(earlierReports(reports, { id, received_at }))
     }, () => {})
     return () => { stale = true }
-  }, [report.id, sender])
+  }, [id, received_at, sender])
   if (!rows.length) return null
   // 마지막으로 읽은 소식보다 뒤에 온 것만 굵다 - 그보다 앞의 것은 읽지 않고 지나갔다
   const read = rows.findIndex((row) => row.state !== 'unread')

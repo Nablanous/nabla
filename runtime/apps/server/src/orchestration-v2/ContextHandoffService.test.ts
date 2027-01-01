@@ -2,10 +2,13 @@ import { assert, it } from "@effect/vitest";
 import {
   ContextTransferId,
   MessageId,
+  OrchestrationV2ContextHandoffJson,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
@@ -14,31 +17,19 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
+import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
 
-function importedItem(
-  input:
-    | {
-        readonly role: "user";
-        readonly id: string;
-        readonly text: string;
-        readonly ordinal: number;
-      }
-    | {
-        readonly role: "assistant";
-        readonly id: string;
-        readonly text: string;
-        readonly ordinal: number;
-      },
-): OrchestrationV2TurnItem {
+function turnItemBase(id: string, ordinal: number) {
   const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
-  const base = {
-    id: TurnItemId.make(`turn-item:${input.id}`),
+  return {
+    id: TurnItemId.make(`turn-item:${id}`),
     threadId: ThreadId.make("thread:legacy-context"),
     runId: null,
     nodeId: null,
@@ -46,12 +37,23 @@ function importedItem(
     providerTurnId: null,
     nativeItemRef: null,
     parentItemId: null,
-    ordinal: input.ordinal,
+    ordinal,
     status: "completed" as const,
     title: null,
     startedAt: now,
     completedAt: now,
     updatedAt: now,
+  };
+}
+
+function importedItem(input: {
+  readonly role: "user" | "assistant";
+  readonly id: string;
+  readonly text: string;
+  readonly ordinal: number;
+}): OrchestrationV2TurnItem {
+  const base = {
+    ...turnItemBase(input.id, input.ordinal),
     messageId: MessageId.make(`message:${input.id}`),
     text: input.text,
   };
@@ -157,6 +159,109 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
       assert.include(handoff.summaryText, "User:\n... ");
       assert.include(handoff.summaryText, "LATEST_SINGLE_TOKEN");
       assert.notInclude(handoff.summaryText, "\ufffd");
+    }),
+  );
+});
+
+it.layer(layerTest)("ContextHandoffService provider history", (it) => {
+  const createdAt = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+  const input = {
+    threadId: ThreadId.make("thread:legacy-context"),
+    targetRunId: RunId.make("run:handoff"),
+    transferId: null,
+    fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+    toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+    fromProviderInstanceId: ProviderInstanceId.make("codex"),
+    toProviderInstanceId: ProviderInstanceId.make("claude"),
+    coveredRunOrdinals: { from: 1, to: 1 },
+    createdAt,
+    strategy: "full_thread_summary" as const,
+  };
+
+  it.effect("stores a reply longer than 16,000 bytes and respects a smaller token cap", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const items = [
+        importedItem({ role: "user", id: "goal", text: "x".repeat(4_000), ordinal: 1 }),
+        importedItem({ role: "assistant", id: "reply", text: "x".repeat(20_000), ordinal: 2 }),
+      ];
+      const full = yield* service.prepareProviderHandoff({ ...input, items });
+      assert.equal(full.history?.omittedItems, 0);
+      const small = yield* service.prepareProviderHandoff({ ...input, items, tokenCap: 2_000 });
+      assert.deepEqual(small.history?.omittedItemIds, [items[1]!.id]);
+    }),
+  );
+
+  it.effect("stores only the last 2,000 characters of command output without splitting emoji", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const tail = "x".repeat(1_999);
+      const handoff = yield* service.prepareProviderHandoff({
+        ...input,
+        items: ["a", "😀"].map((prefix, i) => ({
+          ...turnItemBase(`command-${i}`, i + 1),
+          type: "command_execution" as const,
+          input: "check",
+          output: "ignore".repeat(12_000) + prefix + tail,
+          exitCode: 1,
+        })),
+      });
+      const header = "Command: check\nExit code: 1\n[truncated]\n";
+      assert.equal(handoff.history?.messages.length, 2);
+      assert.equal(handoff.history?.messages[0]?.text, header + "a" + tail);
+      assert.equal(handoff.history?.messages[1]?.text, header + tail);
+    }),
+  );
+
+  it.effect("retains prompt provenance through storage and selection at delivery", () =>
+    Effect.gen(function* () {
+      const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+      const terminal = importedItem({
+        role: "user",
+        id: "terminal",
+        text: "t".repeat(2_000),
+        ordinal: 1,
+      });
+      const scheduled = {
+        ...importedItem({ role: "user", id: "routine", text: "s".repeat(2_000), ordinal: 2 }),
+        scheduledTaskId: ScheduledTaskId.make("routine"),
+      };
+      const handoff = yield* service.prepareProviderHandoff({
+        ...input,
+        items: [terminal, scheduled],
+      });
+      const codec = Schema.fromJsonString(OrchestrationV2ContextHandoffJson);
+      const stored = yield* Schema.encodeEffect(codec)(handoff);
+      const restored = yield* Schema.decodeEffect(codec)(stored);
+      assert.deepEqual(
+        restored.history?.messages.map((m) => m.automatedPrompt),
+        [undefined, true],
+      );
+      const result = yield* deliverContextHandoffs({
+        handoffs: [restored],
+        providerThread: {
+          id: input.toProviderThreadId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          providerInstanceId: input.toProviderInstanceId,
+          providerSessionId: null,
+          appThreadId: input.threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: null,
+          lastRunOrdinal: null,
+          handoffIds: [handoff.id],
+          forkedFrom: null,
+          createdAt,
+          updatedAt: createdAt,
+        },
+        budget: 4_000,
+        alreadyDeliveredItemIds: new Set(),
+        persist: () => Effect.void,
+      });
+      assert.include(result.context, "t".repeat(2_000));
+      assert.notInclude(result.context, "s".repeat(2_000));
     }),
   );
 });

@@ -10,7 +10,7 @@ import { api } from '../api.js'
 import { refreshRegistry, refreshUsage, useLiveRegistry, useLiveUsage } from '../lib/liveData.js'
 import { fullWhen } from '../lib/fullWhen.js'
 import { agentOuterName } from '../lib/agentCard.js'
-import { PROBLEM_LABEL, PROVIDERS, accountProblem, accountsOf, failureLabel, groupByVendor, severityOf, spendText, vendorName } from '../lib/usageBar.js'
+import { IDLE_HINT, PROBLEM_LABEL, PROVIDERS, accountProblem, accountsOf, failureLabel, groupByVendor, severityOf, spendText, vendorName } from '../lib/usageBar.js'
 import { IconGauge } from '../components/icons.jsx'
 import StateWord from '../components/StateWord.jsx'
 import ActivityIndicator from '../components/ActivityIndicator.jsx'
@@ -101,9 +101,17 @@ const Notice = ({ children, err = false }) => (
 const ACCOUNT_STATUS = { ok: ['ok', 'Connected'], error: ['err', PROBLEM_LABEL.unavailable], auth_expired: ['warn', PROBLEM_LABEL['login-expired']],
   no_auth: ['warn', PROBLEM_LABEL['not-connected']], no_data: ['unknown', 'No usage data yet'], unavailable: ['warn', PROBLEM_LABEL.unavailable],
   unknown: ['unknown', 'Quota unknown'] }
+const PROBLEM_TONE = {
+  'plan-inactive': 'warn',
+  refused: 'warn',
+  'limit-reached': 'warn',
+  'login-expired': 'warn',
+  'not-connected': 'warn',
+  unavailable: 'err',
+}
 // 기본 계정(이 기계의 CLI 로그인)에만 붙는 벤더별 안내 — 더한 계정은 경로나 로그인이 틀린 것이라 일반 문구를 쓴다
 const DEFAULT_HINT = {
-  claude: { no_auth: 'Log in to claude in a terminal and it shows up here', auth_expired: 'Run claude once in a terminal to refresh it' },
+  claude: { no_auth: 'Log in to claude in a terminal and it shows up here' },
 }
 // 상태 낱말의 툴팁 - 왜 값이 없는지(낱말이 이미 상태를 말하므로 줄을 하나 더 쓰지 않는다, D769)
 const STATUS_TIP = { codex: { no_data: 'Codex has no session records on this computer yet' } }
@@ -127,7 +135,10 @@ const windowLabel = (w) => {
 const objects = (list) => (Array.isArray(list) ? list.filter((w) => w && typeof w === 'object') : [])
 
 // `quiet` - 너무 자주 물어 거절당했을 뿐이고, 다시 묻는 때를 아래 줄(`usage-retry-at`)이 말한다
-function AccountNotice({ a, quiet }) {
+function AccountNotice({ a, problem, quiet }) {
+  if (problem?.kind === 'plan-inactive' || problem?.kind === 'refused') return <Notice>{problem.hint}</Notice>
+  if (problem?.kind === 'limit-reached') return problem.reason ? <Notice>{problem.reason}</Notice> : null
+  if (a.failure_kind === 'idle-token') return <Notice>{IDLE_HINT}</Notice>
   const hint = a.default !== false ? DEFAULT_HINT[a.vendor]?.[a.status] : null
   if (hint) return <Notice>{hint}</Notice>
   if (a.status === 'no_auth') return a.default === false ? <Notice>No credentials found at this path</Notice> : null
@@ -180,13 +191,13 @@ function Observed({ p, now, hasQuota }) {
 function AccountFix({ a, problem, fix }) {
   const [changing, setChanging] = useState(false)
   const st = fix?.status
-  const actions = fixActions({ problem, loggedIn: st?.logged_in ?? null, loginAvailable: !!fix && !!st?.login_available,
+  const actions = fixActions({ problem, vendor: a.vendor, loggedIn: st?.logged_in ?? null, loginAvailable: !!fix && !!st?.login_available,
     relinkable: fix?.agent.relinkable === true })
-  if (!problem || !(actions.login || actions.changeFolder || actions.retry)) return null
+  if (!problem || !(actions.billing || actions.login || actions.changeFolder || actions.retry)) return null
   return (
     <div className="space-y-1.5" data-testid={`usage-fix-${a.id}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <AccountFixButtons id={a.id} actions={actions} changing={changing} onLogin={fix?.onLogin}
+        <AccountFixButtons id={a.id} vendor={a.vendor} actions={actions} changing={changing} onLogin={fix?.onLogin}
           onToggleChange={() => setChanging(!changing)} onRetry={() => refreshUsage(true)} />
       </div>
       {fix?.loginCard}
@@ -203,8 +214,10 @@ function AccountFix({ a, problem, fix }) {
 // 그 아래 창별 막대 · 리셋 카운트다운. 값이 잘 오는 계정은 막대가 곧 상태라 낱말을 두지 않는다(D769). 숫자는 계정의 것이다: 같은 벤더의 다른 계정과 합치거나 나누지 않는다.
 // 막힌 계정(`Not connected` · `Login expired` · `Usage unavailable`)은 상태 아래에 고치는 단추가 붙는다.
 function AccountRow({ a, among, provider, now, fix = null }) {
-  const [tone, statusName] = ACCOUNT_STATUS[a.status] || ['warn', 'Status unknown']
   const problem = accountProblem(a, { now })
+  const [tone, statusName] = problem
+    ? [PROBLEM_TONE[problem.kind] || 'warn', problem.label]
+    : (ACCOUNT_STATUS[a.status] || ['warn', 'Status unknown'])
   const isDefault = a.default !== false
   const windows = objects(a.windows)
   const earlier = windows.length ? [] : objects(a.last_ok?.windows)
@@ -228,12 +241,12 @@ function AccountRow({ a, among, provider, now, fix = null }) {
         </span>
       </div>
       {a.source && <div className="min-w-0 truncate font-mono text-xs text-dim" title={a.source}>{a.source}</div>}
-      <AccountNotice a={a} quiet={quiet} />
+      <AccountNotice a={a} problem={problem} quiet={quiet} />
       <AccountFix a={a} problem={problem} fix={fix} />
       {waits && <div data-testid="usage-retry-at">
         <ResetLine label="Next check" iso={a.retry_at} now={now} />
       </div>}
-      {windows.length === 0 && earlier.length === 0 && a.status === 'ok' && !a.unlimited && <Notice>No limit windows to show</Notice>}
+      {windows.length === 0 && earlier.length === 0 && a.status === 'ok' && !a.unlimited && !problem && <Notice>No limit windows to show</Notice>}
       {a.unlimited === true && <Notice>Unlimited plan</Notice>}
       {a.on_demand && <div className="text-xs text-dim" data-testid="on-demand">
         On-demand {typeof a.on_demand.spent_usd === 'number' ? `$${a.on_demand.spent_usd.toFixed(2)} spent` : 'spend unknown'}
@@ -282,7 +295,7 @@ function vendorGroups(data) {
 
 // 할 말이 없는 벤더 - 이 컴퓨터의 CLI 계정뿐인데 로그인한 적이 없거나 아직 읽을 것이 없다. 빈 줄로 늘어놓지 않고 목록 끝의 접힌 줄 하나(`IdleVendors`)로 모은다(D769)
 const isIdle = (g) => g.items.every((a) => a.default !== false && (a.status === 'no_auth' || a.status === 'no_data')
-  && !objects(a.windows).length && !objects(a.last_ok?.windows).length)
+  && !a.closed && a.failure_kind !== 'idle-token' && !objects(a.windows).length && !objects(a.last_ok?.windows).length)
 
 // 접힌 줄 하나 - 이름은 그 상태의 말이고 오른쪽에 벤더의 로고만 늘어선다. 펴면 다른 계정과 같은 줄이 벤더마다 선다
 function IdleVendors({ groups, children }) {

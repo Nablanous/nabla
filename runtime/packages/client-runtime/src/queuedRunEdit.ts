@@ -62,14 +62,17 @@ export function resolveQueuedEditExit(input: {
 }
 
 /**
- * Why a queued message can't be opened in the composer now, or null when it
- * can. An open question takes the composer over for its answer, so an edit
- * begun then would happen out of sight and could be sent before it is seen.
+ * An open question would hide the edit. Opening a second message would
+ * discard the first message's unsaved draft.
  */
 export function queuedRunEditBlockedReason(input: {
   readonly openQuestionCount: number;
+  readonly otherEditOpen?: boolean;
 }): string | null {
-  return input.openQuestionCount > 0 ? "Answer the question to edit queued messages" : null;
+  if (input.openQuestionCount > 0) return "Answer the question to edit queued messages";
+  return input.otherEditOpen === true
+    ? "Save or cancel the current edit to edit another message"
+    : null;
 }
 
 interface ExitWatch<E> {

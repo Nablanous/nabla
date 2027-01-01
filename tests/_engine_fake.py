@@ -904,7 +904,8 @@ class FakeEngine:
 
     def _interrupt(self, thread_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """`stop: true` 는 Stop 단추 - 도는 차례를 멈추고 대기열을 붙잡는다(줄 선 run 은 queued 로 남아 저절로 시작하지 않는다). 답은 멈춘 run 과
-        `interrupt_requested`, 도는 것이 없으면 `no_active_run`. `runId` 는 그 run 만 - 끝난 run 은 그 끝 낱말, 그 스레드의 run 이 아니면 404 `run_not_found`,
+        `interrupt_requested`, 도는 것이 없으면 `no_active_run`. `stop` 에 `runId` 를 함께 주면 그 run 이 도는 차례일 때만 멈추고 아니면 409
+        `thread_not_interruptible` 다. `stop` 없는 `runId` 는 그 run 만 - 끝난 run 은 그 끝 낱말, 그 스레드의 run 이 아니면 404 `run_not_found`,
         도는 run 이 아닌(줄 선) run 은 409 `thread_not_interruptible`. 둘 다 없으면 도는 차례다(계약 6a). 답에 `replayed` 칸은 없다."""
         stop = body.get("stop") is True
         kind = "thread.stop" if stop else "run.interrupt"
@@ -913,10 +914,12 @@ class FakeEngine:
         if seen is not None:
             return dict(seen["answer"])
         if stop:
+            active = self._active(thread)
+            if body.get("runId") and (active is None or active["runId"] != body["runId"].strip()):
+                raise Refused(409, "thread_not_interruptible", f"Run {body['runId']} is not the one running.")
             for run in thread["runs"]:
                 if run["status"] == "queued":
                     run["held"] = True
-            active = self._active(thread)
             if active is None:
                 answer = {"runId": None, "status": "no_active_run"}
             else:
@@ -1045,11 +1048,12 @@ class FakeEngine:
             run.update(status="cancelled", completedAt=_now())
             return run
 
-    def inject(self, thread_id: str, text: str = "Do this too.", *, created_by: str = "agent", source: str = "mcp", queued: bool = False) -> dict[str, Any]:
+    def inject(self, thread_id: str, text: str = "Do this too.", *, created_by: str = "agent", source: str = "mcp", queued: bool = False,
+               message_id: Optional[str] = None) -> dict[str, Any]:
         """다른 에이전트가 MCP 도구(`engine_thread_send`)로 넣은 말 - 그 run 이 문을 지난다. `queued` 면 도는 차례 뒤에 줄을 선다."""
         with self._lock:
             thread = self._thread(thread_id)
-            return self._start_run(thread, {"messageId": str(uuid.uuid4()), "text": text, "createdBy": created_by, "creationSource": source}, queued=queued)[0]
+            return self._start_run(thread, {"messageId": message_id or str(uuid.uuid4()), "text": text, "createdBy": created_by, "creationSource": source}, queued=queued)[0]
 
     def switch_model(self, thread_id: str, model: str) -> dict[str, Any]:
         with self._lock:

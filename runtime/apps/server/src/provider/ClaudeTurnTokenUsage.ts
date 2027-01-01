@@ -131,6 +131,26 @@ export interface ClaudeTurnObservations {
   readonly ledger?: ClaudeLedgerUsage | undefined;
 }
 
+/**
+ * What a turn that still runs has used so far: the results of its steered segments, then each root
+ * response since. Claude totals the current segment only in its result.
+ */
+export function runningClaudeTurnTokenUsage(
+  steeredSegmentUsage: ReadonlyArray<unknown>,
+  responses: Iterable<unknown>,
+  hasSubagents: boolean,
+  rootModels: ReadonlySet<string>,
+): TurnTokenUsage | undefined {
+  const usage = normalizeClaudeTurnTokenUsage(
+    undefined,
+    hasSubagents,
+    "interrupted",
+    [...steeredSegmentUsage, ...responses],
+    { rootModels },
+  );
+  return usage.usageStatus === "unavailable" ? undefined : usage;
+}
+
 export function normalizeClaudeTurnTokenUsage(
   result:
     | {

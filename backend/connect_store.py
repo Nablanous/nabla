@@ -66,6 +66,13 @@ _PROVISIONAL_PAIRINGS_KEY = "_provisional_pairings"
 _CREDENTIAL_WITHDRAWALS_KEY = "_credential_withdrawals"
 # 사람이 `Agent delegation`(`peer`) 카드로만 승인한 기기들. 여기 없는 승인은 원격 접속(`client`)까지 닿는다.
 _DELEGATION_ONLY_KEY = "_delegation_only_clients"
+# 이미 승인을 거둔 지운 컴퓨터 알림을 settings 표에 적는다(D924). 릴레이 목록 상한(MAX_REMOVED_PER_OWNER)을 넘지 않게 유지한다.
+_HANDLED_REMOVED_DEVICES_KEY = "_handled_removed_devices"
+MAX_HANDLED_REMOVED_DEVICES = 64
+
+
+def _removal_notice_key(owner_user_id: str, device_id: str) -> str:
+    return json.dumps([owner_user_id, device_id], separators=(",", ":"), ensure_ascii=False)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -858,6 +865,89 @@ class ConnectStore:
                 """
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def client_jkts_for_device(self, device_id: str) -> list[str]:
+        """지정한 컴퓨터(client_device_id)의 영구 승인과 미확정 임시 승인 열쇠 지문을 모두 돌려준다(D924)."""
+        if not isinstance(device_id, str) or not device_id:
+            return []
+        jkts: list[str] = []
+        seen: set[str] = set()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT client_jkt
+                FROM approved_clients
+                WHERE client_device_id = ?
+                ORDER BY approved_at ASC, client_jkt ASC
+                """,
+                (device_id,),
+            ).fetchall()
+            for r in rows:
+                jkt = str(r["client_jkt"])
+                if jkt and jkt not in seen:
+                    seen.add(jkt)
+                    jkts.append(jkt)
+            for jkt, rec in self._load_provisional_map_locked().items():
+                if rec.get("client_device_id") == device_id and jkt and jkt not in seen:
+                    seen.add(jkt)
+                    jkts.append(jkt)
+        return jkts
+
+    def expire_device_approvals(self, device_id: str) -> None:
+        """지운 컴퓨터가 낸 승인 대기 카드와 아직 받아 가지 않은 승인 카드를 닫는다(D924)."""
+        if not isinstance(device_id, str) or not device_id:
+            return
+        with self._lock:
+            self._conn.execute(
+                "UPDATE pending_approvals SET status = 'removed' WHERE client_device_id = ? AND status IN ('pending', 'approved')",
+                (device_id,),
+            )
+
+    def is_removal_handled(self, owner_user_id: str, device_id: str, removed_at: int) -> bool:
+        """이 계정에서 해당 컴퓨터의 지우기 알림을 이미 처리했는지 확인한다(D924). 로컬 시계는 보지 않는다."""
+        if not owner_user_id or not device_id or type(removed_at) is not int or removed_at <= 0:
+            return False
+        key = _removal_notice_key(owner_user_id, device_id)
+        with self._lock:
+            rec = self._load_json_map_locked(_HANDLED_REMOVED_DEVICES_KEY).get(key)
+        if rec is None:
+            return False
+        seen = rec.get("removed_at")
+        return type(seen) is int and seen >= removed_at
+
+    def mark_removal_handled(self, owner_user_id: str, device_id: str, removed_at: int) -> None:
+        """승인을 모두 거둔 뒤에 처리 완료로 적고, settings 기록이 목록 상한을 넘지 않게 정리한다(D924)."""
+        if not owner_user_id or not device_id or type(removed_at) is not int or removed_at <= 0:
+            return
+        key = _removal_notice_key(owner_user_id, device_id)
+        limit = max(1, int(MAX_HANDLED_REMOVED_DEVICES))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._load_json_map_locked(_HANDLED_REMOVED_DEVICES_KEY)
+                existing = cur.get(key)
+                prev_at = existing.get("removed_at") if isinstance(existing, Mapping) else None
+                next_at = max(removed_at, prev_at) if type(prev_at) is int else removed_at
+                max_order = max(
+                    (int(v.get("order")) for v in cur.values() if type(v.get("order")) is int),
+                    default=0,
+                )
+                cur[key] = {"removed_at": next_at, "order": max_order + 1}
+                if len(cur) > limit:
+                    ranked = sorted(
+                        cur.items(),
+                        key=lambda item: (
+                            item[1].get("removed_at") if type(item[1].get("removed_at")) is int else 0,
+                            item[1].get("order") if type(item[1].get("order")) is int else 0,
+                        ),
+                        reverse=True,
+                    )
+                    cur = dict(ranked[:limit])
+                self._save_json_map_locked(_HANDLED_REMOVED_DEVICES_KEY, cur)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def _load_json_map_locked(self, key: str) -> dict[str, dict[str, Any]]:
         row = self._conn.execute(
@@ -1714,8 +1804,8 @@ class ConnectStore:
                 self._conn.execute("INSERT OR IGNORE INTO disconnected_devices (device_id) VALUES (?)", (device_id,))
             self._conn.execute("UPDATE saved_remote_devices SET auto_connect = 0 WHERE device_id = ?", (device_id,))
             if both_directions:
-                # 반대 방향은 승인 자체를 남기고 자동으로 다시 쓸 계정만 지운다. 이 컴퓨터가 낸 카드는 모두 닫는다:
-                # 승인했지만 아직 받아 가지 않은 카드로 기다리던 요청이 지운 뒤에 붙으면 안 된다.
+                # 반대 방향 승인은 delete_device 가 이어서 revoke_client 로 거둔다(D924).
+                # 그 사이 틈을 막기 위해 계정과 이 컴퓨터가 낸 카드를 한 트랜잭션에서 먼저 닫는다.
                 self._conn.execute("UPDATE approved_clients SET owner_user_id = '' WHERE client_device_id = ?", (device_id,))
                 self._conn.execute("UPDATE pending_approvals SET status = 'removed' WHERE client_device_id = ?", (device_id,))
                 provisional = self._load_provisional_map_locked()

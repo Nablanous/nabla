@@ -8,7 +8,7 @@ import { isPersonalAssistant } from './assistantStart.js'
 export const TERMINAL_KINDS = ['local', 'personal']
 
 /** 능력의 이름 - Settings 의 연결 줄과 Agent Hub 의 비서 화면이 같은 낱말을 쓴다. 켜짐 · 꺼짐은 스위치가 말한다 */
-export const SCOPE_NAMES = Object.freeze({ messages: 'Messages', chat_operate: 'Chats', threads: 'Coding threads', dev_loop: 'Projects', browser: 'Web tabs', terminal: 'Terminals' })
+export const SCOPE_NAMES = Object.freeze({ messages: 'Messages', chat_operate: 'Chats', agents: 'Agents', threads: 'Coding threads', dev_loop: 'Projects', browser: 'Web tabs', terminal: 'Terminals' })
 
 /** 이 연결이 터미널 능력을 켜 두었는가 - 기본은 꺼짐이다(손으로 `true` 를 적은 파일만 켜진 것이다). */
 export const terminalOn = (conn) => conn?.can?.terminal === true
@@ -89,6 +89,30 @@ export const chatsQuestion = (id, conn = null) => ({
   title: `Let ${id} start and run chats?`,
   hint: `It can start chats with your agents. ${isPersonalAssistant(conn, true)
     ? 'It asks you in its own chat before each new one.' : 'Each instruction waits for you in Inbox.'}`,
+})
+
+/** 원격 비서의 에이전트 도구는 구역이 있는 개인 연결에서만 켠다. */
+export const agentsOn = (conn) => conn?.can?.agents === true
+
+export function agentsAvailable(conn) {
+  return conn?.kind === 'personal' && !!conn.tenant && !conn.revoked_at && conn.can?.research_scan !== true
+}
+
+export function resolveAgentsToggle(fresh, on) {
+  if (!fresh || fresh.revoked_at) throw new Error('This connection was revoked')
+  if (on && !agentsAvailable(fresh)) throw new Error('This connection can no longer use agents')
+  if (agentsOn(fresh) === !!on) return { skip: true, doc: fresh }
+  return { skip: false, doc: { ...fresh, can: { ...fresh.can, agents: !!on } } }
+}
+
+export const AGENTS_DESCRIPTION = 'See your agents and computers, create agents and give them work'
+
+export const agentsQuestion = (id) => ({
+  title: `Let ${id} use your agents?`,
+  hint: 'It can see your agents and computers, create agents and give them work. '
+    + 'It can switch between linked computers and ask you to link a new one. '
+    + 'If it can read and write memory, it can also sync your personal memories between the computer or server running Nabla and a linked computer. '
+    + 'Seeing your email address requires separate permission.',
 })
 
 /** 코딩 스레드 능력(D761, `threads`) - local · personal 연결이 켠다(서버의 `CAPABILITY_KINDS` 사본). 주인이 Chat 에서 쓰는 스레드를 보고, 열고, 메시지를 보낸다.

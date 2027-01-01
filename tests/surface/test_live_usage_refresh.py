@@ -50,7 +50,13 @@ STUBS = {
     "projectPictures-stub.mjs": "export const followProjectPictures = () => {}\n",
     # Inbox 를 열기 전에도 세는 결정(`useWaitingDecisions`)의 읽기와 셈 - 아래의 어느 시험도 그 훅을 켜지 않는다
     "visiblePoll-stub.mjs": "export const pageHidden = () => false\nexport const intervalWhileVisible = () => () => {}\n",
+    "assistantWork-stub.mjs": (
+        "export const needsPaste = (item) => item.state === 'waiting' && item.needs_paste === true && Boolean(item.paste_text)\n"
+    ),
     "waitingDecisions-stub.mjs": "export const decisionCount = () => 0\n",
+    "lastSeen-stub.mjs": "export const onForgetLastSeen = () => () => {}\n",
+    # Activity 의 줄을 잇는 규칙(D927)은 React 도 api 도 부르지 않는 글이라 흉내 대신 진짜를 둔다
+    "auditRows-stub.mjs": (LIVE_DATA.parent / "auditRows.js").read_text(encoding="utf-8"),
     # 거름(lib/routeGate.js)의 흉내 - 진짜처럼 바뀌면 구독한 쪽을 부른다
     "routeGate-stub.mjs": (
         "let gate = null\n"
@@ -82,6 +88,7 @@ STUBS = {
         "  apps: { requests: () => Promise.resolve({ requests: [] }) },\n"
         "  handoffs: { list: () => Promise.resolve({ handoffs: [] }) },\n"
         "  setupRequests: () => Promise.resolve({ requests: [] }),\n"
+        "  routineDecisions: () => Promise.resolve({ questions: [] }),\n"
         "  engine: {\n"
         "    openCards: () => Promise.resolve({ cards: [] }),\n"
         "    requests: () => {\n"
@@ -159,7 +166,10 @@ LIVE_DATA_IMPORTS = (
     ("from './agentPictures.js'", "from './agentPictures-stub.mjs'"),
     ("from './projectPictures.js'", "from './projectPictures-stub.mjs'"),
     ("from './visiblePoll.js'", "from './visiblePoll-stub.mjs'"),
+    ("from './assistantWork.js'", "from './assistantWork-stub.mjs'"),
     ("from './waitingDecisions.js'", "from './waitingDecisions-stub.mjs'"),
+    ("from './lastSeen.js'", "from './lastSeen-stub.mjs'"),
+    ("from './auditRows.js'", "from './auditRows-stub.mjs'"),
 )
 
 

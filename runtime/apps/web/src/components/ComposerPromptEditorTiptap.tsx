@@ -177,6 +177,8 @@ export interface ComposerPromptEditorProps {
   skills: ReadonlyArray<ServerProviderSkill>;
   disabled: boolean;
   placeholder: string;
+  /** Visual replacement only. Keep the editor's accessible placeholder stable. */
+  placeholderContent?: ReactNode;
   /** Rendered after the placeholder text, such as a key hint. */
   placeholderSuffix?: ReactNode;
   ariaLabel?: string | undefined;
@@ -936,6 +938,7 @@ function ComposerPromptEditorTiptapInner(
     skills,
     disabled,
     placeholder,
+    placeholderContent,
     ariaLabel,
     suggestionListId,
     activeSuggestionId,
@@ -1900,7 +1903,7 @@ function ComposerPromptEditorTiptapInner(
                   placeholderClassName,
                 )}
               >
-                {placeholder}
+                {placeholderContent ?? placeholder}
                 {placeholderSuffix}
               </div>
             ) : null}

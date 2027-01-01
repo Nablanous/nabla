@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import FolderPicker from '../../components/FolderPicker.jsx'
 import { errorText } from '../../lib/errorText.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 
 const POLL_MS = 2_000
+const MEMORY_SETTINGS_KEY = 'settings:memory-settings'
 
 function fact({ name, state, count }) {
   if (state === 'missing') return `Can't find ${name}`
@@ -14,7 +16,7 @@ function fact({ name, state, count }) {
 }
 
 export default function NotesFolder({ active = true, onReady = null }) {
-  const [doc, setDoc] = useState(null)
+  const [doc, setDoc] = useState(() => (lastSeen.has(MEMORY_SETTINGS_KEY) ? lastSeen.peek(MEMORY_SETTINGS_KEY) : null))
   const [picking, setPicking] = useState(false)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState('')
@@ -23,19 +25,23 @@ export default function NotesFolder({ active = true, onReady = null }) {
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
 
-  const load = useCallback(() => {
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setDoc(null)
+  }), [])
+
+  const load = useCallback((force = false) => {
     const asked = saves.current
-    return api.memorySettings().then((d) => {
+    return lastSeen.read(MEMORY_SETTINGS_KEY, () => api.memorySettings(), { scopes: ['local'], force }).then((d) => {
       if (asked !== saves.current) return
       setDoc(d && typeof d === 'object' ? d : null)
       setUnread(false)
     }).catch((e) => setUnread(!(e?.status < 500))).finally(() => onReadyRef.current?.())
   }, [])
-  useEffect(() => { if (active) load() }, [active, load])
+  useEffect(() => { if (active) void load(false) }, [active, load])
   const again = active && (unread || doc?.notes?.state === 'indexing')
   useEffect(() => {
     if (!again) return undefined
-    const t = setInterval(load, POLL_MS)
+    const t = setInterval(() => { void load(true) }, POLL_MS)
     return () => clearInterval(t)
   }, [again, load])
 
@@ -47,6 +53,7 @@ export default function NotesFolder({ active = true, onReady = null }) {
     try {
       const saved = await api.saveMemorySettings({ notes_folder: folder })
       saves.current += 1
+      if (saved && typeof saved === 'object') lastSeen.set(MEMORY_SETTINGS_KEY, saved, { scopes: ['local'] })
       setDoc(saved)
     } catch (e) {
       setErr(errorText(e, { doing: 'use that folder' }).line)

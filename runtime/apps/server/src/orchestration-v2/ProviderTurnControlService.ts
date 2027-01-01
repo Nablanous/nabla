@@ -20,7 +20,11 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
 import * as NablaAdmission from "../nabla/NablaAdmission.ts";
 import { isMailboxMessage } from "../nabla/mailboxSteer.ts";
-import { fromAnotherAgent, redeliversAgentSteers } from "../nabla/stoppedChat.ts";
+import {
+  fromAnotherAgent,
+  redeliversAgentSteers,
+  steerCreationSource,
+} from "../nabla/stoppedChat.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -517,7 +521,7 @@ export const layer: Layer.Layer<
                 }),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
-                creationSource: message.creationSource,
+                creationSource: steerCreationSource(message),
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),

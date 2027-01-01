@@ -59,6 +59,7 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
+import { CONTINUE_PROMPT } from "../nabla/continuePrompt.ts";
 import * as EventSink from "./EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -460,6 +461,7 @@ function makeLocalCommandHarness(input: {
    */
   readonly sideChat?: {
     readonly contextRun: "current" | "failed" | "cancelled" | "delivered";
+    readonly driver?: "claudeAgent" | "opencode";
     readonly unsentResume?: boolean;
     readonly repeatedResume?: boolean;
     readonly acceptedResume?: boolean;
@@ -504,7 +506,8 @@ function makeLocalCommandHarness(input: {
   const providerThread: OrchestrationV2ThreadProjection["providerThreads"][number] = {
     id: providerThreadId,
     driver: ProviderDriverKind.make(
-      input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode"),
+      input.sideChat?.driver ??
+        (input.nativeGoals === undefined ? "codex" : (input.goalDriver ?? "opencode")),
     ),
     providerInstanceId: newInstanceId,
     providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
@@ -1203,6 +1206,7 @@ function makeLocalCommandHarness(input: {
           ? runInput.session.resumeTurn!({
               ...runInput,
               messageId: runInput.message.messageId,
+              resumedBy: runInput.message,
             } as never)
           : runInput.session.startTurn(runInput as never)
         ).pipe(Effect.orDie)
@@ -2239,6 +2243,43 @@ effectIt.effect("refuses unsupported resume instead of manufacturing a user prom
   }),
 );
 
+effectIt.effect.each([true, false])(
+  "keeps Claude Resume instructions out of the user's message with inline history, accepted: %s",
+  (acceptedResume) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        sideChat: {
+          driver: "claudeAgent",
+          contextRun: "current",
+          unsentResume: true,
+          acceptedResume,
+        },
+      });
+      yield* harness.start;
+
+      const sent = harness.startTurn.mock.calls[0]![0];
+      expect(sent.message.text).toBe(
+        acceptedResume
+          ? `SIDE_CHAT_CONTEXT\n\n${CONTINUE_PROMPT}`
+          : withInlineContext("SIDE_CHAT_CONTEXT", "Original request"),
+      );
+      expect(sent.message.text.slice(sent.inlineContextLength)).toBe(
+        acceptedResume ? "" : "Original request",
+      );
+      expect(acceptedResume ? sent.resumedBy : sent.message).toMatchObject({
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const saved = harness.projection().messages.find((m) => m.id === sent.message.messageId);
+      expect(saved?.text).toBe("");
+      expect(harness.startRootRun.mock.calls[0]![0].message.text).toBe(
+        acceptedResume ? "" : "Original request",
+      );
+    }),
+);
+
 effectIt.effect.each([
   { contextRun: "current", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
   { contextRun: "failed", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
@@ -2250,6 +2291,13 @@ effectIt.effect.each([
     context: "SIDE_CHAT_CONTEXT",
   },
   { contextRun: "delivered", runtimeMode: "full-access", context: "" },
+  { contextRun: "delivered", runtimeMode: "full-access", context: "", driver: "opencode" },
+  {
+    contextRun: "current",
+    runtimeMode: "full-access",
+    context: "SIDE_CHAT_CONTEXT",
+    driver: "opencode",
+  },
   { contextRun: "delivered", runtimeMode: "full-access", context: "", unsentResume: true },
   {
     contextRun: "delivered",
@@ -2303,6 +2351,10 @@ effectIt.effect.each([
       expect(harness.startTurn.mock.calls[0]?.[0].resume === true).toBe(
         context === "" && !resendsOriginal,
       );
+      // A resume that sends context starts a prompted turn. It still says who resumed it.
+      const resumer = { createdBy: "user", creationSource: "web" };
+      const delivered = harness.startTurn.mock.calls[0]?.[0];
+      expect(resendsOriginal ? delivered?.message : delivered?.resumedBy).toMatchObject(resumer);
       expect(harness.projection().contextHandoffs).toMatchObject([
         {
           id: "side-chat-context",
@@ -3193,7 +3245,7 @@ effectIt.effect("gives a chat that lived in this process back what was said in i
       expect(prepared.map(({ items }) => items.map((item) => item.type))).toEqual([
         ["user_message", "assistant_message"],
       ]);
-      // Four times what another provider gets: all of an ordinary chat.
+      // A local session requests the maximum even when the configured cap is smaller.
       expect(prepared[0]!.tokenCap).toBe(64_000);
       // The person hears of it only when messages stay behind.
       expect(

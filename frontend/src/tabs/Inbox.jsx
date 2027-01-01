@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
+import { openEnvironmentInChat } from '../features/engine-chat/engineStatus.js'
 import { errorText } from '../lib/errorText.js'
 import { humanizeId } from '../lib/format.js'
 import { refreshInbox, useLiveInbox } from '../lib/liveData.js'
@@ -143,7 +144,7 @@ export default function Inbox({ active, selected = null, onSelect, onOpenRun, on
   const shownReport = selected ? report : null
   const latest = live.reports[0]
   const late = live.overdue.map((d) => `${d.name || humanizeId(d.personal_agent)} · ${d.title || humanizeId(d.duty)}`)
-  const shownProblem = problem || (live.error ? { error: live.error, doing: 'load the inbox' } : null)
+  const shownProblem = problem || (live.error || requests.workError ? { error: live.error || requests.workError, doing: 'load the inbox' } : null)
   // 지금 이 화면의 목록에 승인할 줄이 선 Task 의 id - 앱의 시작 승인 창은 이 일들에 대해서만 물러선다. 코드를 읽는 중 · 목록을 읽는 중 · 화면이 넘어진 판(사라진다)에는 줄이 없고,
   // 승인 창의 차례에는 들었지만 이 화면의 목록이 아직 못 읽은 일도 여기에 없다. 목록 읽기가 실패한 동안(`live.error` - 남은 줄이 낡았을 수 있다)은 하나도 알리지 않는다.
   // 그리기 전에 알린다(layout 효과) - 줄과 창이 한 번 겹쳐 보이지 않게
@@ -155,7 +156,13 @@ export default function Inbox({ active, selected = null, onSelect, onOpenRun, on
   }, [cardIds, onApprovalsShown])
   const refresh = () => { refreshInbox(true); requests.reload() }
   const openReport = (id) => { onSelect(id); toTop() }
-  const openRequest = (key) => { setChosen(key); setSettling(false); setProblem(null); onSelect(null); toTop() }
+  const openRequest = (key) => {
+    const picked = requests.rows.find((row) => row.key === key)
+    if ((picked?.kind === 'awayCard' || picked?.kind === 'awayRequest') && picked.item?.environmentId && picked.item?.threadId) {
+      openEnvironmentInChat(picked.item.environmentId, { label: picked.item.computer, threadId: picked.item.threadId })
+    }
+    setChosen(key); setSettling(false); setProblem(null); onSelect(null); toTop()
+  }
   return <div className="canvas h-full" data-testid="inbox-tab" data-embedded={embedded ? 'true' : undefined}
     data-active={embedded ? String(active === true) : undefined}>
     {!embedded && <header className="pane-header">
@@ -170,7 +177,7 @@ export default function Inbox({ active, selected = null, onSelect, onOpenRun, on
     {shownProblem && <ErrorNote className="px-5 py-2" error={errorText(shownProblem.error, { doing: shownProblem.doing })} testId="inbox-error" />}
     {!live.loaded ? <SkeletonLines rows={4} className="p-5 max-w-xl" label="Loading inbox" testId="inbox-loading" /> :
       <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-        {(latest || current || requests.runs.total > 0 || requests.quiet.some(({ count }) => count > 0)) && <InboxList requests={requests} news={live.reports} agents={live.agents}
+        {(latest || current || requests.runs.total > 0 || requests.quiet.some(({ count }) => count > 0) || requests.awayNotes?.length > 0) && <InboxList requests={requests} news={live.reports} agents={live.agents}
           current={selected ? '' : current?.key} sender={selected ? from : ''} onRequest={openRequest} onNews={(row) => { setFrom(row.sender.id); openReport(row.id) }}
           className="w-full max-h-[38%] shrink-0 border-b border-line sm:w-80 sm:max-w-[40%] sm:max-h-none sm:border-b-0 sm:border-r" />}
         <div ref={columnRef} className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-5 *:mx-auto *:max-w-[var(--content-w)]">

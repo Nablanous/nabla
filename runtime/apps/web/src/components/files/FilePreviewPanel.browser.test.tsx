@@ -1,7 +1,15 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
-import { EnvironmentId, ThreadId, type ProjectReadFileResult } from "@nabla-engine/contracts";
-import { AsyncResult } from "effect/reactivity";
+import {
+  EnvironmentId,
+  ThreadId,
+  ProjectWriteFileError,
+  type ProjectReadFileResult,
+} from "@nabla-engine/contracts";
+import { fileContentRevision } from "@nabla-engine/shared/fileContentRevision";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { Cause } from "effect";
+import { GTProvider } from "gt-react";
+import ko from "~/i18n/translations/ko.json";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -16,7 +24,7 @@ import {
 
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
-  optimistic: null as ProjectReadFileResult | null,
+  readFile: vi.fn(),
   writeFile: vi.fn(),
   canWriteFiles: true,
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
@@ -88,30 +96,23 @@ vi.mock(import("./FileBrowserPanel"), () => ({
 vi.mock(import("../DiffWorkerPoolProvider"), () => ({
   DiffWorkerPoolProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
-vi.mock(import("./projectFilesQueryState"), async (original) => ({
-  ...(await original()),
-  useProjectFileQuery: () => ({
-    data: state.file,
-    error: null,
-    isPending: false,
-    readError: null,
-    isNotFile: false,
-    isFile: true,
-    refresh: vi.fn(),
-  }),
-  getOptimisticProjectFileQueryData: () => state.optimistic,
-  getUnsavedProjectFileQueryData: () => null,
-  setProjectFileQueryData: (
-    _environmentId: EnvironmentId,
-    _cwd: string,
-    relativePath: string,
-    contents: string,
-  ) => {
-    state.optimistic = { relativePath, contents, truncated: false, byteLength: contents.length };
-  },
-  confirmProjectFileQueryData: () => true,
-}));
+vi.mock(import("~/state/projects"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    projectEnvironment: {
+      ...actual.projectEnvironment,
+      readFile: state.readFile as never,
+    },
+  };
+});
 
+import {
+  clearProjectFileQueryData,
+  getProjectFileQueryAtom,
+  getOptimisticProjectFileQueryData,
+} from "./projectFilesQueryState";
+import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import FilePreviewPanel from "./FilePreviewPanel";
 import { ToastProvider } from "../ui/toast";
 
@@ -123,15 +124,21 @@ function setup() {
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
-  state.optimistic = null;
   state.canWriteFiles = true;
   state.assetUrl = { _tag: "Loading" };
   state.resolvedTheme = "dark";
   let mints = 0;
   state.mintUrl.mockReset().mockImplementation(async () => `/assets/report.docx?mint=${++mints}`);
+  // One query per path for this test. A workspace refresh reads the latest disk contents.
+  const read = Atom.family((_path: string) =>
+    Atom.make(() => (state.file ? AsyncResult.success(state.file) : AsyncResult.initial())),
+  );
+  state.readFile.mockReset().mockImplementation(({ input }) => read(input.relativePath));
   state.writeFile.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   return {
     [Symbol.dispose]() {
+      if (state.file)
+        clearProjectFileQueryData(environmentId, "/workspace", state.file.relativePath);
       for (const [index, key] of keys.entries()) {
         const value = previous[index];
         if (value == null) localStorage.removeItem(key);
@@ -141,14 +148,18 @@ function setup() {
   };
 }
 
-function markdownPreview(truncated: boolean, contents = "- [ ] Keep the rest of this file\n") {
+function markdownPreview(
+  truncated: boolean,
+  contents = "- [ ] Keep the rest of this file\n",
+  mutation: string | null = null,
+) {
   state.file = {
     relativePath: "tasks.md",
     contents,
     byteLength: truncated ? 1_200_000 : contents.length,
     truncated,
   };
-  return filePreview("tasks.md");
+  return filePreview("tasks.md", mutation);
 }
 
 function filePreview(relativePath: string, workspaceMutationId: string | null = null) {
@@ -192,6 +203,177 @@ function deepActiveElement() {
   return active;
 }
 
+describe("file changed on disk", () => {
+  it.each(["save", "load"])(
+    "guards a single keystroke with the text the editor opened (%s)",
+    async (choice) => {
+      using _settings = setup();
+      const style = document.createElement("style");
+      style.textContent = appCss;
+      document.head.append(style);
+      using _style = { [Symbol.dispose]: () => style.remove() };
+      await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
+      const relativePath = "notes.ts";
+      const opened = "const total = 1;\r\n";
+      let disk = opened;
+      state.file = { relativePath, contents: opened, byteLength: opened.length, truncated: false };
+      state.writeFile.mockImplementation(async ({ input }) => {
+        if (
+          disk !== input.contents &&
+          input.ifRevisions &&
+          !input.ifRevisions.includes(fileContentRevision(disk))
+        ) {
+          state.file = { relativePath, contents: disk, byteLength: disk.length, truncated: false };
+          return AsyncResult.failure(
+            Cause.fail(
+              new ProjectWriteFileError({
+                cwd: "/workspace",
+                relativePath,
+                failure: "changed_on_disk",
+              }),
+            ),
+          );
+        }
+        disk = input.contents;
+        return AsyncResult.success(undefined);
+      });
+      const panel = () => (
+        <div {...workspaceAreaProps("panel", 1, "Workspace panel")}>
+          <div
+            data-right-panel-surface-content
+            className="flex flex-col bg-background text-foreground"
+            style={{ width: 760, height: 360 }}
+          >
+            <AppAtomRegistryProvider>{filePreview(relativePath)}</AppAtomRegistryProvider>
+          </div>
+        </div>
+      );
+      await using screen = await render(panel());
+      const focus = createWorkspaceFocusController(document);
+      using _focus = { [Symbol.dispose]: focus.dispose };
+      expect(focus.focus("panel")).toBe(true);
+      await vi.waitFor(() => expect(deepActiveElement()?.matches("[data-content]")).toBe(true));
+
+      disk = "const total = 2;\r\n";
+      await userEvent.keyboard("x");
+      await vi.waitFor(() => expect(state.writeFile).toHaveBeenCalledOnce());
+      expect(state.writeFile.mock.calls[0]![0].input.ifRevisions).toEqual([
+        fileContentRevision(opened),
+      ]);
+      expect(disk).toBe("const total = 2;\r\n");
+      const save = screen.getByRole("button", { name: "Save", exact: true });
+      const load = screen.getByRole("button", { name: "Load the file and drop my changes" });
+      await expect.element(save).toBeVisible();
+      await expect.element(load).toBeVisible();
+      expect(screen.getByText("File changed on disk").query()).not.toBeNull();
+      expect(state.writeFile).toHaveBeenCalledOnce();
+      (save.element() as HTMLElement).focus();
+      if (choice === "load") {
+        await userEvent.keyboard("{Tab}");
+        expect(document.activeElement).toBe(load.element());
+      }
+      await userEvent.keyboard("{Enter}");
+      await expect.element(save).not.toBeInTheDocument();
+      if (choice === "save") {
+        expect(state.writeFile).toHaveBeenCalledTimes(2);
+        expect(state.writeFile.mock.calls[1]![0].input).not.toHaveProperty("ifRevisions");
+        expect(disk).toBe(state.writeFile.mock.calls[0]![0].input.contents);
+        expect(disk).toContain("xconst total = 1;");
+      } else {
+        expect(state.writeFile).toHaveBeenCalledOnce();
+        expect(disk).toBe("const total = 2;\r\n");
+        const editor = screen.getByRole("textbox", { name: relativePath });
+        await expect.element(editor).toBeVisible();
+        await vi.waitFor(() => expect(editor.element().textContent).toContain("const total = 2;"));
+      }
+    },
+  );
+
+  it("shows an agent's new text without asking when the panel has no edits", async () => {
+    using _settings = setup();
+    const panel = (contents: string) => (
+      <AppAtomRegistryProvider>
+        {markdownPreview(false, contents, contents)}
+      </AppAtomRegistryProvider>
+    );
+    await using screen = await render(panel("First draft"));
+    await expect.element(screen.getByText("First draft")).toBeVisible();
+    await screen.rerender(panel("Edited elsewhere"));
+    await expect.element(screen.getByText("Edited elsewhere")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save", exact: true }).query()).toBeNull();
+    expect(state.writeFile).not.toHaveBeenCalled();
+  });
+
+  it.each(["en", "ko"])(
+    "names a closed file once and asks on reopening without another write (%s)",
+    async (locale) => {
+      using _settings = setup();
+      let refuse!: () => void;
+      state.writeFile.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            refuse = () =>
+              resolve(
+                AsyncResult.failure(
+                  Cause.fail(
+                    new ProjectWriteFileError({
+                      cwd: "/workspace",
+                      relativePath: "tasks.md",
+                      failure: "changed_on_disk",
+                    }),
+                  ),
+                ),
+              );
+          }),
+      );
+      const panel = (open: boolean, language = locale) => (
+        <AppAtomRegistryProvider>
+          <GTProvider locale={language} translations={{ ko }}>
+            <ToastProvider>{open ? markdownPreview(false) : null}</ToastProvider>
+          </GTProvider>
+        </AppAtomRegistryProvider>
+      );
+      await using screen = await render(panel(true));
+      // GT keeps the last provider's locale even after unmount.
+      await using _language = {
+        [Symbol.asyncDispose]: async () => {
+          if (locale !== "en") await screen.rerender(panel(false, "en"));
+        },
+      };
+      await act(async () =>
+        screen.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(),
+      );
+      await screen.rerender(panel(false));
+      expect(state.writeFile).toHaveBeenCalledOnce();
+      await act(async () => refuse());
+      const notice = page.getByText(
+        locale === "ko"
+          ? ko["5f1a879a6dbe1b62"].replace("{path}", "tasks.md")
+          : "tasks.md changed on disk",
+        { exact: true },
+      );
+      await expect.element(notice).toBeVisible();
+      expect(notice.all()).toHaveLength(1);
+      expect(page.getByRole("button", { name: "Retry" }).query()).toBeNull();
+      await screen.rerender(panel(true));
+      await expect.element(notice).not.toBeInTheDocument();
+      const save = locale === "ko" ? ko["762fcce45b65eea9"] : "Save";
+      await expect.element(screen.getByRole("button", { name: save, exact: true })).toBeVisible();
+      if (locale === "ko") {
+        await expect.element(screen.getByText(ko["ad09a5931fdc7dc4"])).toBeVisible();
+        await expect
+          .element(screen.getByRole("button", { name: ko["c33e31fc55a34391"] }))
+          .toBeVisible();
+      }
+      expect(
+        screen.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked,
+      ).toBe(true);
+      await screen.rerender(panel(false));
+      expect(state.writeFile).toHaveBeenCalledOnce();
+    },
+  );
+});
+
 describe("source file focus", () => {
   it("hands panel focus to the file's editor, which owns mod+f", async () => {
     using _settings = setup();
@@ -202,7 +384,9 @@ describe("source file focus", () => {
     await preloadHighlighter({ themes: Object.values(DEFAULT_THEMES), langs: ["typescript"] });
     const panel = () => (
       <div {...workspaceAreaProps("panel", 1, "Workspace panel")}>
-        <div data-right-panel-surface-content>{filePreview("server.ts")}</div>
+        <div data-right-panel-surface-content>
+          <AppAtomRegistryProvider>{filePreview("server.ts")}</AppAtomRegistryProvider>
+        </div>
       </div>
     );
     const editorHasFocus = () => expect(deepActiveElement()?.matches("[data-content]")).toBe(true);
@@ -217,6 +401,9 @@ describe("source file focus", () => {
       byteLength: 18,
       truncated: false,
     };
+    await act(async () =>
+      appAtomRegistry.refresh(getProjectFileQueryAtom(environmentId, "/workspace", "server.ts")),
+    );
     await screen.rerender(panel());
     await vi.waitFor(editorHasFocus);
     await userEvent.keyboard("x");
@@ -247,7 +434,9 @@ describe("source file focus", () => {
     };
     await using screen = await render(
       <div {...workspaceAreaProps("panel", 1, "Workspace panel")} style={{ width: 900 }}>
-        <div data-right-panel-surface-content>{filePreview("server.ts")}</div>
+        <div data-right-panel-surface-content>
+          <AppAtomRegistryProvider>{filePreview("server.ts")}</AppAtomRegistryProvider>
+        </div>
       </div>,
     );
     using _focus = {
@@ -357,7 +546,9 @@ describe("rendered Markdown task saves", () => {
       await act(async () => checkbox.click());
       await act(async () => vi.advanceTimersByTimeAsync(500));
       expect(state.writeFile).toHaveBeenCalledOnce();
-      expect(state.optimistic?.contents).toBe("- [x] Keep the rest of this file\n");
+      expect(
+        getOptimisticProjectFileQueryData(environmentId, "/workspace", "tasks.md")?.contents,
+      ).toBe("- [x] Keep the rest of this file\n");
       expect(error.query()).not.toBeNull();
     }
 
@@ -371,6 +562,42 @@ describe("rendered Markdown task saves", () => {
     expect(state.writeFile).toHaveBeenCalledTimes(2);
   });
 
+  it("asks again if an explicit overwrite fails, without a second retry action", async () => {
+    using _settings = setup();
+    const conflict = new ProjectWriteFileError({
+      cwd: "/workspace",
+      relativePath: "tasks.md",
+      failure: "changed_on_disk",
+    });
+    state.writeFile
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(conflict)))
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("temporary write failure")));
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <ToastProvider>{markdownPreview(false)}</ToastProvider>
+      </AppAtomRegistryProvider>,
+    );
+    {
+      using _timers = fakeTimers();
+      const checkbox = screen.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(checkbox.checked).toBe(false);
+      await act(async () => checkbox.click());
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(state.writeFile).toHaveBeenCalledOnce();
+      expect(screen.getByText("File changed on disk").query()).not.toBeNull();
+    }
+    const save = screen.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    const error = page.getByText("Could not save tasks.md", { exact: true });
+    await expect.element(error).toBeVisible();
+    expect(page.getByRole("button", { name: "Retry" }).query()).toBeNull();
+    expect(state.writeFile).toHaveBeenCalledTimes(2);
+    await save.click();
+    await expect.element(save).not.toBeInTheDocument();
+    await expect.element(error).not.toBeInTheDocument();
+    expect(state.writeFile).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps a truncated read read-only without queuing a replacement", async () => {
     using _settings = setup();
     await using screen = await render(markdownPreview(true));
@@ -382,7 +609,7 @@ describe("rendered Markdown task saves", () => {
     await act(async () => checkbox.click());
     await vi.advanceTimersByTimeAsync(500);
     expect(checkbox.checked).toBe(false);
-    expect(state.optimistic).toBeNull();
+    expect(getOptimisticProjectFileQueryData(environmentId, "/workspace", "tasks.md")).toBeNull();
     expect(state.writeFile).not.toHaveBeenCalled();
   });
 
@@ -401,6 +628,7 @@ describe("rendered Markdown task saves", () => {
         cwd: "/workspace",
         relativePath: "tasks.md",
         contents: "- [x] Keep the rest of this file\n",
+        ifRevisions: [fileContentRevision("- [ ] Keep the rest of this file\n")],
       },
     });
   });

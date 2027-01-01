@@ -141,6 +141,10 @@ def _put_secure_key(body: ApiKeysBody, request: Request):
     if len(body.keys) != 1:
         raise HTTPException(400, settings_connect.ONE_AT_A_TIME)
     (name, value), = body.keys.items()
+    from backend.decision_providers import KEYRING_ONLY
+
+    if name in KEYRING_ONLY and not api_auth.local_decision_access.get():
+        raise HTTPException(403, "Manage decision keys on this computer")
     saving = isinstance(value, str) and bool(value.strip())
     if saving:
         try:

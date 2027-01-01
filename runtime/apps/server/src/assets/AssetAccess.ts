@@ -53,6 +53,7 @@ import * as Stream from "effect/Stream";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import { assetUrlName } from "../nabla/assetUrlName.ts";
+import { KeptPictures } from "../nabla/keptPictures.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -139,6 +140,7 @@ const AssetClaimsSchema = Schema.Union([
     kind: Schema.Literal("media-file-exact"),
     filePath: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
+    fileName: Schema.optionalKey(Schema.String),
     device: Schema.String,
     inode: Schema.String,
     expiresAt: Schema.Number,
@@ -371,6 +373,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     readonly workspaceRoot: string | undefined;
     readonly resource: AssetResource;
     readonly expiresAt: number;
+    readonly fileName?: string;
   }) {
     const path = yield* Path.Path;
     // Resolving a network path makes Windows sign in to its host with the
@@ -436,16 +439,18 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
         checkedPath: input.requestedPath,
       });
     }
+    const fileName = input.fileName ?? path.basename(canonicalFile);
     return {
       claims: {
         version: 1 as const,
         kind: "media-file-exact" as const,
         filePath: canonicalFile,
         ...(download ? { download: true } : {}),
+        ...(input.fileName !== undefined ? { fileName: input.fileName } : {}),
         ...opened.identity,
         expiresAt: input.expiresAt,
       },
-      fileName: path.basename(canonicalFile),
+      fileName,
       fileRevision: opened.fileRevision,
       imageDimensions: opened.dimensions,
     };
@@ -565,20 +570,21 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
 
   switch (input.resource._tag) {
     case "media-file": {
+      const mediaResource = input.resource;
       let requestedPath = expandHomePath(
-        yield* toWslDrivePath(input.resource.path),
+        yield* toWslDrivePath(mediaResource.path),
         yield* HostProcess.HomeDirectory,
       );
       if (!path.isAbsolute(requestedPath)) {
         if (!input.workspaceRoot) {
-          return yield* new AssetWorkspaceContextNotFoundError({ resource: input.resource });
+          return yield* new AssetWorkspaceContextNotFoundError({ resource: mediaResource });
         }
         const workspaceRoot = yield* workspacePaths
           .normalizeWorkspaceRoot(input.workspaceRoot)
           .pipe(
             Effect.mapError(
               (cause) =>
-                new AssetWorkspaceRootNormalizationError({ resource: input.resource, cause }),
+                new AssetWorkspaceRootNormalizationError({ resource: mediaResource, cause }),
             ),
           );
         requestedPath = path.resolve(workspaceRoot, requestedPath);
@@ -586,9 +592,27 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       const finalized = yield* finalizeAbsoluteMediaFileAsset({
         requestedPath,
         workspaceRoot: input.workspaceRoot,
-        resource: input.resource,
+        resource: mediaResource,
         expiresAt,
-      });
+      }).pipe(
+        Effect.catchTag("AssetWorkspaceAssetNotFoundError", (notFound) =>
+          Effect.gen(function* () {
+            const keptPictures = yield* KeptPictures;
+            const keptPath = yield* keptPictures.find({
+              threadId: mediaResource.threadId,
+              path: requestedPath,
+            });
+            if (keptPath === null) return yield* notFound;
+            return yield* finalizeAbsoluteMediaFileAsset({
+              requestedPath: keptPath,
+              workspaceRoot: undefined,
+              resource: mediaResource,
+              expiresAt,
+              fileName: path.basename(requestedPath),
+            }).pipe(Effect.catchTag("AssetWorkspaceAssetNotFoundError", () => notFound));
+          }),
+        ),
+      );
       claims = finalized.claims;
       fileName = finalized.fileName;
       imageDimensions = finalized.imageDimensions;
@@ -999,7 +1023,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   if (decodedPath === null) return null;
   const path = yield* Path.Path;
   if (claims.kind === "media-file-exact") {
-    const fileName = path.basename(claims.filePath);
+    const fileName = claims.fileName ?? path.basename(claims.filePath);
     if (decodedPath !== fileName && decodedPath !== assetUrlName(fileName)) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(
       Effect.tapError((cause) =>
@@ -1027,7 +1051,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
           path: canonicalFile,
           mimeType,
           file,
-          ...(claims.download ? { download: true, fileName: path.basename(canonicalFile) } : {}),
+          ...(claims.download ? { download: true, fileName } : {}),
         } satisfies ResolvedAsset)
       : null;
   }

@@ -47,7 +47,7 @@ Select an agent in Agent Hub to open its page.
 - **Apps**, **Skills** and **Tools** show what it can use. Select **Add** to give it more.
 - **Instructions** can have up to 8,000 characters. Changes count from your next message.
 - **Use in chat** puts it in Chat's model list.
-- **Allow delegation** lets your other agents hand it work. It turns on by itself when you create a team with the agent from Chat; the card says so first.
+- Other agents and personal agents can hand work to agents you enable in Chat. Del and agents that bill your API key require you to start the chat yourself. Team chats keep their own rules.
 - **Highest permission** is the most it may ever do, in Chat and in teams.
 
 Select its name to change the name and the description. Its chats, teams and routines stay. Select its face to pick another one or to upload a photo. **⋯** at the top right has **Test connection**, which sends one real message, **View memory**, **Routines** and **Remove agent**.

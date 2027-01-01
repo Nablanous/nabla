@@ -1,6 +1,7 @@
 """D894. 에이전트가 청한 Routine 의 앞뒤 정의를 짓고, 사람이 본 한 벌만 커밋한다."""
 from __future__ import annotations
 
+from backend.api_auth import local_decision_session
 from backend.automations import agent_authoring as agent, authoring, chat_runs, schedule, store, team_routines, webhook
 
 _FULL = "Full access cannot be requested. Make this change yourself in Routines."
@@ -41,6 +42,8 @@ def _raises(before, after):
     new = (chat or {}).get("permission", "plan")
     permissions, modes = tuple(chat_runs.PERMISSIONS), team_routines.MODES
     changes = []
+    if after.get("condition") != previous.get("condition"):
+        changes.append("condition")
     if (permissions.index(new) > permissions.index(old)
             or modes.index(team_routines.mode_of(after)) > modes.index(team_routines.mode_of(previous))):
         changes.append("permission")
@@ -180,5 +183,6 @@ def apply(request, definitions, now):
     before, after = definitions
     if before is None:
         authoring._archive_previous(ident, now)
-    authoring._replace(ident, after, before, now, _history(request), restart=request["turn_on"], strict_history=True)
+    authoring._replace(ident, after, before, now, _history(request), restart=request["turn_on"], strict_history=True,
+                       host_session=local_decision_session.get())
     _cleanup_webhook(ident, after)

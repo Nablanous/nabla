@@ -1,4 +1,5 @@
 import type {
+  NablaEngineClosed,
   ProviderInstanceId,
   ServerProvider,
   ServerProviderUsageWindow,
@@ -20,6 +21,7 @@ import type { ContextWindowSnapshot } from "@nabla-engine/client-runtime/state/c
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { activeClosed, describeAccountClosed } from "../../nabla/accountClosed";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -51,14 +53,19 @@ export function ThreadDetailsUsage({
     providerInstanceId !== null
       ? collectProviderUsageLimits(providerInstanceId, providers, sources, now)
       : null;
+  const provider = providers.find((candidate) => candidate.instanceId === providerInstanceId);
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
   const limits =
     report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
-    providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits;
-  // The section is always offered (D750), so it shows only limits it can read: an account without
-  // subscription limits, or a failed read, leaves no row behind.
-  if (!limits || limitsNotice(limits)) return null;
+    provider?.usageLimits;
+  const closed = activeClosed(provider?.closed, now);
+  const notice = limits ? limitsNotice(limits) : null;
+  const probeNotice = limits?.unavailable?.reason === "probeFailed" ? notice : null;
+  const windows = closed?.why !== "refused" && limits && notice === null ? limits.windows : [];
+  // The section is always offered (D750): it shows readable limits, a closed account's state, or a
+  // failed read notice, while an account without subscription limits leaves no row behind.
+  if (!closed && !probeNotice && windows.length === 0) return null;
 
   return (
     <ThreadDetailsSection
@@ -67,7 +74,17 @@ export function ThreadDetailsUsage({
       showHeading={false}
     >
       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
-        {limits.windows.map((window) => (
+        {closed ? <ClosedRow closed={closed} now={now} /> : null}
+        {!closed && probeNotice ? (
+          <UsageRow
+            label="Usage"
+            fill={null}
+            tone={null}
+            value={probeNotice}
+            tooltip={<span className="text-foreground">{probeNotice}</span>}
+          />
+        ) : null}
+        {windows.map((window) => (
           <LimitRow key={window.id} window={window} now={now} />
         ))}
       </div>
@@ -128,6 +145,26 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
         />
       </div>
     </ThreadDetailsSection>
+  );
+}
+
+function ClosedRow({ closed, now }: { readonly closed: NablaEngineClosed; readonly now: number }) {
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const info = describeAccountClosed(closed, timestampFormat, now);
+  return (
+    <UsageRow
+      label="Usage"
+      fill={null}
+      tone={info.tone}
+      value={info.label}
+      ariaValue={info.summary}
+      tooltip={
+        <>
+          <span className="text-foreground">{info.label}</span>
+          {info.resetText ? <span className="text-muted-foreground">{info.resetText}</span> : null}
+        </>
+      }
+    />
   );
 }
 
@@ -233,12 +270,12 @@ function UsageRow({
         <span
           className={cn(
             // Text-only rows span the bar column so they never widen the shared value column.
-            "text-end font-medium tabular-nums",
-            fill === null && "col-span-2",
+            "text-end tabular-nums",
+            fill === null ? "col-span-2 min-w-0 truncate" : "font-medium",
             tone === "error"
-              ? "text-error-foreground"
+              ? "font-medium text-error-foreground"
               : tone === "warning"
-                ? "text-warning-foreground"
+                ? "font-medium text-warning-foreground"
                 : fill === null
                   ? "text-muted-foreground"
                   : "text-foreground/80",

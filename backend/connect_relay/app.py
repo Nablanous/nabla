@@ -831,11 +831,19 @@ def create_relay_app(
         """`may_return` is what a computer says when it leaves the account itself, as it does when its person signs out."""
         rt = get_runtime()
         account = await require_account(request, check_entitlement=True)
-        deleted = await asyncio.to_thread(rt.store.delete_device, device_id, account.user_id, stay_away=not may_return)
+        deleted, removed_at = await asyncio.to_thread(
+            rt.store.remove_device, device_id, account.user_id, stay_away=not may_return
+        )
         if not deleted:
             raise HTTPException(status_code=404, detail="device_not_found")
         await rt.broker.disconnect_device(device_id, reason="device_deleted")
-        return {"deleted": True, "device_id": device_id}
+        if removed_at is not None:
+            rt.broker.notify_device_removed(account.user_id, device_id, removed_at)
+        return {
+            "deleted": True,
+            "device_id": device_id,
+            **({"removed_at": removed_at} if removed_at is not None else {}),
+        }
 
     @app.post("/v1/devices/{device_id}/mint")
     async def mint_credential(device_id: str, body: MintRequest, request: Request) -> JSONResponse:
@@ -1118,6 +1126,9 @@ def create_relay_app(
             await asyncio.to_thread(_record_host_seen, rt.store, device.device_id, conn.last_seen_at)
             if not rt.broker.is_current_host(conn):
                 return
+            removed = await asyncio.to_thread(rt.store.list_removed_device_notices, account.user_id)
+            if not rt.broker.is_current_host(conn):
+                return
             await conn.greet(
                 {
                     "type": "hello_ok",
@@ -1127,6 +1138,7 @@ def create_relay_app(
                     **({"hooks": HOOK_VERSION} if hooks else {}),
                     "device_id": device.device_id,
                     "server_time": int(time.time()),
+                    "removed": removed,
                 }
             )
             while True:

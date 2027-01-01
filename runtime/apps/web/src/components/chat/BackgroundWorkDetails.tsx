@@ -6,6 +6,7 @@ import type {
 import type { ThreadStructure } from "@nabla-engine/client-runtime/state/shell";
 import { useState } from "react";
 
+import { laterPart } from "../../nabla/laterPart";
 import { InlineButton } from "../ui/button";
 import {
   Dialog,
@@ -16,7 +17,12 @@ import {
   DialogTrigger,
 } from "../ui/dialog";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
-import { ShellCommandBlock } from "./ShellCommandBlock";
+
+// Nabla: the command's colors (and the shell parser) load after the Chat's first picture (D927).
+const ShellCommandBlock = laterPart(
+  () => import("./ShellCommandBlock").then((module) => module.ShellCommandBlock),
+  { ahead: 3 },
+);
 
 export function BackgroundWorkDetails(props: {
   readonly environmentId: EnvironmentId;

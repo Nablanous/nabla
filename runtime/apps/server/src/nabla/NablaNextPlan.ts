@@ -19,6 +19,7 @@ import {
   type RunId,
   type ServerProvider,
   type ServerSettings,
+  type ServerSettingsError,
   type ThreadId,
 } from "@nabla-engine/contracts";
 import type { ProviderInstance } from "@nabla-engine/provider-core/server/driver";
@@ -171,6 +172,8 @@ export class NablaNextPlan extends Context.Reference<{
   readonly goOn: <E, R>(
     ended: EndedRun & { readonly send: (message: Message) => Effect.Effect<unknown, E, R> },
   ) => Effect.Effect<void, never, R>;
+  /** Apply the settings just written by a list read before the next turn can start. */
+  readonly reconcileInstances: Effect.Effect<void, ServerSettingsError>;
   readonly isAsking: (runId: RunId) => boolean;
   /** Ends what `goOn` is doing for a chat that someone stops. */
   readonly stop: (threadId: ThreadId) => void;
@@ -186,6 +189,7 @@ export class NablaNextPlan extends Context.Reference<{
 }>("@nabla-engine/server/nabla/NablaNextPlan", {
   defaultValue: () => ({
     goOn: () => Effect.void,
+    reconcileInstances: Effect.void,
     isAsking: () => false,
     stop: () => undefined,
     mayGoOn: () => Effect.succeed(false),
@@ -331,10 +335,10 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
 
   // The settings watcher moves an agent's instance in its own time. A turn that starts before it
   // did would run on the full plan again, and Nabla would take the next one for full.
-  const moveInstances = agents.sync.pipe(
-    Effect.andThen(serverSettings.getSettings),
+  const reconcileInstances = serverSettings.getSettings.pipe(
     Effect.flatMap((settings) => mutator.reconcile(derive(settings))),
   );
+  const moveInstances = Effect.andThen(agents.sync, reconcileInstances);
 
   const continuation = Effect.fn("NablaNextPlan.continuation")(function* (ended: EndedRun) {
     const { threadId, run } = ended;
@@ -453,6 +457,7 @@ const make = Effect.fn("NablaNextPlan.make")(function* (
   };
 
   return NablaNextPlan.of({
+    reconcileInstances,
     goOn: Effect.fn("NablaNextPlan.goOn")(function* ({ send, ...ended }) {
       const { threadId, run } = ended;
       if (run.status !== "failed" || decided.has(run.id)) return;

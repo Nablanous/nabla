@@ -53,9 +53,9 @@ JWKS_FORCED_GAP_S = 10.0             # 모르는 열쇠의 증명을 쏟아부�
 
 OPS_READ = frozenset({"ping", "chat_agents", "chat_list", "chat_get", "agents_list", "memory_export", "memory_search", "memory_read", "memory_core",
                       "thread_agents", "thread_list", "thread_get", "project_status", "project_todos", "overview"})
-OPS_WRITE = frozenset({"chat_start", "chat_send", "chat_stop", "chat_settle", "agent_create", "memory_import"})
+OPS_WRITE = frozenset({"chat_start", "chat_send", "chat_stop", "chat_settle", "agent_create", "agent_create_live", "team_create", "memory_import"})
 # 코딩 스레드의 쓰기(D761) - 그 PC 의 기록(`assistant_threads`)이 되풀이를 가리므로 PC 는 답을 따로 굳혀 두지 않는다(굳히면 허락한 뒤에도 옛 상태가 온다)
-OPS_THREAD_WRITE = frozenset({"thread_start", "thread_send", "thread_archive", "project_manage", "project_report", "project_todo_add"})
+OPS_THREAD_WRITE = frozenset({"thread_start", "thread_send", "thread_archive", "thread_stop", "project_manage", "project_report", "project_todo_add"})
 OPS_PROJECT_TODOS = frozenset({"project_todos", "project_todo_add"})
 OPS = OPS_READ | OPS_WRITE | OPS_THREAD_WRITE
 
@@ -686,6 +686,11 @@ def _caller_meta(conn: dict[str, Any], person: str) -> dict[str, Any]:
         "main": conn["id"] == person,
         "permission_tier": tier,
     }
+    # 새 선택은 서명되는 부르는 이 기록에만 싣는다. 도구 인수와 봇의 자기소개는 쓰지 않는다.
+    if (access := pa_confirmation.assistant_access(conn)) is not None:
+        meta["assistant_access"] = access
+        if isinstance(conn.get("assistant_access_revision"), str):
+            meta["assistant_access_revision"] = conn["assistant_access_revision"]
     if isinstance(conn.get("account_email"), str) and conn["account_email"].strip():
         meta["account_email"] = conn["account_email"].strip().lower()[:254]
     if isinstance(conn.get("account_label"), str) and conn["account_label"].strip():

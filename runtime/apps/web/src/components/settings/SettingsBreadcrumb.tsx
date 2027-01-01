@@ -1,4 +1,4 @@
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages } from "../../nabla/lazyGt";
 
 import {
   WorkspaceBreadcrumb,

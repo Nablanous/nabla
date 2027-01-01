@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import chat_engine, chat_engine_apps, chat_next_plan, engine_threads, model_catalog, plan_terms, roster, spend_gate, storage, usage
+from backend import chat_engine, chat_engine_apps, chat_engines, chat_next_plan, engine_threads, engine_usage, model_catalog, plan_terms, roster, spend_gate, storage, usage
 from backend.chat_engine import EngineError
 from tests._chat_engine_world import world
 from tests.model.test_chat_engine import team as saved_team
@@ -24,7 +24,7 @@ THREAD = "nabla-chat-1"
 
 
 def at(hours: float) -> str:
-    return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+    return (chat_next_plan._now() + timedelta(hours=hours)).isoformat()
 
 
 def window(percent: float, hours: float = 3, **more) -> dict:
@@ -33,16 +33,18 @@ def window(percent: float, hours: float = 3, **more) -> dict:
 
 @pytest.fixture
 def plans(tmp_path, monkeypatch):
-    """계정 넷(`claude` · `claude-work` · `codex` · `agy`)이 모두 넉넉히 남은 구독인 세계. `windows` 는 계정마다 읽힌 창, `metered` 는 종량으로 보이는 (계정, 모델),
+    """계정 넷(`claude` · `claude-work` · `codex` · `agy`)이 모두 넉넉히 남은 구독인 세계. `windows` 는 계정마다 읽힌 창, `as_of` 는 계정마다 읽힌 시각, `metered` 는 종량으로 보이는 (계정, 모델),
     `cells` 는 다른 회사로 갈 때 고르는 모듈의 답이다(앞이 낫다)."""
     world(tmp_path, monkeypatch)
-    state = {"windows": {}, "metered": set(), "asked": [], "cells": [("codex", CODEX, "max"), ("agy", f"{GEMINI} ({GEMINI_EFFORT.title()})", None), ("claude", "claude-opus-5-5", "high"),
-                                                                    ("claude-work", "claude-opus-5-5", "high")]}
+    state = {"windows": {}, "as_of": {}, "metered": set(), "asked": [], "cells": [("codex", CODEX, "max"), ("agy", f"{GEMINI} ({GEMINI_EFFORT.title()})", None), ("claude", "claude-opus-5-5", "high"),
+                                                                                   ("claude-work", "claude-opus-5-5", "high")]}
 
     def snapshot(refresh=False, *, cached_only=False):
-        now = datetime.now(timezone.utc).isoformat()
+        current = chat_next_plan._now()
+        now = current.isoformat()
         rows = [{"id": doc["id"], "account_id": doc["id"], "quota": usage._quota(
-            {"status": "ok", "as_of": now, "source": "test", "windows": state["windows"].get(doc["id"], [window(20)])})} for doc in roster.list_agents()]
+            {"status": "ok", "as_of": state["as_of"].get(doc["id"], now), "source": "test",
+             "windows": state["windows"].get(doc["id"], [window(20)])}, now=current)} for doc in roster.list_agents()]
         return {"as_of": now, "providers": {}, "accounts": [], "agents": rows, "local": {}}
 
     def cells(fields, role="agent", *, agents=None, stakes=None, snapshot=None, **_):
@@ -479,6 +481,386 @@ def test_a_second_account_at_its_limit_never_picks_an_account_the_engine_knows_i
         "text": "Fix the failing test", "runtimeMode": "full-access", "interactionMode": "default",
     })
     assert third["next"]["instanceId"] == "claudeAgent"
+
+
+def _report_turn(
+    turn_id: str,
+    *,
+    instance: str,
+    driver: str = "claudeAgent",
+    agent_id: str | None = None,
+    status: str = "completed",
+    started_at: datetime,
+    completed_at: datetime | None = None,
+) -> dict:
+    body = {
+        "threadId": THREAD,
+        "providerTurnId": turn_id,
+        "status": status,
+        "instanceId": instance,
+        "driver": driver,
+        "agentId": agent_id,
+        "model": "claude-opus-5-5",
+        "startedAt": started_at.isoformat(),
+        "completedAt": (completed_at or (started_at + timedelta(minutes=1))).isoformat(),
+        "turnTokenUsage": {"usageStatus": "complete", "inputTokens": 100, "outputTokens": 50},
+    }
+    return engine_usage.record({"id": chat_engine.CONNECTION_ID}, body, data_root=storage.root())
+
+
+@picks_a_model
+def test_a_refused_agents_stand_in_comes_home_once_usage_is_read_again(plans, monkeypatch):
+    """거절된 계정의 사용량이 거절 뒤에 다시 읽히면, 대신 서던 특화 에이전트와 팀이 하루를 기다리지 않고 제 계정으로 돌아온다(D906)."""
+    clock = [datetime(2027, 1, 1, 1, 0, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    crew = team("claude", permission="edits")
+    ask_agent(lead, reset=4.0)
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(92, 60)]
+    assert chat_engine.find(lead).account_id == "claude-work"
+
+    clock[0] += timedelta(hours=4, minutes=1)
+    moved_lead = ask_agent(lead, reset=None, refused=True)
+    moved_crew = ask_agent(crew, reset=None, refused=True)
+    assert moved_lead["to"] == "Codex" and chat_engine.find(lead).account_id == "codex"
+    assert moved_crew["to"] == "Codex" and chat_engine.find(crew).account_id == "codex"
+
+    clock[0] += timedelta(hours=1)
+    plans["windows"]["claude"] = [window(0, 160)]
+    back_lead = chat_engine.find(lead)
+    back_crew = chat_engine.find(crew)
+    assert back_lead.account_id == "claude" and back_lead.own is None
+    assert back_crew.account_id == "claude" and "standIn" not in chat_engine.owner_view(lead)
+
+
+@picks_a_model
+def test_a_refused_account_can_be_picked_again_once_usage_is_read_again(plans, monkeypatch):
+    """거절된 계정의 사용량이 거절 뒤에 다시 읽히면, 다른 계정이 한도에 닿은 평범한 대화가 다른 회사가 아니라 살아난 같은 회사 계정으로 간다(D906)."""
+    clock = [datetime(2027, 1, 1, 1, 0, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    ask_agent(lead, reset=4.0)
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(92, 60)]
+
+    clock[0] += timedelta(hours=4, minutes=1)
+    assert ask_agent(lead, reset=None, refused=True)["to"] == "Codex"
+
+    clock[0] += timedelta(hours=1)
+    plans["windows"]["claude"] = [window(0, 160)]
+    clock[0] += timedelta(hours=3)
+    plans["windows"]["claude-work"] = [window(100, 60)]
+    got = ask("hub-claude-work", reset=60)
+    assert got["next"] == {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}
+    assert chat_engine.find(lead).account_id == "claude"
+
+
+@picks_a_model
+def test_a_standing_agent_returns_home_when_fresh_snapshot_sees_its_home_recovered(plans, monkeypatch):
+    """캐시된 사용량은 비어 있고 `/next-plan` 의 새 스냅숏에서 제 계정이 살아난 것이 보이면, 대신 서던 에이전트가 그 자리에서 제 계정으로 돌아간다(D906)."""
+    clock = [datetime(2027, 1, 1, 5, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(92, 60)]
+    assert ask_agent(lead, reset=None, refused=True)["to"] == "Codex"
+    assert chat_engine.find(lead).account_id == "codex"
+
+    real_snapshot = usage.snapshot
+
+    def snapshot(refresh=False, *, cached_only=False):
+        if cached_only:
+            return {"as_of": clock[0].isoformat(), "providers": {}, "accounts": [], "agents": [], "local": {}}
+        return real_snapshot(refresh=refresh, cached_only=False)
+
+    monkeypatch.setattr(usage, "snapshot", snapshot)
+    clock[0] += timedelta(hours=1)
+    plans["windows"]["claude"] = [window(0, 160)]
+    plans["windows"]["codex"] = [window(100, 10)]
+    got = ask_agent(lead, reset=10, startedAt=(clock[0] - timedelta(minutes=1)).isoformat())
+    assert got["next"] == {"instanceId": f"nabla-{lead}", "model": "claude-opus-5-5", "effort": "high"}
+    assert (got["from"], got["to"]) == ("Codex", "Claude Code")
+    assert chat_engine.find(lead).account_id == "claude" and chat_engine.find(lead).own is None
+
+
+def test_a_refused_account_comes_back_after_a_later_turn_completes(plans, monkeypatch):
+    """사용량이 읽히지 않아도 거절 뒤에 시작해 끝까지 간 차례가 보고되면 그 계정의 거절과 대신 서기가 함께 풀린다(D906)."""
+    clock = [datetime(2027, 1, 1, 5, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(20, 60)]
+    try:
+        refused_at = clock[0]
+        assert ask_agent(lead, reset=None, refused=True)["to"] == "Claude Code (Work)"
+        assert chat_engine.find(lead).account_id == "claude-work"
+
+        # 거절 전에 시작한 차례, 실패한 차례, 대신 서는 계정에서 끝난 차례는 증거가 아니다
+        clock[0] += timedelta(minutes=5)
+        _report_turn("turn-before", instance="claudeAgent", status="completed", started_at=refused_at - timedelta(minutes=1), completed_at=clock[0])
+        _report_turn("turn-failed", instance="claudeAgent", status="failed", started_at=refused_at + timedelta(minutes=1), completed_at=clock[0])
+        _report_turn("turn-standin", instance=f"nabla-{lead}", agent_id=lead, status="completed", started_at=refused_at + timedelta(minutes=2), completed_at=clock[0])
+        assert chat_engine.find(lead).account_id == "claude-work"
+        assert "claudeAgent" in chat_next_plan._read()["limited"]
+
+        # 거절 뒤에 시작해 끝까지 간 차례는 살아났다는 증거다
+        clock[0] += timedelta(minutes=5)
+        _report_turn("turn-live", instance="claudeAgent", status="completed", started_at=refused_at + timedelta(minutes=6), completed_at=clock[0])
+        assert chat_engine.find(lead).account_id == "claude"
+        plans["windows"]["claude-work"] = [window(100, 60)]
+        assert ask("hub-claude-work", reset=60)["next"] == {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}
+    finally:
+        engine_usage._reset_for_tests()
+
+
+@picks_a_model
+def test_a_refused_account_stays_away_without_fresh_evidence_and_does_not_ping_pong(plans, monkeypatch):
+    """증거가 없거나 거절 전 사용량뿐이면 거절이 풀리지 않고, 사용량만 읽히며 계속 거절되는 계정과는 오가며 되풀이하지 않는다(D906)."""
+    clock = [datetime(2027, 1, 1, 5, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(92, 60)]
+    try:
+        refused_at = clock[0]
+        assert ask_agent(lead, reset=None, refused=True)["to"] == "Codex"
+
+        # 아직 거절되고 사용량이 읽히지 않는다 - 엔진의 closed 표지가 없어도 증거가 아니다
+        clock[0] += timedelta(hours=1)
+        assert chat_engines.closed_accounts() == {}
+        assert chat_engine.find(lead).account_id == "codex"
+        plans["windows"]["claude-work"] = [window(100, 60)]
+        assert ask("hub-claude-work", reset=60)["next"]["instanceId"] != "claudeAgent"
+
+        # 거절된 때보다 앞서거나 같은 시각에 읽힌 사용량도 증거가 아니다
+        plans["windows"]["claude"] = [window(0, 160)]
+        plans["as_of"]["claude"] = (refused_at - timedelta(minutes=5)).isoformat()
+        assert chat_engine.find(lead).account_id == "codex"
+        assert ask("hub-claude-work", reset=60)["next"]["instanceId"] != "claudeAgent"
+        plans["as_of"]["claude"] = refused_at.isoformat()
+        assert chat_engine.find(lead).account_id == "codex"
+
+        # 엔진이 여전히 거절(closed)로 알고 있으면 사용량이 읽혀도 풀지 않는다
+        plans["as_of"]["claude"] = clock[0].isoformat()
+        monkeypatch.setattr(chat_engines, "closed_accounts", lambda: {"claude": {"why": "refused", "until": None}})
+        assert chat_engine.find(lead).account_id == "codex"
+        monkeypatch.setattr(chat_engines, "closed_accounts", lambda: {})
+
+        # 사용량이 거절 뒤 시각으로 읽히면 한 번 돌아가 본다
+        assert chat_engine.find(lead).account_id == "claude"
+
+        # 그런데 그 계정에서 다시 거절되면(사용량은 계속 읽히더라도) 사용량만으로 다시 열어 되풀이하지 않는다
+        clock[0] += timedelta(minutes=10)
+        second_refusal = clock[0]
+        plans["as_of"]["claude"] = (second_refusal - timedelta(minutes=1)).isoformat()  # 캐시된 직전 값이어도 이미 한 번 속았다
+        assert ask_agent(lead, reset=None, refused=True)["to"] == "Codex"
+        clock[0] += timedelta(hours=1)
+        plans["as_of"]["claude"] = clock[0].isoformat()
+        assert chat_engine.find(lead).account_id == "codex"
+        assert ask("hub-claude-work", reset=60)["next"]["instanceId"] != "claudeAgent"
+
+        # 그 상태에서도 거절 뒤 시작해 끝까지 간 차례는 진짜 증거라 풀린다
+        _report_turn("turn-real", instance="claudeAgent", status="completed", started_at=second_refusal + timedelta(minutes=5), completed_at=clock[0])
+        assert chat_engine.find(lead).account_id == "claude"
+    finally:
+        engine_usage._reset_for_tests()
+
+
+def _stand_in_after_refusal(plans, monkeypatch):
+    clock = [datetime(2027, 1, 1, 5, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(92, 60)]
+    assert ask_agent(lead, reset=None, refused=True)["to"] == "Codex"
+    assert chat_engine.find(lead).account_id == "codex"
+    return clock, lead
+
+
+@picks_a_model
+def test_a_refused_account_that_recovers_full_stays_limited_until_its_window_resets(plans, monkeypatch):
+    """거절이 풀린 것이 사용량으로 보였지만 그 창이 다 차 있으면, 에이전트는 풀리는 때까지 대신 서고 평범한 대화도 그 계정을 고르지 않는다(D906)."""
+    clock, lead = _stand_in_after_refusal(plans, monkeypatch)
+    clock[0] += timedelta(hours=1)
+    plans["windows"]["claude"] = [window(100, 4)]
+    expected_reset = at(4)
+
+    # 대신 서던 곳에는 자리가 남아 있으므로 다 찬 제 계정으로 돌아가지 않고, 24시간이 아니라 창이 풀리는 때로 기한이 바뀐다
+    assert chat_engine.find(lead).account_id == "codex"
+    doc = stored()
+    assert doc["limited"]["claudeAgent"] == {"until": expected_reset, "scope": None}
+    assert doc["stand_ins"][lead]["until"] == expected_reset and "refused" not in doc["stand_ins"][lead]
+
+    # 평범한 대화도 그 창이 풀리기 전에는 다 찬 계정을 고르지 않는다
+    plans["windows"]["claude-work"] = [window(100, 60)]
+    plain = ask("hub-claude-work", reset=60)
+    assert plain["next"] is not None and plain["next"]["instanceId"] != "claudeAgent"
+
+    # 창이 풀리는 때가 되면(24시간이 아니라 4시간 뒤) 저절로 제 계정으로 돌아온다
+    clock[0] += timedelta(hours=4, minutes=1)
+    plans["windows"]["claude"] = [window(0, 160)]
+    assert chat_engine.find(lead).account_id == "claude"
+
+
+@picks_a_model
+@pytest.mark.parametrize("fresh_only", [True, False])
+def test_a_standing_agent_moves_to_another_plan_when_both_home_and_stand_in_are_full(plans, monkeypatch, fresh_only):
+    """제 계정의 거절은 풀렸지만 100% 차 있고 대신 서던 Codex 도 한도에 닿으면, 캐시 여부와 관계없이 자리가 남은 계정으로 잇는다(D906)."""
+    clock, lead = _stand_in_after_refusal(plans, monkeypatch)
+    opened = chat_engine.find(lead).summary["accountVersion"]
+    if fresh_only:
+        real = usage.snapshot
+
+        def snapshot(refresh=False, *, cached_only=False):
+            if cached_only:
+                return {"as_of": clock[0].isoformat(), "providers": {}, "accounts": [], "agents": [], "local": {}}
+            return real(refresh=refresh, cached_only=False)
+
+        monkeypatch.setattr(usage, "snapshot", snapshot)
+
+    clock[0] += timedelta(hours=1)
+    plans["windows"]["claude"] = [window(100, 4)]
+    plans["windows"]["claude-work"] = [window(50, 60)]
+    plans["windows"]["codex"] = [window(100, 160)]
+    expected_reset = at(4)
+
+    got = ask_agent(lead, reset=160, **({} if fresh_only else {"accountVersion": opened}))
+    assert got["next"] is not None
+    assert chat_engine.find(lead).account_id in ("claude-work", "agy")
+    assert stored()["stand_ins"][lead]["until"] == expected_reset
+
+
+@picks_a_model
+def test_a_refused_account_that_recovers_with_only_one_model_window_full_blocks_only_that_model(plans, monkeypatch):
+    """거절이 풀린 사용량에서 모델 하나의 창만 찼으면 지금 있는 규칙대로 그 모델만 막히고, 다른 모델의 에이전트와 대화는 곧바로 돌아온다(D906)."""
+    clock = [datetime(2027, 1, 1, 5, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    opus = make("Opus Fixer", model="claude-opus-5-5")
+    sonnet = make("Sonnet Fixer", model="claude-sonnet-5-5")
+    plans["windows"]["claude"] = []
+    plans["windows"]["claude-work"] = [window(92, 60)]
+    assert ask_agent(opus, reset=None, refused=True)["to"] == "Codex"
+    assert ask_agent(sonnet, reset=None, refused=True)["to"] == "Codex"
+
+    clock[0] += timedelta(hours=1)
+    plans["windows"]["claude"] = [window(40, 3), window(100, 90, scope_model="Sonnet", scope_families=["claude-sonnet"])]
+    sonnet_reset = at(90)
+
+    # Opus 에이전트는 곧바로 제 계정으로 돌아오고, Sonnet 에이전트는 Sonnet 창이 풀리는 때까지 대신 선다
+    assert chat_engine.find(opus).account_id == "claude"
+    assert chat_engine.find(sonnet).account_id == "codex"
+    doc = stored()
+    assert doc["limited"]["claudeAgent"] == {"until": sonnet_reset, "scope": {"scope_model": "Sonnet", "scope_families": ["claude-sonnet"]}}
+    assert doc["stand_ins"][sonnet]["until"] == sonnet_reset and "refused" not in doc["stand_ins"][sonnet]
+
+    # 평범한 대화도 Opus 는 곧바로 claudeAgent 로 가고, Sonnet 은 claudeAgent 의 Sonnet 으로 가지 않는다
+    plans["windows"]["claude-work"] = [window(100, 60)]
+    opus_chat = ask("hub-claude-work", model="claude-opus-5-5", reset=60)
+    assert opus_chat["next"] == {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}
+    sonnet_chat = ask("hub-claude-work", model="claude-sonnet-5-5", reset=60)
+    assert sonnet_chat["next"] is not None
+    assert not (sonnet_chat["next"]["instanceId"] == "claudeAgent" and sonnet_chat["next"]["model"] == "claude-sonnet-5-5")
+
+    # Sonnet 창이 풀리면 Sonnet 에이전트도 제 계정으로 돌아온다
+    clock[0] += timedelta(hours=90, minutes=1)
+    plans["windows"]["claude"] = [window(0, 160)]
+    assert chat_engine.find(sonnet).account_id == "claude"
+
+
+@picks_a_model
+def test_an_active_quota_limit_on_home_keeps_a_refusal_stand_in_from_returning(plans, monkeypatch):
+    """제 계정에 거절이 아닌 한도 기록이 살아 있으면 사용량이 읽혔다는 까닭만으로 대신 서던 에이전트를 돌려보내지 않는다(D906)."""
+    clock, lead = _stand_in_after_refusal(plans, monkeypatch)
+    clock[0] += timedelta(minutes=30)
+    plans["windows"]["claude"] = [window(100, 4)]
+    limit_reset = at(4)
+    assert ask(reset=4)["to"] == "Codex"
+
+    # 한도가 살아 있는 동안에는 사용량이 비어 보여도 제 계정으로 돌아가지 않는다
+    clock[0] += timedelta(minutes=30)
+    plans["windows"]["claude"] = [window(0, 160)]
+    assert chat_engine.find(lead).account_id == "codex"
+    assert stored()["stand_ins"][lead]["until"] == limit_reset
+
+    # 디스크에 한도 기록과 거절 대신 서기 줄이 함께 남아 있어도 마찬가지로 돌려보내지 않는다
+    doc = stored()
+    doc["stand_ins"][lead].update({"refused": True, "home": "claudeAgent", "refused_at": (clock[0] - timedelta(hours=1)).isoformat(), "until": at(20)})
+    (storage.root() / "config" / chat_next_plan.FILE).write_text(json.dumps(doc), encoding="utf-8")
+    assert chat_engine.find(lead).account_id == "codex"
+
+
+@picks_a_model
+def test_a_failing_usage_read_leaves_the_agent_list_and_stand_in_intact(plans, monkeypatch):
+    """사용량을 읽다가 예외가 나도 에이전트 목록이 깨지지 않고, 증거가 없는 것으로 보고 지금 자리에 머문다(D906)."""
+    clock, lead = _stand_in_after_refusal(plans, monkeypatch)
+    clock[0] += timedelta(hours=1)
+
+    def broken(*_, **__):
+        raise RuntimeError("usage is broken")
+
+    monkeypatch.setattr(usage, "snapshot", broken)
+    assert chat_engine.find(lead).account_id == "codex"
+
+
+def test_real_cached_usage_read_in_standing_does_not_recurse(tmp_path, monkeypatch, unsealed_usage_snapshot):
+    """가짜 스냅숏이 아니라 진짜 `usage.snapshot(cached_only=True)` 로 읽어도 목록을 한 번 지을 때 스스로를 다시 부르지 않는다."""
+    world(tmp_path, monkeypatch)
+    lead = make()
+    now = chat_next_plan._now()
+    row = {"until": (now + timedelta(hours=20)).isoformat(), "at": now.isoformat(), "refused": True, "home": "claudeAgent", "refused_at": now.isoformat(),
+           "base_agent": "codex", "engine": {"model_id": "codex"}, "capabilities": None, "effort": None, "instead": None}
+    path = storage.root() / "config" / chat_next_plan.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema": 1, "limited": {"claudeAgent": {"until": row["until"], "scope": None, "refused": True, "at": row["at"]}},
+                                "stand_ins": {lead: row}}), encoding="utf-8")
+    calls = []
+    real = usage._snapshot
+    monkeypatch.setattr(usage, "_snapshot", lambda refresh, cached_only: (calls.append(cached_only), real(refresh, cached_only))[1])
+    monkeypatch.setattr(chat_next_plan, "switched_on", lambda: True)
+    assert chat_engine.find(lead) is not None
+    assert calls == [True]
+
+
+def test_quota_limit_and_legacy_next_plans_file_keep_existing_behavior(plans, monkeypatch):
+    """한도로 막힌 계정과 디스크의 옛 모양 next-plans.json 은 사용량이나 완료 차례로 앞당겨 풀리지 않고 기한을 그대로 따른다(D849 · D906)."""
+    clock = [datetime(2027, 1, 1, 5, 1, tzinfo=timezone.utc)]
+    monkeypatch.setattr(chat_next_plan, "_now", lambda: clock[0])
+    lead = make()
+    plans["windows"]["claude"] = [window(100, 4)]
+    try:
+        assert ask_agent(lead, reset=4.0)["to"] == "Claude Code (Work)"
+        assert chat_engine.find(lead).account_id == "claude-work"
+
+        # 한도 막힘은 새 사용량과 완료 차례가 와도 풀리는 때까지 그대로 둔다
+        clock[0] += timedelta(hours=1)
+        plans["windows"]["claude"] = [window(0, 160)]
+        _report_turn("turn-quota", instance="claudeAgent", status="completed", started_at=clock[0] - timedelta(minutes=5), completed_at=clock[0])
+        assert chat_engine.find(lead).account_id == "claude-work"
+        assert ask("hub-claude-work", reset=60)["next"]["instanceId"] != "claudeAgent"
+
+        # 디스크에 옛 모양(refused · home · refused_at 없음)으로 남은 파일도 그대로 읽혀 기한까지 유지된다
+        legacy_until = (clock[0] + timedelta(hours=10)).isoformat()
+        legacy = stored()
+        legacy["limited"] = {"claudeAgent": {"until": legacy_until, "scope": None}}
+        legacy["stand_ins"][lead] = {
+            key: value for key, value in legacy["stand_ins"][lead].items()
+            if key not in ("refused", "home", "refused_at", "by_usage")
+        }
+        legacy["stand_ins"][lead]["until"] = legacy_until
+        (storage.root() / "config" / chat_next_plan.FILE).write_text(json.dumps(legacy), encoding="utf-8")
+
+        clock[0] += timedelta(hours=1)
+        plans["windows"]["claude"] = [window(0, 160)]
+        _report_turn("turn-legacy", instance="claudeAgent", status="completed", started_at=clock[0] - timedelta(minutes=5), completed_at=clock[0])
+        assert chat_engine.find(lead).account_id == "claude-work"
+        assert "claudeAgent" in chat_next_plan._read()["limited"]
+
+        clock[0] += timedelta(hours=10)
+        assert chat_engine.find(lead).account_id == "claude"
+        assert chat_next_plan._read() == {"limited": {}, "stand_ins": {}}
+    finally:
+        engine_usage._reset_for_tests()
 
 
 def test_nothing_gets_wider_by_moving(plans, monkeypatch):

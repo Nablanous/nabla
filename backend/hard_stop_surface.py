@@ -55,7 +55,7 @@ _INERT_DUNDERS = {"__name__", "__qualname__", "__module__", "__doc__", "__file__
 # 비용 문이 걸렸는지 읽는 칸(`spend_gate.ENTRANCES` 의 probe 속성)과 그 칸을 든 그릇(`app.state`), 만들 때 받은 `app` 에서 문을 꺼내는 주인(`RunManager`).
 # 칸을 지우거나 덮으면, 그릇을 바꾸면, 문 없는 앱으로 주인을 새로 지으면 비용 문 없이 `_start(spend=None)` 에 닿는다(3차 리뷰). 칸은 읽기까지, 그릇은 쓰기 · 지우기를,
 # 주인은 그 클래스일 수 있는 값(이름 · 별칭 · 런타임에 꺼낸 `type(x)`)이 비교 · 이름 읽기(`_NAME_READS`) · 형 검사 · 주석 밖으로 흐르는 것을 사실로 둔다(#330 1차 리뷰)
-_GATE_SLOTS = {"run_admission", "COST_DOOR", "SPEND_BOUNDARY", "CLOSE_PAID_PROVIDERS"}
+_GATE_SLOTS = {"run_admission", "COST_DOOR", "SPEND_BOUNDARY", "CLOSE_PAID_PROVIDERS", "reserve_decision_cost"}
 _GATE_CONTAINERS = {"app", "state"}
 _GATE_OWNERS = {"RunManager"}
 _NAME_READS = {"__name__", "__qualname__", "__module__"}
@@ -65,7 +65,7 @@ _COST_MODULES = {"backend.agent_billing", "backend.memory.budget", "backend.memo
                  "backend.spend_gate", "backend.spend_guard", "backend.spend_ledger", "backend.task_cost", "backend.executor.team_runner",
                  "backend.harness_probe", "backend.node_chat", "backend.registry_api", "backend.tasks", "backend.automations.scheduler",
                  "backend.runs_api", "backend.run_manager", "backend.tenancy_license", "backend.tenancy_account", "backend.chat_engine_api", "backend.spend_chat_engine",
-                 "backend.model_tools", "backend.cli", "backend.spend_terminal", "backend.report_triage"}
+                 "backend.model_tools", "backend.decision_tools", "backend.spend_decisions", "backend.cli", "backend.spend_terminal", "backend.report_triage"}
 
 
 class Unproven(ValueError):

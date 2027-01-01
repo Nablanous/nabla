@@ -1176,3 +1176,63 @@ for (const failure of ['cleanup', 'removal']) {
     await expect(toast).toContainText(failure === 'cleanup' ? 'Account removed. Some settings could not be cleared.' : 'New account could not be removed.')
   })
 }
+
+test('Providers keeps a plan-inactive Claude account visible in Usage, warns in Accounts, and links to Open billing instead of Sign in', async ({ page }) => {
+  const catalog = structuredClone(CATALOG)
+  catalog.installed = catalog.installed.map((r) => (r.id === 'claude' ? { ...r, accounts_supported: true } : r))
+  const roster = [
+    ...structuredClone(ROSTER),
+    { id: 'claude-work', name: 'Claude Code · Work', harness_id: 'claude', runtime: 'cli', enabled: true, agent_class: 'base',
+      account: { vendor: 'claude', label: 'Work' } },
+  ]
+  const statuses = {
+    ...STATUSES,
+    claude: { ...STATUSES.claude, installed: true, logged_in: true, email: 'first@example.test', login_available: true },
+    'claude-work': { id: 'claude-work', installed: true, logged_in: true, email: 'work@example.test', login_available: true },
+  }
+  const resets = new Date(Date.now() + 3 * 3_600_000).toISOString()
+  await stubConnect(page, { catalog, roster, statuses })
+  await page.route('**/api/usage*', (route) => route.fulfill({ json: {
+    as_of: new Date().toISOString(),
+    providers: { claude: { status: 'error', failure_kind: 'plan-inactive', windows: [] } },
+    local: { by_model: {}, by_agent: {}, days: [] },
+    agents: [
+      { id: 'claude', name: 'Claude Code', provider_id: 'claude', account_id: 'claude', quota: { known: false, fresh: false, windows: [] } },
+      { id: 'claude-work', name: 'Claude Code · Work', provider_id: 'claude', account_id: 'claude:agent-claude-work',
+        quota: { known: true, fresh: true, windows: [{ id: 'session', label: 'Session (5h)', percent: 34, resets_at: resets, severity: 'normal' }] } },
+    ],
+    accounts: [
+      { id: 'claude', vendor: 'claude', label: null, default: true, email: 'first@example.test', plan: 'Max',
+        status: 'error', failure_kind: 'plan-inactive', error: 'HTTP 403', windows: [] },
+      { id: 'claude:agent-claude-work', vendor: 'claude', label: 'Work', default: false, email: 'work@example.test', plan: 'Pro',
+        status: 'ok', as_of: new Date().toISOString(),
+        windows: [{ id: 'session', label: 'Session (5h)', percent: 34, resets_at: resets, severity: 'normal' }] },
+    ],
+  } }))
+
+  const setup = await openSettings(page, 'connect')
+  // 왼쪽 목록 짧은 상태: 두 계정 중 하나만 막혔으므로 Account plan inactive
+  await expect(setup.getByTestId('connect-pick-sub-claude')).toContainText('Account plan inactive')
+
+  // Accounts 칸: 막힌 첫 계정 줄에 Plan inactive 낱말(warn) · Open billing 링크가 서고 로그인 단추는 없다
+  const firstRow = setup.getByTestId('connect-account-claude')
+  await expect(firstRow.getByTestId('connect-account-claude-block')).toHaveText('Plan inactive')
+  await expect(firstRow.getByTestId('connect-account-claude-meta')).toContainText('Signed in as')
+  await expect(firstRow).not.toContainText('first@example.test')
+  const billing = firstRow.getByTestId('connect-account-claude-action')
+  await expect(billing).toHaveText('Open billing')
+  await expect(billing).toHaveAttribute('href', 'https://claude.ai/settings/billing')
+  await expect(firstRow.getByRole('button', { name: /Sign in/ })).toHaveCount(0)
+
+  // 둘째 계정(정상)은 막힘 낱말도 조치 단추도 없다
+  const secondRow = setup.getByTestId('connect-account-claude-work')
+  await expect(secondRow.getByTestId('connect-account-claude-work-block')).toHaveCount(0)
+  await expect(secondRow.getByTestId('connect-account-claude-work-action')).toHaveCount(0)
+
+  // Usage 칸: 두 계정 모두 서고, 첫 계정은 Plan inactive, 둘째 계정은 34% 막대다
+  const usage = setup.getByTestId('connect-usage')
+  await expect(usage).toBeVisible()
+  await expect(usage.locator('h3')).toHaveText(['Claude Code', 'Work'])
+  await expect(usage.getByTestId('connect-usage-state-claude')).toHaveText('Plan inactive')
+  await expect(usage.getByTestId('connect-usage-claude-work')).toContainText('34%')
+})

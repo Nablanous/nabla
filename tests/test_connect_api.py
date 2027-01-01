@@ -543,7 +543,7 @@ def test_connect_api_strictly_host_gated_and_requires_human_when_enabled(tmp_pat
 
     # 1. Every /api/connect/* route is classified HOST in route_capabilities.py
     connect_rows = {k: v for k, v in caps.ROUTE_CAPABILITIES.items() if k[1].startswith("/api/connect/")}
-    assert len(connect_rows) == 34
+    assert len(connect_rows) == 37
     for key, row in connect_rows.items():
         assert row == caps.HOST, key
         for role in ("owner", "editor", "viewer"):

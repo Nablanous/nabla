@@ -13,7 +13,6 @@ import {
   type ProviderInstanceConfig,
   type ServerProvider,
 } from "@nabla-engine/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -24,9 +23,10 @@ import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as AntigravityCliSignIn from "./antigravityCliSignIn.ts";
 import * as NablaHttp from "./http.ts";
-import { closedForAll, NablaAccountRoom } from "./NablaAccountRoom.ts";
+import { closedForAll, NablaAccountRoom, toWireClosed } from "./NablaAccountRoom.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaEngineRegistry from "./NablaEngineRegistry.ts";
+import { NablaNextPlan } from "./NablaNextPlan.ts";
 import { checkedStatus } from "./providerCheck.ts";
 
 const ENGINES_ROUTE = "/api/nabla/engines";
@@ -153,17 +153,7 @@ export const listEngines = Effect.fn("NablaEngineApi.listEngines")(function* () 
           listed: registry.listed.has(instanceId),
           pendingEnabled: registry.pending.get(instanceId) ?? null,
           ...(usageLimits !== undefined ? { usageLimits } : {}),
-          ...(closed !== undefined
-            ? {
-                closed: {
-                  why: closed.why,
-                  until:
-                    closed.until === null
-                      ? null
-                      : DateTime.formatIso(DateTime.makeUnsafe(closed.until)),
-                },
-              }
-            : {}),
+          ...(closed !== undefined ? { closed: toWireClosed(closed) } : {}),
         },
       ];
     },
@@ -212,7 +202,7 @@ const retryFailedHarnesses = Effect.gen(function* () {
 
 /**
  * `POST /api/nabla/lists/read`: reads Nabla's agents and engines (4.1, 4.8) now, not at the next
- * poll. Nabla asks after a person changed one, so that person's next message meets the change.
+ * poll. The next message must see the new account, including when a stand-in expires.
  */
 const layerReadLists = HttpRouter.add(
   "POST",
@@ -224,6 +214,7 @@ const layerReadLists = HttpRouter.add(
     const agents = yield* NablaAgentRegistry.NablaAgentRegistry;
     const engines = yield* NablaEngineRegistry.NablaEngineRegistry;
     yield* Effect.all([agents.sync, engines.sync], { concurrency: "unbounded", discard: true });
+    yield* (yield* NablaNextPlan).reconcileInstances;
     yield* retryFailedHarnesses;
     return NablaHttp.jsonResponse({ ok: true });
   }),

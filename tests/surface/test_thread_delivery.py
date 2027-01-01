@@ -336,31 +336,41 @@ def test_task_threads_take_no_messages(world):
     assert (refused["state"], refused["code"]) == ("refused", "out_of_scope")
 
 
-def test_a_specialized_agent_takes_work_only_when_its_owner_allows_it(world):
+def test_a_harness_on_the_persons_key_gets_mail_without_starting_a_turn(pair):
+    world, a, b = pair
+    world.fake.threads[b].update(instanceId="hub-deepseek", driver="acpRegistry")
+    assert world.member(a, b)["tier"] == "pull"
+    held = world.send(a, f"thread:{b}", "Review the diff")
+    assert held["delivery"] == "inbox" and "API key" in held["note"]
+    assert world.fake.threads[b]["runs"] == []
+
+
+def test_enabled_agents_receive_messages_regardless_of_the_old_switch(world):
     custom("reviewer", name="Reviewer")
-    chat_engine.write_setting("reviewer", enabled=True, delegatable=False)
+    chat_engine.write_setting("reviewer", enabled=False, delegatable=True)
     a = world.fake.web_thread("C:/work/api", "A")
     r = world.fake.web_thread("C:/work/api", "Review it", agent_id="reviewer")
     row = world.member(a, r)
     assert (row["agent"], row["tier"]) == ("Reviewer", "pull")
     held = world.send(a, f"thread:{r}", "Review the diff")
-    assert held["delivery"] == "inbox" and "does not take work" in held["note"]
+    assert held["delivery"] == "inbox" and "unavailable" in held["note"]
 
-    chat_engine.write_setting("reviewer", delegatable=True)
+    chat_engine.write_setting("reviewer", enabled=True, delegatable=False)
     assert world.member(a, r)["tier"] == "push"
     assert world.send(a, f"thread:{r}", "Review the diff")["delivery"] == "started"
 
 
 @pytest.mark.parametrize("delegatable", [False, True])
-def test_the_cost_door_admits_exactly_the_turns_the_list_calls_push(world, delegatable):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_the_cost_door_admits_exactly_the_turns_the_list_calls_push(world, delegatable, enabled):
     """목록이 `push` 라고 말한 스레드의 차례는 비용 문을 지나고, `pull` 이라고 말한 스레드의 차례는 문이 거절했을 것이다."""
     custom("reviewer", name="Reviewer")
-    chat_engine.write_setting("reviewer", enabled=True, delegatable=delegatable)
+    chat_engine.write_setting("reviewer", enabled=enabled, delegatable=delegatable)
     a = world.fake.web_thread("C:/work/api", "A")
     basic = world.fake.web_thread("C:/work/web", "B", driver="codex")
     r = world.fake.web_thread("C:/work/api", "Review it", agent_id="reviewer")
     tiers = {basic: world.member(a, basic)["tier"], r: world.member(a, r)["tier"]}
-    assert tiers == {basic: "push", r: "push" if delegatable else "pull"}
+    assert tiers == {basic: "push", r: "push" if enabled else "pull"}
     world.fake.admit = nabla_door()
     for thread, tier in tiers.items():
         run = world.fake.inject(thread)                                          # 엔진 도장 (agent, mcp) - 배달과 같은 말이다

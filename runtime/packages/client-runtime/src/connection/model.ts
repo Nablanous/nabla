@@ -16,6 +16,25 @@ export class PrimaryConnectionTarget extends Schema.TaggedClass<PrimaryConnectio
   },
 ) {}
 
+// Keeps the descriptor discovered during primary registration without altering Schema equality.
+const primaryTargetDescriptors = new WeakMap<
+  PrimaryConnectionTarget,
+  ExecutionEnvironmentDescriptor
+>();
+
+export function attachPrimaryDescriptor(
+  target: PrimaryConnectionTarget,
+  descriptor: ExecutionEnvironmentDescriptor,
+): void {
+  primaryTargetDescriptors.set(target, descriptor);
+}
+
+export function readPrimaryDescriptor(
+  target: PrimaryConnectionTarget,
+): ExecutionEnvironmentDescriptor | undefined {
+  return primaryTargetDescriptors.get(target);
+}
+
 export class BearerConnectionTarget extends Schema.TaggedClass<BearerConnectionTarget>()(
   "BearerConnectionTarget",
   {

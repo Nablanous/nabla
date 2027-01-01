@@ -73,14 +73,14 @@ export function thread(id, title, { projectId = 'web-app', model, minutes = 5, t
   return { shell, items: all, runs, requests }
 }
 
-const projection = ({ shell, items, runs, requests }) => ({
+const projection = ({ shell, items, runs, requests, subagents = [] }) => ({
   thread: {
     id: shell.id, projectId: shell.projectId, title: shell.title, providerInstanceId: shell.providerInstanceId, modelSelection: shell.modelSelection,
     runtimeMode: shell.runtimeMode, interactionMode: shell.interactionMode, branch: shell.branch, worktreePath: shell.worktreePath,
     activeProviderThreadId: null, lineage: shell.lineage, forkedFrom: null, createdBy: 'user', creationSource: 'web', createdAt: shell.createdAt,
     updatedAt: shell.updatedAt, archivedAt: null, settledOverride: shell.settledOverride, settledAt: shell.settledAt, lastVisitedAt: shell.lastVisitedAt, deletedAt: null,
   },
-  runs, attempts: [], nodes: [], subagents: [], providerSessions: [], providerThreads: [], providerTurns: [], runtimeRequests: requests, messages: [], plans: [],
+  runs, attempts: [], nodes: [], subagents, providerSessions: [], providerThreads: [], providerTurns: [], runtimeRequests: requests, messages: [], plans: [],
   turnItems: items, checkpointScopes: [], checkpoints: [], contextHandoffs: [], contextTransfers: [],
   visibleTurnItems: items.map((item, position) => ({ position, visibility: 'local', sourceThreadId: shell.id, sourceItemId: item.id, item })),
   updatedAt: shell.updatedAt,

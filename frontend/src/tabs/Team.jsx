@@ -1,22 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, apiFetch, detailText } from '../api.js'
 import { refreshTeams, useLiveTeams, refreshRegistry, useRegistry } from '../lib/liveData.js'
+import { lazyComponent } from '../lib/lazyComponent.jsx'
 import { displayName } from '../lib/format.js'
 import { errorText } from '../lib/errorText.js'
 import { importedLine, missingAgentsNote } from '../lib/teamCopy.js'
 import { rosterById } from '../lib/nodeFamily.js'
 import { useAsk } from '../components/AskBox.jsx'
-import { BundleRiskDialog, ImportResultDialog } from '../components/BundleReview.jsx'
-import TeamDetail from '../components/team/TeamDetail.jsx'
 import ErrorLine from '../components/ErrorLine.jsx'
 import IconButton from '../components/IconButton.jsx'
 import { IconX } from '../components/icons.jsx'
 import Toast from '../components/Toast.jsx'
-import OrgChartDialog from '../features/agent-hub/OrgChartDialog.jsx'
-import TeamForm from '../features/agent-hub/TeamForm.jsx'
+
+// 팀 상세·편집·가져오기 창은 누를 때만 읽어 Agent Hub 첫 묶음에서 뺀다(D927)
+const loadBundleReview = () => import('../components/BundleReview.jsx')
+const BundleRiskDialog = lazyComponent(loadBundleReview, { pick: (m) => m.BundleRiskDialog })
+const ImportResultDialog = lazyComponent(loadBundleReview, { pick: (m) => m.ImportResultDialog })
+const TeamDetail = lazyComponent(() => import('../components/team/TeamDetail.jsx'))
+const OrgChartDialog = lazyComponent(() => import('../features/agent-hub/OrgChartDialog.jsx'))
+export const TeamForm = lazyComponent(() => import('../features/agent-hub/TeamForm.jsx'))
+
+export function preloadTeamExtras() {
+  return [TeamDetail.preload, TeamForm.preload]
+}
 
 const NONE = []
-export { default as TeamForm } from '../features/agent-hub/TeamForm.jsx'
 
 /** 고른 팀(`structureId`) 하나의 상세와 그 ⋯ 의 일, 팀 파일 가져오기. 팀의 목록과 새 팀은 Agent Hub 의 홈이 그린다(features/agent-hub/AgentHub.jsx) */
 export default function Team({ structureId, onSelectStructure, onBack = null, runTeamRequest = null, active = true, teamsNonce = 0,

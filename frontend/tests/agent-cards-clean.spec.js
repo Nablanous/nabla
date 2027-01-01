@@ -27,11 +27,18 @@ function statusOf(id, signedIn) {
     readiness: ready ? { state: 'ready', reason: `Signed in as ${email}`, source: 'login', at: null } : id === 'signed-out' ? { state: 'offline', reason: 'Not signed in', source: 'login', at: null } : null }
 }
 
-/** 홈을 연다 - 상태 읽기는 `world.reads()` 에 `[id, fresh]` 로 온 차례대로 남는다. 처음의 읽기(편마다 하나)가 모두 끝난 뒤 돌려준다 */
+/** 홈을 연다 - 상태 읽기는 `world.reads()` 에 `[id, fresh]` 로 온 차례대로 남는다. 처음의 읽기(편마다 하나)가 모두 끝난 뒤 돌려준다.
+ *  한가한 시간 읽어두기(D927)의 읽기(`cached_only`)는 세지 않는다 - 서버가 쥔 답만 가져가고 로그인을 확인하지 않으며, 시계를 밀면 아무 때나 한 번 온다 */
 async function openHome(page, { fail = null } = {}) {
   const world = { signedIn: false, terminals: 0 }
   const calls = await stubAgentsTab(page, { roster: ROSTER, statuses: (id) => statusOf(id, world.signedIn) })
-  world.reads = (from = 0) => calls.statusUrls.slice(from).map((url) => { const [path, query] = url.split('?'); return [path.split('/').at(-2), new URLSearchParams(query).get('fresh')] })
+  world.reads = (from = 0) => calls.statusUrls.flatMap((url) => {
+    const [path, query] = url.split('?')
+    const params = new URLSearchParams(query)
+    if (params.has('cached_only')) return []
+    if (path.endsWith('/statuses')) return (params.get('ids') || '').split(',').filter(Boolean).map((id) => [id, null])
+    return [[path.split('/').at(-2), params.get('fresh')]]
+  }).slice(from)
   world.term = await stubLoginTerminal(page, { signIn: { kind: 'page', pages: PAGE, code: true, paste: false }, ...(fail && { fail }) })
   // 로그인은 `/api/registry/roster/<id>/login` 이다 - 엉뚱한 셸 경로(`POST /api/terminals`)로 바뀌면 실행 대신 시험에서 잡는다
   await page.route((url) => url.pathname === '/api/terminals', (route) => {

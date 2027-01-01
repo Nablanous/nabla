@@ -108,6 +108,17 @@ describe("nablaCrew", () => {
     expect(nablaCrew([running], [])[0]!.news).toBe("Reading src/__init__.py and src/**/*.ts");
   });
 
+  it.each([
+    ["Renamed snake_case_name and read_only", "Renamed snake_case_name and read_only"],
+    ["Runs `a_b * c_d` twice, *not* _once_", "Runs a_b * c_d twice, not once"],
+    ["__Done__: 2 * 3 * 4, ~~old~~ **new** ~5 min", "Done: 2 * 3 * 4, old new ~5 min"],
+    ["> 1. See ![plan](a.png)\n```ts\nconst a_b = 1;\n```\nEnd", "1. See plan End"],
+    ["Cut off in ```ts\nconst a", "Cut off in"],
+  ])("keeps the signs of names and code in the preview of %j", (result, news) => {
+    const finished = agent("member", { status: "completed", result });
+    expect(nablaCrew([finished], [])[0]!.news).toBe(news);
+  });
+
   it("follows the newer run of a member that was asked again", () => {
     const finished = agent("member", { status: "completed", completedAt: at(2), result: "Done" });
     const again = thread("member-thread", "lead", {

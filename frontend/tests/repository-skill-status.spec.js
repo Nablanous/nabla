@@ -1,10 +1,11 @@
-// 부족한 칸으로 초점을 옮기고 옛 꼴 Convert가 Save 전 파일을 바꾸지 않는지 실제 API와 잰다.
+// 부족한 칸으로 초점을 옮기고 옛 꼴 Convert가 Save 전 파일을 바꾸지 않는지, 절이 없는 스킬이 머리 없이 본문만 보이는지 실제 API와 잰다.
 import { test, expect } from '@playwright/test'
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { openSkills } from './frame.js'
 
 const API = process.env.NABLA_API_URL ?? 'http://localhost:8000'
+const SHOTS = process.env.NABLA_SKILL_SHOTS || ''
 test.skip(process.env.NABLA_MOCK_E2E !== '1', 'Needs the isolated mock root')
 
 test('Convert preserves original text until Save and fixes a legacy skill', async ({ page, request }) => {
@@ -48,5 +49,43 @@ test('Add checks opens the missing field with focus', async ({ page, request }) 
     await tab.getByTestId(`skill-row-${name}`).click()
     await tab.getByTestId('skill-status').getByRole('button', { name: 'Add checks' }).click()
     await expect(tab.getByTestId('skill-editor').getByRole('textbox', { name: 'Checks', exact: true })).toBeFocused()
+  } finally { await request.delete(`${API}/api/skills/${name}`) }
+})
+
+test('a studio_markdown skill shows only its body under Text without YAML settings, while Edit keeps the full file', async ({ page, request }) => {
+  const name = `e2e_chat_skill_${Math.random().toString(36).slice(2, 8)}`
+  const created = await request.post(`${API}/api/studio/skills`, {
+    data: {
+      id: name,
+      name: 'Harbor tide check',
+      description: 'Checks harbor tide and wind.',
+      instructions: 'Step 1: check tide gauge.\n\n---\n\nStep 2: log wind speed.',
+    },
+  })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  try {
+    await page.goto('/')
+    await openSkills(page)
+    const tab = page.getByTestId('skills-tab')
+    await tab.getByTestId(`skill-row-${name}`).click()
+    const detail = tab.getByTestId('skill-detail')
+    await expect(detail).toHaveAttribute('data-skill', name)
+    await expect(detail.getByRole('heading', { name: 'Harbor tide check', exact: true })).toBeVisible()
+    const text = detail.getByTestId('skill-content')
+    await expect(text.getByRole('heading', { name: 'Text', exact: true })).toBeVisible()
+    await expect(text).toContainText('Step 1: check tide gauge.')
+    await expect(text).toContainText('Step 2: log wind speed.')
+    await expect(text.locator('hr')).toHaveCount(1)
+    await expect(detail).not.toContainText('skill_format')
+    await expect(text).not.toContainText('visibility:')
+    await expect(text).not.toContainText('display_name:')
+    if (SHOTS) {
+      mkdirSync(SHOTS, { recursive: true })
+      await page.screenshot({ path: join(SHOTS, 'studio-markdown-skill.png') })
+    }
+    await detail.getByRole('button', { name: 'Edit', exact: true }).click()
+    const file = tab.getByTestId('skill-editor').getByLabel('Skill file')
+    await expect(file).toHaveValue(/skill_format: studio_markdown/)
+    await expect(file).toHaveValue(/Step 1: check tide gauge\./)
   } finally { await request.delete(`${API}/api/skills/${name}`) }
 })

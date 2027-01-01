@@ -148,6 +148,7 @@ async function setup(
     signedIn,
     load,
     asked: () => api.calls.session + api.calls.browserSession.length,
+    sessionCalls: () => api.calls.session,
     exchanged: () => api.calls.browserSession.map((call) => call.credential),
     forget: () => {
       engine.knows = false;
@@ -355,4 +356,62 @@ it("keeps checking a connection that stays down with no new state, longer apart 
   const after = page.nextWake();
   page.emit("backoff");
   expect((await after).delayMs).toBe(5_000);
+});
+
+it("runs discovery and route preload in parallel with sign-in and skips redundant session polling", async () => {
+  vi.stubGlobal("window", { location: new URL("http://127.0.0.1:5173/") });
+  const events: string[] = [];
+  let releaseTicket!: (value: string) => void;
+  const ticketGate = new Promise<string>((resolve) => {
+    releaseTicket = resolve;
+  });
+  const api = await installEnvironmentHttpTest({
+    session: () =>
+      Effect.sync(() => {
+        events.push("session");
+        return SIGNED_OUT;
+      }),
+    browserSession: () =>
+      Effect.sync(() => {
+        events.push("browserSession");
+        return BROWSER_SESSION;
+      }),
+  });
+  const signIn = createNativeSignIn({
+    ticket: () => {
+      events.push("ticket");
+      return ticketGate;
+    },
+    remembered: async () => false,
+    allowDiscovery: () => events.push("allowDiscovery"),
+    preload: async () => {
+      events.push("preload");
+    },
+    allowConnection: () => events.push("allowConnection"),
+    retryConnection: () => {},
+    watchConnection: () => () => {},
+    load: async () => {
+      events.push("load");
+    },
+    signedIn: () => events.push("signedIn"),
+    reload: async () => {},
+  });
+  try {
+    const readyPromise = signIn.ready();
+    await vi.waitFor(() => expect(events).toContain("ticket"));
+    expect(events).toContain("allowDiscovery");
+    expect(events).toContain("preload");
+    expect(events).not.toContain("allowConnection");
+    releaseTicket("ticket-parallel");
+    await readyPromise;
+    expect(api.calls.session).toBe(1);
+    expect(events.indexOf("allowDiscovery")).toBeLessThan(events.indexOf("allowConnection"));
+    expect(events.indexOf("browserSession")).toBeLessThan(events.indexOf("allowConnection"));
+    expect(events.indexOf("allowConnection")).toBeLessThan(events.indexOf("load"));
+  } finally {
+    signIn.dispose();
+    __resetServerAuthBootstrapForTests();
+    await api.dispose();
+    vi.unstubAllGlobals();
+  }
 });

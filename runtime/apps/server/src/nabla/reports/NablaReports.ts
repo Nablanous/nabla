@@ -76,6 +76,7 @@ export class NablaReports extends Context.Service<
   {
     readonly enabled: () => boolean;
     readonly reviewEnabled: () => boolean;
+    readonly listingGrant: (group: "report" | "review") => symbol | undefined;
     /**
      * Marks a chat before a report's text goes into it, which may hold an attack. From then on
      * Nabla's tools only read in it (`McpToolAccess`), also after a restart or a change of mode.
@@ -119,6 +120,8 @@ const make = Effect.gen(function* () {
   const recent = new Map<string, History>();
   let validUntil = 0;
   let reviewValidUntil = 0;
+  let reportingGrant = Symbol();
+  let reviewGrant = Symbol();
   const enabled = () => clock.currentTimeMillisUnsafe() < validUntil;
   const reviewEnabled = () => clock.currentTimeMillisUnsafe() < reviewValidUntil;
   const sync = Effect.fn("NablaReports.sync")(function* () {
@@ -134,6 +137,8 @@ const make = Effect.gen(function* () {
       reviewValidUntil = 0;
       return;
     }
+    if (!enabled()) reportingGrant = Symbol();
+    if (!reviewEnabled()) reviewGrant = Symbol();
     const until = clock.currentTimeMillisUnsafe() + 5 * 60_000;
     validUntil = result.success.reports === "off" ? 0 : until;
     reviewValidUntil = result.success.review === true ? until : 0;
@@ -309,6 +314,10 @@ const make = Effect.gen(function* () {
   return NablaReports.of({
     enabled,
     reviewEnabled,
+    listingGrant: (group) => {
+      if (group === "review") return reviewEnabled() ? reviewGrant : undefined;
+      return enabled() ? reportingGrant : undefined;
+    },
     startReading,
     hasRead,
     sync: sync(),

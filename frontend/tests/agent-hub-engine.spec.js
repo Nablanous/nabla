@@ -1,8 +1,8 @@
-// Agent Hub 의 채팅 엔진 칸(D648 · D651 1단계 → D699) - 커스텀 에이전트 상세의 Engine 줄(Instructions 묶음 안 - Use in chat · 위임 허용)과 사이드바 `+` 의 New agent 창.
+// Agent Hub 의 채팅 엔진 칸(D648 · D651 1단계 → D699) - 커스텀 에이전트 상세의 Engine 줄(Instructions 묶음 안 - Use in chat)과 사이드바 `+` 의 New agent 창.
 // 로스터 · 상태 · 사용량은 agentsTab.js, 엔진 라우트(`/api/engine/*`)와 Chat 의 런타임은 engineFixture.js, 스킬 저장소는 이 파일이 가짜로 답한다 - 실제 CLI · 엔진 · 모델 호출 없음.
 //
 // 재는 것
-//   · 엔진 목록에 실린 특화 에이전트에만 Engine 구역이 서고, 두 스위치가 서버의 값을 그리며 바꾸면 `PUT /api/engine/agents/{id}` 가 그 칸 하나를 싣는다.
+//   · 엔진 목록에 실린 특화 에이전트에만 Engine 구역이 서고, 스위치가 서버의 값을 그리며 바꾸면 `PUT /api/engine/agents/{id}` 가 그 칸 하나를 싣는다.
 //   · 엔진이 못 돌리는 에이전트(격리)는 서버의 까닭 한 줄과 막힌 스위치다. 저장이 거절되면 까닭이 보이고 스위치는 서버의 값으로 돌아간다.
 //   · 기본 에이전트에는 구역이 없고, 엔진이 구성되지 않은 판에는 구역도 메뉴 항목도 없다(지금 화면 그대로).
 //   · 상세 머리의 `Chat` 은 엔진이 그 에이전트를 지금 돌릴 때(`eligibility.inChat`)만 서고, 누르면 Chat 탭으로 가서 런타임이 선 뒤
@@ -73,23 +73,23 @@ async function openManualNewAgentForm(page) {
   return page.getByTestId('specialized-agent-form')
 }
 
-test('a specialized agent has an Engine section whose switches save one field each through the engine route', async ({ page }) => {
+test('a specialized agent has a single Use in chat switch that saves through the engine route', async ({ page }) => {
   const { engine } = await openHub(page)
   await openAgent(page, 'code_reviewer', 'Code reviewer')
   await expect(section(page)).toBeVisible()
   await expect(section(page).getByText('Use in chat', { exact: true })).toBeVisible()
-  await expect(section(page).getByText('Allow delegation', { exact: true })).toBeVisible()
+  await expect(section(page).getByText('Allow delegation', { exact: true })).toHaveCount(0)
   await expect(useInChat(page)).toHaveAttribute('aria-checked', 'false')
-  await expect(delegate(page)).toHaveAttribute('aria-checked', 'false')
+  await expect(delegate(page)).toHaveCount(0)
   await expect(page.getByTestId('agent-engine-refusal')).toHaveCount(0)
 
   const reads = engine.reads
   await useInChat(page).click()
   await expect(useInChat(page)).toHaveAttribute('aria-checked', 'true')
-  await delegate(page).click()
-  await expect(delegate(page)).toHaveAttribute('aria-checked', 'true')
-  await expect.poll(() => engine.puts).toEqual([{ id: 'code_reviewer', body: { enabled: true } }, { id: 'code_reviewer', body: { delegatable: true } }])
+  await expect.poll(() => engine.puts).toEqual([{ id: 'code_reviewer', body: { enabled: true } }])
   await expect.poll(() => engine.reads).toBeGreaterThan(reads)                                  // 저장 뒤 목록을 다시 읽어 서버의 값을 그린다
+  await expect(useInChat(page)).toHaveAttribute('aria-checked', 'true')
+  if (process.env.NABLA_AGENT_SHOTS) await page.screenshot({ path: `${process.env.NABLA_AGENT_SHOTS}/agent-settings.png`, animations: 'disabled' })
 
   await useInChat(page).click()
   await expect(useInChat(page)).toHaveAttribute('aria-checked', 'false')
@@ -135,12 +135,12 @@ test('a refused move says why and keeps the provider', async ({ page }) => {
   await expect(page.getByTestId('agent-provider')).toHaveValue('claude-code')
 })
 
-test('an agent the engine cannot run shows the reason and locked switches', async ({ page }) => {
+test('an agent the engine cannot run shows the reason and a locked switch', async ({ page }) => {
   const { engine } = await openHub(page)
   await openAgent(page, 'release_bot', 'Release bot')
   await expect(page.getByTestId('agent-engine-refusal')).toHaveText(ISOLATED_REASON)
   await expect(useInChat(page)).toBeDisabled()
-  await expect(delegate(page)).toBeDisabled()
+  await expect(delegate(page)).toHaveCount(0)
   await useInChat(page).click({ force: true })
   expect(engine.puts).toEqual([])
 })
@@ -153,7 +153,7 @@ test('a switch that is on can still be turned off while the engine cannot run th
   await expect(page.getByTestId('agent-engine-refusal')).toHaveText(ISOLATED_REASON)
   await expect(useInChat(page)).toHaveAttribute('aria-checked', 'true')
   await expect(useInChat(page)).toBeEnabled()
-  await expect(delegate(page)).toBeDisabled()
+  await expect(delegate(page)).toHaveCount(0)
   await useInChat(page).click()
   await expect(useInChat(page)).toHaveAttribute('aria-checked', 'false')
   await expect(useInChat(page)).toBeDisabled()                                 // 꺼진 뒤에는 다시 켤 수 없다
@@ -315,7 +315,7 @@ test('New agent offers the Claude Code base agents and their models, instruction
   await expect(form.getByTestId('specialized-model').locator('option')).toHaveText(['Default', 'Model A', 'Model B'])
   await form.getByText('More options', { exact: true }).click()
   await expect(form.getByTestId('specialized-ceiling').getByRole('radio', { name: 'Plan' })).toHaveAttribute('aria-checked', 'true')
-  await expect(form.getByTestId('specialized-delegatable')).toHaveAttribute('aria-checked', 'false')
+  await expect(form.getByTestId('specialized-delegatable')).toHaveCount(0)
 
   await form.getByTestId('specialized-name').fill('Release notes')
   await form.getByTestId('specialized-description').fill('Writes release notes from merged changes')
@@ -326,8 +326,8 @@ test('New agent offers the Claude Code base agents and their models, instruction
   await page.getByTestId('skill-picker').getByTestId('pick-skill-unit_checks').click()
   await expect(form.getByTestId('specialized-skills').getByTestId('attached-skill')).toHaveAttribute('data-file', 'unit_checks.md')
   await form.getByTestId('specialized-ceiling').getByRole('radio', { name: 'Auto-accept edits' }).click()
-  await form.getByTestId('specialized-delegatable').click()
   await expect(create).toBeEnabled()
+  if (process.env.NABLA_AGENT_SHOTS) await page.screenshot({ path: `${process.env.NABLA_AGENT_SHOTS}/new-agent.png`, animations: 'disabled' })
   // 얼굴은 적은 이름이 고른다(D769 - Release 는 운영) - 폼에 보인 그 얼굴을 싣는다
   const face = form.getByTestId('agent-picture').locator('.bot-face')
   await expect(face).toHaveAttribute('data-face', /^server [a-z]+$/)
@@ -338,7 +338,7 @@ test('New agent offers the Claude Code base agents and their models, instruction
   await expect(form).toHaveCount(0)
   expect(engine.posts).toEqual([{
     name: 'Release notes', description: 'Writes release notes from merged changes', baseAgent: 'claude-code', model: 'model-b',
-    instructions: 'You write short release notes.', skills: ['unit_checks.md'], permissionCeiling: 'edits', delegatable: true, profileIcon, profileColor, profileHead,
+    instructions: 'You write short release notes.', skills: ['unit_checks.md'], permissionCeiling: 'edits', profileIcon, profileColor, profileHead,
   }])
   await expect(page.getByText('Added Release notes', { exact: true })).toBeVisible()
   await backToHub(page)                                                        // 만든 편의 상세가 열린다 - 그 카드는 홈에 선다(D708)
@@ -492,7 +492,7 @@ test('New agent runs on a local model and starts with the words that came with i
   await form.getByTestId('specialized-create').click()
   await expect(form).toHaveCount(0)
   expect(engine.posts).toEqual([{ name: 'qwen3:8b', description: '', localModel: QWEN.ref, effort: 'high', instructions: 'Answer in one word.', skills: [],
-    permissionCeiling: 'plan', delegatable: false, profileIcon: expect.any(String), profileColor: expect.any(String), profileHead: expect.any(String) }])
+    permissionCeiling: 'plan', profileIcon: expect.any(String), profileColor: expect.any(String), profileHead: expect.any(String) }])
 })
 
 test('the page of an agent on this computer changes its model and its tools', async ({ page }) => {

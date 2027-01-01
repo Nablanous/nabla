@@ -3,13 +3,17 @@ import { type ProviderInstanceId } from "@nabla-engine/contracts";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRightIcon, StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { usePrimarySettings } from "../../hooks/useSettings";
 import {
   isProviderInstancePickerReady,
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { activeClosed, describeAccountClosed } from "../../nabla/accountClosed";
 import {
   modelPickerInstanceEntries,
   NABLA_AGENTS_TAB,
@@ -55,6 +59,9 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
 }) {
   const insideNabla = useNablaEmbedded();
+  const nowMinute = useNowMinute();
+  const now = Date.parse(`${nowMinute}:00Z`);
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const handleSelect = (instanceId: ProviderInstanceId | PickerTab) => {
     props.onSelectInstance(instanceId);
   };
@@ -208,19 +215,24 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             const isSelected = props.selectedInstanceId === entry.instanceId;
             const isHovered = hoveredInstanceId === entry.instanceId;
             const showInstanceBadge = shouldShowInstanceBadge(entry, props.instanceEntries);
+            const closed = !isUnavailable ? activeClosed(entry.snapshot.closed, now) : null;
+            const closedInfo = closed ? describeAccountClosed(closed, timestampFormat, now) : null;
 
             const tooltip = isUnavailable
               ? describeUnavailableInstance(entry)
               : isContextDisabled
                 ? (props.getDisabledInstanceTooltip?.(entry) ?? entry.displayName)
-                : entry.displayName;
+                : closedInfo !== null
+                  ? `${entry.displayName}: ${closedInfo.summary}`
+                  : entry.displayName;
 
             const button = (
               <Toolbar.Button
                 className={
                   insideNabla
                     ? cn(
-                        "relative isolate flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                        "relative isolate flex w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                        closedInfo !== null ? "py-1" : "h-7",
                         isSelected
                           ? "bg-sidebar-row-selected font-medium text-foreground"
                           : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -245,7 +257,11 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                 focusableWhenDisabled={!isDisabled}
                 aria-pressed={isSelected}
                 type="button"
-                aria-label={isUnavailable || isContextDisabled ? tooltip : entry.displayName}
+                aria-label={
+                  isUnavailable || isContextDisabled || closedInfo !== null
+                    ? tooltip
+                    : entry.displayName
+                }
               >
                 <ProviderInstanceIcon
                   driverKind={entry.driverKind}
@@ -272,7 +288,20 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                   {...(entry.accentColor ? { badgeClassName: "h-3 min-w-3 px-0.5 text-5xs" } : {})}
                 />
                 {insideNabla ? (
-                  <span className="min-w-0 flex-1 truncate">{entry.displayName}</span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate leading-snug">{entry.displayName}</span>
+                    {closedInfo !== null ? (
+                      <span className="mt-0.5 flex min-w-0">
+                        <Badge
+                          variant={closedInfo.tone}
+                          size="sm"
+                          data-nabla-account-closed={closedInfo.kind}
+                        >
+                          {closedInfo.label}
+                        </Badge>
+                      </span>
+                    ) : null}
+                  </span>
                 ) : null}
               </Toolbar.Button>
             );
@@ -289,7 +318,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                 className="relative w-full"
                 data-model-picker-provider={entry.instanceId}
               >
-                {insideNabla && !isUnavailable && !isContextDisabled ? (
+                {insideNabla && !isUnavailable && !isContextDisabled && closedInfo === null ? (
                   trigger
                 ) : (
                   <Tooltip>

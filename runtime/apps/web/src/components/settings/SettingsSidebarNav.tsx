@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { resolveEventKeys } from "@nabla-engine/shared/keybindings";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "../../nabla/lazyGt";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";

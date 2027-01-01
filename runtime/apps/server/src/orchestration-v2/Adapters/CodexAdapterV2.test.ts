@@ -3663,6 +3663,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(contextReport.providerTurn.providerThreadId, harness.providerThread.id);
         assert.equal(contextReport.providerTurn.tokenUsage?.usedTokens, 15);
         assert.equal(contextReport.providerTurn.tokenUsage?.maxTokens, 200_000);
+        assert.deepInclude(contextReport.providerTurn.turnTokenUsage, {
+          usageStatus: "partial",
+          inputTokens: 10,
+          outputTokens: 5,
+        });
       }
       const completed = harness.events.find(
         (event) =>

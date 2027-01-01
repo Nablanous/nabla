@@ -2,13 +2,14 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import Chat from './tabs/Chat.jsx'
 import { bindBrowserBridge, openWebTabBesideChat, REVEAL_WEB_TAB, showNablaChat } from './features/browser/browserBridge.js'
 import { ChatViewProps } from './features/chat/ChatViews.jsx'
+import { SharedChatViewsProvider, SharedViewPortal, SharedViewSlot } from './features/chat/sharedViewPortal.jsx'
 import { insideRuntime, openNablaPlace, openProjectInChat, preloadRuntime } from './features/chat/runtimeHost.js'
 import { requestsOpen } from './api.js'
 import { chatStoodHere } from './features/chat/chatMemory.js'
 import { registerAssistedCreateOpener } from './features/chat/assistedCreateHandoff.js'
 import { createStudioAgentBuilderOpener } from './features/chat/studioAgentOpener.js'
 import { registerStudioAgentBuilder } from './features/agent-hub/connect/studioAgentHandoff.js'
-import { engineBootingNow, engineViewsNow, setViewCounts, useEngineViews, useQueuedView } from './features/engine-chat/chatViews.js'
+import { engineViewsNow, setViewCounts, useEngineViews } from './features/engine-chat/chatViews.js'
 import { isChatView, managedPanel } from './features/engine-chat/engineChat.js'
 import { onOpenInChat, openInChat } from './features/engine-chat/engineStatus.js'
 import { requestOpenAgent, requestOpenBuildAgent, requestOpenEnvironment, requestOpenPromptDraft, requestOpenView } from './features/engine-chat/openRequest.js'
@@ -40,8 +41,10 @@ import { useEngineStatus } from './features/engine-chat/engineStatus.js'
 import { useAgentActivity } from './lib/useAgentActivity.js'
 import { forgetAgentStatuses } from './lib/useAgentStatus.js'
 import { forgetAnswers } from './lib/lastAnswers.js'
+import { startReadAhead } from './lib/readAhead.js'
 import { agentHubStatus } from './lib/agentMeter.js'
 import { SHELL_DATA_WAIT_MS, refreshRegistry, setShellDataOpen, useLiveEngineRequests, useLiveRegistry, useLiveInboxCounts, useLiveSessionState, useWaitingDecisions } from './lib/liveData.js'
+import { useAwayWaitingCount } from './lib/awayWaiting.js'
 import { intervalWhileVisible } from './lib/visiblePoll.js'
 import { waitingBotChats } from './features/bot-chats/botChats.js'
 import { waitingCount as agentsWaitingCount } from './lib/agentsWaiting.js'
@@ -66,13 +69,17 @@ import { profileOf } from './features/profile/profile.js'
 import { extensionSlot } from './lib/extensions.js'
 
 // 앱을 여는 데 안 쓰는 화면은 첫 묶음에서 뺀다 - 처음 열 때 읽는다. 레일 화면은 그 항목에 포인터나 초점이 올 때 읽어 첫 클릭이 기다리지 않게 한다(`preloadRailScreen`).
-// 부팅 뒤에 미리 읽지 않는다 - 열지 않는 화면의 코드까지 유휴 시간에 돌고 메모리에 남는다.
+// 나머지는 첫 화면이 선 뒤 손이 멎은 틈에 하나씩 읽는다(lib/readAhead.js, D927).
 // `React.lazy` 는 쓰지 않는다: 이미 읽은 화면도 한 번 멈춰 뼈대가 300ms 남는다(Suspense 의 표시 조절). 브라우저는 실패한 모듈 요청을 그 문서가 사는 동안 기억하므로
 // 읽기에 실패하면 다시 읽어도 소용없다 - 오류 카드가 Try again 대신 새로 고침을 내민다(`reloadPage`).
 // 덮개 창은 첫 묶음에 둔다 - 여는 순간부터 키를 받아야 한다. 늦게 읽으면 포커스가 Chat 입력칸에 남아 글자와 Enter 가 실행을 시작하고 Esc 가 도는 실행을 멈춘다.
 function screen(load) {
   let Loaded = null
-  const read = () => load().then((module) => { Loaded = module.default })
+  let pending = null
+  const read = () => (pending ||= load().then(
+    (module) => { Loaded = module.default },
+    (err) => { pending = null; throw err },
+  ))
   function Screen(props) {
     const [ready, setReady] = useState(() => Boolean(Loaded))
     const [failure, setFailure] = useState(null)
@@ -92,7 +99,7 @@ function screen(load) {
     return Loaded ? <Loaded {...props} /> : <ScreenLoading />
   }
   // 미리 읽기의 실패는 삼킨다 - 그 화면을 열면 오류 카드가 말한다
-  Screen.preload = () => { if (!Loaded) read().catch(() => {}) }
+  Screen.preload = () => (Loaded ? Promise.resolve() : read().catch(() => {}))
   return Screen
 }
 const Inbox = screen(() => import('./tabs/Inbox.jsx'))
@@ -112,6 +119,7 @@ const ExtraScreen = railExtension && screen(railExtension.load)
 const RAIL_SCREENS = { ...(railExtension && { [railExtension.tab.id]: ExtraScreen }), agents: AgentHub, project: Workspace, automations: Automations, tasks: Tasks, skills: Repository }
 // Chat 의 화면은 첫 묶음에 있고 런타임 묶음이 그 밖이다 - Chat 항목에는 런타임을 미리 읽는다
 const preloadRailScreen = (id) => (id === 'chat' ? preloadRuntime() : RAIL_SCREENS[id]?.preload())
+const AHEAD_SCREENS = [Workspace, AgentHub, Automations, Runs, Inbox, Tasks, Repository, BuilderStudio, Stats]
 // 지난번에 Chat 이 선 창은 이번에도 Chat 으로 열린다 - 입구가 상태를 읽는 동안 런타임 묶음부터 읽는다(D783)
 if (chatStoodHere()) preloadRuntime()
 
@@ -207,14 +215,14 @@ const { LabsPane } = extensionSlot('labs')
 const hidden = (cover) => (cover ? { ...cover, visible: false } : cover)
 
 // 첫 화면 문(lib/liveData.js 의 `setShellDataOpen`) - `ready`(Chat 이 아닌 화면 · Chat 의 런타임이 섰다)가 참이 되거나 요청이 떠날 수 있게 된 뒤 `SHELL_DATA_WAIT_MS` 가 지나면 열리고 그 뒤로
-// 닫히지 않는다. 지금 열렸는가를 돌려준다. 닫는 것은 레이아웃 효과라 안쪽 부품의 첫 읽기 효과보다 먼저다
+// 닫히지 않는다. D927: `ready` 가 선 그림이 아니라 그 효과가 다 돈 다음 그림에서 열어, 막 연 화면(Chat · Inbox · Tasks)의 청크와 본 읽기가 곁 폴링보다 먼저 HTTP/1.1 소켓을 잡는다.
+// 그 한 차례를 프레임으로 기다리지 않는다 - 보이지 않는 창(뒤에 연 브라우저 탭)에는 프레임이 오지 않아 레일의 수와 알림이 그 창을 볼 때까지 서지 않는다
 function useShellDataGate(ready) {
   const [passed, setPassed] = useState(false)
-  const open = passed || ready
   useLayoutEffect(() => {
-    setShellDataOpen(open)
+    setShellDataOpen(passed)
     return () => setShellDataOpen(true)
-  }, [open])
+  }, [passed])
   useEffect(() => {
     if (passed) return undefined
     if (ready) { setPassed(true); return undefined }
@@ -223,7 +231,7 @@ function useShellDataGate(ready) {
     requestsOpen().then(() => { if (live) timer = setTimeout(() => setPassed(true), SHELL_DATA_WAIT_MS) })
     return () => { live = false; clearTimeout(timer) }
   }, [passed, ready])
-  return open
+  return passed
 }
 
 export default function App() {
@@ -358,6 +366,7 @@ function AppContent() {
   // 상태가 이 판에 설 Chat 이 없다고 답하면(읽지 못함 · 구성되지 않음) 기다리지 않는다
   const noChatToWaitFor = engineRead.phase === 'failed' || (engineRead.phase === 'ready' && !isConfigured(engineRead.status))
   const shellDataReady = useShellDataGate(tab !== 'chat' || engineViews.ready || noChatToWaitFor)
+  useEffect(() => (shellDataReady && !member && !covered ? startReadAhead(AHEAD_SCREENS) : undefined), [shellDataReady, member, covered])
   const extra = useExtraTab(access, !member && shellDataReady, tab, !!settings || covered)
   const extraTab = extra && railExtension.tab
   useEffect(() => {
@@ -563,12 +572,18 @@ function AppContent() {
     })
   }
 
-  // Inbox · Tasks 를 연다(D660 6) - Chat 의 런타임이 서 있으면(`ready`) Chat 을 열고 런타임에 그 보기를 청한다(런타임 사이드바의 줄과 같은 페이지). `pick` 은 그 보기에서
-  // 고를 항목(Tasks 의 일 ref · Inbox 의 보고 id)이고 Nabla 의 보기가 App 의 같은 상태로 받는다(ChatViewProps). 구성된 엔진이 아직 뜨는 중이면 Chat 을 열고 청을 걸어 둔다
-  // (`useQueuedView` - 런타임이 받지 못하면 전체 화면이다). 그 밖(닿지 않음 · 멈춤 · 꺼짐)은 옛 전체 화면이다 - Inbox 는 사람의 승인 자리라 엔진이 없어도 열린다.
-  // 섰는가는 렌더가 아니라 지금의 저장소에서 읽는다(한 번 걸어 둔 받이 - `onOpenTask` - 가 부른다)
-  // Chat 안의 Inbox · Tasks 보기에 고를 항목을 건넨다 - 전체 화면과 같은 상태다. 뜨는 중에 청한 항목은 그 청이 받아들여질 때 건넨다.
-  // `undefined` 는 지금 선택을 그대로 두고(보통의 재진입), `null` 은 선택을 비운다(승인 알림으로 Inbox 에 들어갈 때 앞서 연 보고가 승인 카드를 가리지 않게)
+  // D927: Chat 이 아직 서지 않았으면 독립 Inbox · Tasks 를 바로 연다.
+  // Chat 이 선 뒤 Chat 으로 가거나 다시 열면 같은 React 인스턴스가 포털로 옮겨가 입력과 선택을 유지한다.
+  const [handingOverView, setHandingOverView] = useState(null)
+  useEffect(() => {
+    if (!handingOverView) return undefined
+    if (tab !== 'chat' || settings) {
+      setHandingOverView(null)
+      return undefined
+    }
+    const timer = setTimeout(() => setHandingOverView(null), 500)
+    return () => clearTimeout(timer)
+  }, [handingOverView, tab, settings])
   const pickInView = (view, pick) => {
     if (pick === undefined) return
     if (view === 'tasks') setTaskPick(pick)
@@ -578,14 +593,14 @@ function AppContent() {
     pickInView(view, pick)
     go(view)
   }
-  const queueView = useQueuedView(chatVisible, openFullView, pickInView)
   const openChatView = (view, pick) => leaveSettings(() => {
+    if (view === 'inbox') Inbox.preload()
+    else if (view === 'tasks') Tasks.preload()
     const { ready } = engineViewsNow()
-    if (!ready && !engineBootingNow()) { openFullView(view, pick); return }
-    if (ready) {
-      pickInView(view, pick)
-      requestOpenView(view)
-    } else queueView(view, pick)
+    if (!ready) { openFullView(view, pick); return }
+    if (tab === view) setHandingOverView(view)
+    pickInView(view, pick)
+    requestOpenView(view)
     openChat()
   })
   // 승인 알림(Tasks 의 `Open in Inbox` · 비용 승인 · 엔진이 없는 Chat 의 `Open Inbox`)으로 Inbox 를 열 때는 앞서 연 보고 선택을 비워 대기 카드가 맨 위에 바로 서게 한다
@@ -767,9 +782,11 @@ function AppContent() {
   const memoryRequests = useMemoryRequestCount(polling)
   // Inbox 의 나머지 결정 카드(하드 스톱 · 검증 기준선 · 비용 승인 · 깨우기 · 이어받기) - 카드는 보이는 Inbox 에서만 읽으므로 앱이 30초마다 따로 센다
   const decisions = useWaitingDecisions(polling)
-  // Inbox 에서 사람의 답을 기다리는 것의 수다(D900) - Chat 사이드바의 Inbox 줄과 레일의 Chat 항목이 같은 수를 센다. 읽지 않은 소식은 답할 것이 아니라서 세지 않고,
+  // 연결된 본인의 다른 컴퓨터의 기다림(D919) - 창이 보이면 60초마다(Inbox 가 열리면 15초마다) 읽어 레일의 수에 더한다
+  const awayWaiting = useAwayWaitingCount(polling)
+  // Inbox 에서 사람의 답을 기다리는 것의 수다(D900 · D919) - Chat 사이드바의 Inbox 줄과 레일의 Chat 항목이 같은 수를 센다. 읽지 않은 소식은 답할 것이 아니라서 세지 않고,
   // Inbox 줄이 굵은 글씨로 알린다
-  const inboxWaiting = inbox.requestedCount + agentsWaiting + waitingBotChats(sessionStates.sessions) + designPlans + orgMessages + memoryRequests + decisions
+  const inboxWaiting = inbox.requestedCount + agentsWaiting + waitingBotChats(sessionStates.sessions) + designPlans + orgMessages + memoryRequests + decisions + awayWaiting
   // 연결(열쇠 · MCP)이 연 터미널(D491) - 에이전트가 열면 새로 고침 없이 사이드바에 줄이 늘고, 줄을 누르면 그 터미널의 창이 열린다
   const agentTerminals = useAgentTerminals(polling)
   const [terminalView, setTerminalView] = useState(null)     // {id} - 창에서 고른 터미널
@@ -943,6 +960,7 @@ function AppContent() {
       </Rail>
 
       <main className="relative flex-1 min-w-0 overflow-hidden bg-bg border-l border-line">
+        <SharedChatViewsProvider>
         <ChatViewProps.Provider value={chatViewProps}>{pane('chat', <Chat active={chatVisible} />)}</ChatViewProps.Provider>
         {pane('project', <Workspace active={tab === 'project' && !covered} person={access?.person?.id} guest={guestId(access)} request={projectRequest} onOpenChat={openChat} onPlace={setWorkspacePlace}
           onOpenSettings={(section) => openSettings(typeof section === 'string' ? section : null)} onOpenAutomations={member ? null : openAutomations} />)}
@@ -950,16 +968,45 @@ function AppContent() {
           newAgentRequest={newAgentRequest} newTeamRequest={newTeamRequest} setupRequest={setupRequest} agentsRequest={agentsRequest} homeRequest={hubHomeRequest} agentOpen={agentOpen} teamsRequest={teamsRequest} appsRequest={appsRequest} onOpenStudio={openStudio} onShowStudio={showStudio} onOpenLabs={openLabs} teamsNonce={teamsNonce} studioTeamId={studio?.workflow?.id || null} />)}
         {pane('automations', <Automations active={tab === 'automations' && !covered} ownerRequest={automationOwner}
           onOpenRun={openRun} onOpenTeam={openInOrg} />)}
-        {/* 런타임이 서지 않은 판의 전체 화면 Inbox · Tasks(D660 6 - 런타임이 서 있으면 Chat 의 런타임 페이지 안에 같은 보기가 선다, features/chat/ChatViews.jsx).
-            보고 목록은 본문의 왼쪽 칸이다(D654 - 옛 대화 기록 판의 Inbox 탭 목록은 걷었다). handoff 의 터미널 칸은 Chat 탭의 pane 트리에 서므로 Chat 으로 간다 */}
-        {pane('inbox', <Inbox active={inboxVisible} selected={inboxPick} onSelect={setInboxPick} onApprovalsShown={setInboxCards}
-          onOpenRun={openRun} onOpenTeam={(id) => openStudio('workflows', id)} onOpenChat={() => go('chat')} />)}
-        {/* 모든 프로젝트의 일(D900) - 프로젝트는 머리에서 고른다. 상세는 `taskPick` 이고 세 입구가 같은 사건으로 연다 */}
-        {/* 사람마다 새로 올린다(`key`) - 앞사람이 연 결과 창 · 그 창이 읽어 둔 결과 글 같은 화면 안의 상태가 다음 사람에게 남지 않게(#431 쌓은 가지 Codex 1 차) */}
+        {/* D927: 독립 화면과 Chat 안의 Inbox · Tasks 가 같은 React 인스턴스를 공유한다 */}
+        {pane('inbox', <SharedViewSlot view="inbox" embedded={false} active={inboxVisible} />)}
         {pane('tasks', member
           ? <Tasks key={who} onWorkspace={openTaskRoom} member active={tasksVisible} selected={taskPick} onSelect={setTaskPick} />
-          : <Tasks key={who} onWorkspace={openTaskRoom} active={tasksVisible} selected={taskPick} onSelect={setTaskPick}
-            onOpenRun={openRun} onOpenTeam={openInOrg} onOpenInbox={openInboxRequests} />)}
+          : <SharedViewSlot view="tasks" embedded={false} active={tasksVisible} />)}
+        {!member && (
+          <SharedViewPortal
+            view="inbox"
+            handingOver={handingOverView === 'inbox'}
+            onHandoverDone={() => setHandingOverView((cur) => (cur === 'inbox' ? null : cur))}
+          >
+            {({ embedded, active }) => (
+              <ErrorBoundary label="Inbox">
+                <Shown when={active && !settings}>
+                  <Inbox embedded={embedded} active={active} selected={inboxPick} onSelect={setInboxPick}
+                    onApprovalsShown={embedded ? null : setInboxCards}
+                    onOpenRun={openRun} onOpenTeam={(id) => openStudio('workflows', id)} onOpenChat={() => go('chat')} />
+                </Shown>
+              </ErrorBoundary>
+            )}
+          </SharedViewPortal>
+        )}
+        {!member && (
+          <SharedViewPortal
+            view="tasks"
+            handingOver={handingOverView === 'tasks'}
+            onHandoverDone={() => setHandingOverView((cur) => (cur === 'tasks' ? null : cur))}
+          >
+            {({ embedded, active }) => (
+              <ErrorBoundary label="Tasks">
+                <Shown when={active && !settings}>
+                  <Tasks key={who} embedded={embedded} active={active} onWorkspace={openTaskRoom} selected={taskPick} onSelect={setTaskPick}
+                    onOpenRun={openRun} onOpenTeam={openInOrg} onOpenInbox={openInboxRequests} />
+                </Shown>
+              </ErrorBoundary>
+            )}
+          </SharedViewPortal>
+        )}
+        </SharedChatViewsProvider>
         {extraTab && pane(extraTab.id, <ExtraScreen key={extra.key} {...extra.props} />)}
         {/* 멤버의 Skills(D698 D6) - Studio 없이 혼자 서는 Skills 보기. 주인의 `skills` 는 Studio 를 연다(`go`) */}
         {member && pane('skills', <Repository active={tab === 'skills'} onNavigate={navigateRepository} />)}

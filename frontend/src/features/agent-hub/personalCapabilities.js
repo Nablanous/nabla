@@ -1,11 +1,13 @@
 // 이 PC 의 연결이 켜고 끄는 능력의 표와 판정 - 개인 에이전트의 `Tools` 창(PersonalTools)이 그린다. React · api.js 를 부르지 않는다.
 // 한 줄은 이름과 스위치다. 풀이(확인된 원격 도구의 낱말 포함)는 이름의 툴팁이고, 상태 낱말은 스위치가 말하지 못하는 것(확인 안 됨 · 다시 연결 따위)만 선다. 켤 수 없는 능력은 줄이 없다.
 import { messagesAvailable, messagesQuestion, resolveMessagesToggle } from '../../lib/networkMail.js'
-import { SCOPE_NAMES, browserQuestion, chatsAvailable, chatsQuestion, devLoopAvailable, devLoopQuestion, enableQuestion, resolveBrowserToggle, resolveChatsToggle,
+import { AGENTS_DESCRIPTION, SCOPE_NAMES, agentsAvailable, agentsQuestion, resolveAgentsToggle,
+  browserQuestion, chatsAvailable, chatsQuestion, devLoopAvailable, devLoopQuestion, enableQuestion, resolveBrowserToggle, resolveChatsToggle,
   resolveDevLoopToggle, resolveThreadsToggle, resolveToggle, terminalAvailable, threadsAvailable, threadsQuestion } from '../../lib/terminalScope.js'
 
 export const CAPABILITY_ROWS = Object.freeze([
   { key: 'chat_operate', label: SCOPE_NAMES.chat_operate, desc: 'Start and reply in chats with coding agents', tools: 'chat_agents chat_start chat_send chat_get chat_list chat_settle', remote: true, confirm: 'Allow chats' },
+  { key: 'agents', label: SCOPE_NAMES.agents, desc: AGENTS_DESCRIPTION, tools: 'workspace_overview agents_list agent_create agent_invoke pc_pair', remote: true, confirm: 'Allow agents' },
   { key: 'threads', label: SCOPE_NAMES.threads, desc: 'Use coding threads, manage projects, and read and add to-dos', tools: 'thread_agents thread_list thread_get thread_start thread_send thread_archive thread_stop project_manage project_status project_report project_todos project_todo_add', remote: true, confirm: 'Allow threads' },
   { key: 'messages', label: SCOPE_NAMES.messages, desc: 'Send and read messages between agents', tools: 'list_team send_message check_inbox message_status', remote: true, confirm: 'Allow messages' },
   { key: 'handoffs', label: 'Handoffs', desc: 'Hand off work to other agents and take it over', tools: 'get_handoff_pack submit_handoff respond_handoff', remote: true },
@@ -21,6 +23,7 @@ export const CAPABILITY_ROWS = Object.freeze([
 ])
 
 const TOOL_LABEL = {
+  workspace_overview: 'View workspace', agents_list: 'List agents and computers', agent_create: 'Create agents', agent_invoke: 'Give agents work', pc_pair: 'Switch computers, request pairing or sync memory',
   list_team: 'List agents', message_status: 'Check status', check_inbox: 'Read inbox', send_message: 'Send to paired agents',
   get_duties: 'Read duties', get_updates: 'Read updates', submit_report: 'Send reports', introduce_yourself: 'Say its name',
   chat_agents: 'List agents', chat_get: 'Read chats', chat_list: 'List chats', chat_start: 'Start chats', chat_send: 'Reply', chat_settle: 'Settle chats',
@@ -36,12 +39,13 @@ const TOOL_LABEL = {
 }
 
 const READS = new Set(['list_team', 'message_status', 'check_inbox', 'get_duties', 'get_updates',
-  'list_teams', 'chat_agents', 'chat_get', 'chat_list', 'memory_search', 'memory_read', 'get_handoff_pack',
+  'workspace_overview', 'agents_list', 'list_teams', 'chat_agents', 'chat_get', 'chat_list', 'memory_search', 'memory_read', 'get_handoff_pack',
   'thread_agents', 'thread_list', 'thread_get', 'project_status', 'project_todos'])
 
 // 능력마다 켤 수 있는가 · 켜기 전의 물음 · 스위치 하나를 바꾼 문서 - 없는 것은 물음 없이 그 칸만 바꾼다
 const RULES = {
   chat_operate: { can: chatsAvailable, ask: chatsQuestion, turn: resolveChatsToggle },
+  agents: { can: agentsAvailable, ask: agentsQuestion, turn: resolveAgentsToggle },
   threads: { can: threadsAvailable, ask: threadsQuestion, turn: resolveThreadsToggle },
   messages: { can: messagesAvailable, ask: messagesQuestion, turn: resolveMessagesToggle },
   dev_loop: { can: devLoopAvailable, ask: devLoopQuestion, turn: resolveDevLoopToggle },

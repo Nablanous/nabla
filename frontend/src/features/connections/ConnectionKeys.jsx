@@ -17,7 +17,8 @@ import { IconKey, IconX } from '../../components/icons.jsx'
 import { ConnectLogo } from '../agent-hub/connect/ConnectParts.jsx'
 import { messagesAvailable, messagesOn, messagesQuestion, pairQuestion, pairedIds, peersOf, resolveMessagesToggle, resolvePeers } from '../../lib/networkMail.js'
 import { DONT_ASK, DONT_ASK_CHATS, START_CHOICES, dontAskQuestion, saveStartMode, startChoices, startMode } from '../../lib/assistantStart.js'
-import { SCOPE_NAMES, browserOn, browserQuestion, chatsAvailable, chatsOn, chatsQuestion, devLoopAvailable, devLoopOn, devLoopQuestion, enableQuestion, keyText,
+import { AGENTS_DESCRIPTION, SCOPE_NAMES, agentsAvailable, agentsOn, agentsQuestion, resolveAgentsToggle,
+  browserOn, browserQuestion, chatsAvailable, chatsOn, chatsQuestion, devLoopAvailable, devLoopOn, devLoopQuestion, enableQuestion, keyText,
   resolveBrowserToggle, resolveChatsToggle, resolveDevLoopToggle, resolveThreadsToggle, resolveToggle, terminalAvailable, terminalOn,
   threadsAvailable, threadsOn, threadsQuestion } from '../../lib/terminalScope.js'
 
@@ -29,6 +30,7 @@ const UNASKED = new Set([DONT_ASK, DONT_ASK_CHATS])
 const SCOPES = [
   { key: 'messages', testId: 'messages', can: messagesAvailable, on: messagesOn, question: messagesQuestion, resolve: resolveMessagesToggle, confirm: 'Allow messages' },
   { key: 'chat_operate', testId: 'chats', can: chatsAvailable, on: chatsOn, question: chatsQuestion, resolve: resolveChatsToggle, confirm: 'Allow chats' },
+  { key: 'agents', testId: 'agents', can: agentsAvailable, on: agentsOn, question: agentsQuestion, resolve: resolveAgentsToggle, confirm: 'Allow agents', desc: AGENTS_DESCRIPTION },
   { key: 'threads', testId: 'threads', can: threadsAvailable, on: threadsOn, question: threadsQuestion, resolve: resolveThreadsToggle, confirm: 'Allow threads' },
   { key: 'dev_loop', testId: 'dev-loop', can: devLoopAvailable, on: devLoopOn, question: devLoopQuestion, resolve: resolveDevLoopToggle, confirm: 'Allow projects' },
   { key: 'browser', testId: 'browser', can: terminalAvailable, on: browserOn, question: browserQuestion, resolve: resolveBrowserToggle, confirm: 'Allow web tabs' },
@@ -156,7 +158,7 @@ export default function ConnectionKeys({ askConfirm, onReady = null }) {
                     </label>
                   )}
                   {scopes.map((scope) => (
-                    <SwitchLine key={scope.key} {...flip} title={SCOPE_NAMES[scope.key]} label={`${SCOPE_NAMES[scope.key]} for ${label(conn.id)}`}
+                    <SwitchLine key={scope.key} {...flip} title={SCOPE_NAMES[scope.key]} desc={scope.desc} label={`${SCOPE_NAMES[scope.key]} for ${label(conn.id)}`}
                       testId={`${scope.testId}-scope-toggle`} on={scope.on(conn)} onChange={() => toggle(row, scope)} />
                   ))}
                   {messagesOn(conn) && <Peers row={row} rows={rows} paired={paired} label={label} busy={busy === conn.id} pair={pair} unpair={unpair} />}
@@ -171,10 +173,10 @@ export default function ConnectionKeys({ askConfirm, onReady = null }) {
   )
 }
 
-function SwitchLine({ title, label, on, disabled, testId, onChange }) {
+function SwitchLine({ title, desc, label, on, disabled, testId, onChange }) {
   return (
     <label className="settings-row cursor-pointer">
-      <span className="settings-row-title">{title}</span>
+      <span className="settings-row-title" title={desc}>{title}</span>
       <Switch checked={on} disabled={disabled} aria-label={label} testId={testId} data-on={on ? 'true' : 'false'} onChange={onChange} />
     </label>
   )

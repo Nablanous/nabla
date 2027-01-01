@@ -30,6 +30,7 @@ import * as SqlError from "effect/sql/SqlError";
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
+import { McpSessionRegistry } from "../mcp/McpSessionRegistry.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -277,6 +278,7 @@ const layerBase: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const registry = Option.getOrUndefined(yield* Effect.serviceOption(McpSessionRegistry));
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
     const liveEventsByType = new Map<
       OrchestrationV2DomainEvent["type"],
@@ -300,16 +302,32 @@ const layerBase: Layer.Layer<
         .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
     );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
-    const publishStoredEvents = (
+    const publishStoredEvents = Effect.fn("EventSink.publishStoredEvents")(function* (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
-    ) =>
-      runOutcomes
-        .record(outcomes)
-        .pipe(
-          Effect.andThen(eventStore.publishCommitted(events)),
-          Effect.andThen(publishLiveEvents(events)),
-        );
+    ) {
+      // Action visibility follows the committed thread, even before the provider's next turn.
+      // The events are stored by now, so a fault here must not keep them from subscribers; the
+      // session's next turn compares the modes again.
+      if (registry && Object.hasOwn(registry, "syncThreadListings")) {
+        for (const { event } of events) {
+          if (
+            event.type === "thread.runtime-mode-updated" ||
+            event.type === "thread.interaction-mode-updated"
+          ) {
+            const threadId = event.payload.id;
+            yield* (registry.syncThreadListings?.(threadId, event.payload) ?? Effect.void).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logError("MCP tool listing did not follow the thread", { threadId, cause }),
+              ),
+            );
+          }
+        }
+      }
+      yield* runOutcomes.record(outcomes);
+      yield* eventStore.publishCommitted(events);
+      yield* publishLiveEvents(events);
+    });
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);

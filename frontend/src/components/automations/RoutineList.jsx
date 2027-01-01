@@ -4,6 +4,7 @@ import { openInChat } from '../../features/engine-chat/engineStatus.js'
 import { effortName } from '../../lib/chatStatus.js'
 import { friendlyModelLabel, relTime } from '../../lib/format.js'
 import { useNotificationChannels } from '../../lib/notificationChannels.js'
+import { decisionResult } from '../../lib/routineDecision.js'
 import { openPrRows, scopeSummary } from '../../lib/routineGuards.js'
 import { locked, menuOf, restingOf, routineOutcome, routineTitle, targetOf, whyWords } from '../../lib/routineRows.js'
 import { isWebhook } from '../../lib/routineWebhook.js'
@@ -18,8 +19,8 @@ import StateWord from '../StateWord.jsx'
 import ListRow, { moveListFocus } from '../layout/ListRow.jsx'
 import MoreButton from '../layout/MoreButton.jsx'
 import Modal, { ModalHeader } from '../Modal.jsx'
-import HostSelector from '../ui/HostSelector.jsx'
 import { Button } from '../ui/index.js'
+import { DecisionFacts, useCanReviewDecision } from './RoutineDecision.jsx'
 import RoutineProposals from './RoutineProposals.jsx'
 import RoutineWebhook from './RoutineWebhook.jsx'
 
@@ -49,7 +50,6 @@ export function RoutineHeaderActions({ row, busy, actions, onTechnical }) {
     { ...remove, testId: 'routine-delete' },
   ]
   return <>
-    <HostSelector hideIfSingle openInChatOnRemoteSelect compact testId="routine-host-selector" />
     <Button variant="primary" data-testid="routine-run" disabled={run.disabled} title={run.title} onClick={run.onSelect}>Run now</Button>
     <MoreButton items={more} label="Routine actions" testId="routine-more" />
   </>
@@ -68,15 +68,16 @@ export function RoutineTechnical({ row, onClose }) {
   </Modal>
 }
 
-function RoutineOwnerFace({ target, roster, size = 24 }) {
+export function RoutineOwnerFace({ target, roster, size = 24 }) {
   if (target.kind === 'team') return <SavedTeamIcon teamId={target.id} size={size} />
   return <AgentAvatar agent={roster.find((agent) => agent.id === target.id)} agentRef={target.id} size={size} />
 }
 
 // 빈 묶음은 머리도 세우지 않는다 - 목록이 비면 `On` · `Off` 대신 오른쪽 빈 화면 하나만 말한다. 묶음 머리에 건수는 없다(디자인 기준: 건수를 되풀이하지 않는다)
 // 둘째 줄은 일정이다. 에이전트 이름은 왼쪽 얼굴이 말하므로 툴팁에만 두고, 팀의 얼굴은 멤버를 말하므로 팀 이름을 남긴다
-export default function RoutineList({ groups, roster = [], teams = [], selected, onSelect, actions, busy }) {
+export default function RoutineList({ groups, roster = [], teams = [], selected, onSelect, actions, busy, menuFor = null }) {
   const now = Date.now()
+  const canReview = useCanReviewDecision()
   return <div onKeyDown={moveListFocus} data-testid="routine-list">
     {groups.filter(([, items]) => items.length > 0).map(([label, items]) => <section key={label} aria-label={label} className="mb-3">
       <h3 className="group-label px-2 py-1.5">{label}</h3>
@@ -84,17 +85,23 @@ export default function RoutineList({ groups, roster = [], teams = [], selected,
         const target = targetOf(row, { roster, teams })
         const name = routineTitle(row)
         const outcome = routineOutcome(row)
+        const decision = decisionResult(row.definition, canReview)
         const failed = !row.activeRun && outcome.tone === 'err'
         const resting = restingOf(row, { now })
-        const trail = row.activeRun ? <StateWord tone="live">Running</StateWord>
-          : row.pendingProposals > 0 ? `${row.pendingProposals} pending`
-            : failed ? <StateWord tone="err">{outcome.label}</StateWord>
-              : resting ? <span className="text-dim" data-testid="routine-resting">Resting</span> : null
+        const answer = decision && <StateWord tone={decision.tone}>{decision.label}</StateWord>
+        let trail = null
+        if (decision && ['warn', 'live', 'err'].includes(decision.tone)) trail = answer
+        else if (row.activeRun) trail = <StateWord tone="live">Running</StateWord>
+        else if (row.pendingProposals > 0) trail = `${row.pendingProposals} pending`
+        else if (failed) trail = <StateWord tone="err">{outcome.label}</StateWord>
+        else if (decision) trail = answer
+        else if (resting) trail = <span className="text-dim" data-testid="routine-resting">Resting</span>
         const when = routineWhen(row, { now })
+        const menuItems = menuFor ? menuFor(row, busy.has(row.id), actions) : routineActions(row, busy.has(row.id), actions)
         return <ListRow key={row.id} testId="automation-row" buttonTestId="routine-open" current={selected === row.id}
           face={<RoutineOwnerFace target={target} roster={roster} size={24} />}
           title={name} meta={target.kind === 'team' ? `${when} · ${target.name}` : when} titleAttr={target.name} trail={trail}
-          onClick={() => onSelect(row.id)} menuItems={routineActions(row, busy.has(row.id), actions)} menuLabel={`Actions for ${name}`} />
+          onClick={() => onSelect(row.id)} menuItems={menuItems} menuLabel={`Actions for ${name}`} />
       })}
     </section>)}
   </div>
@@ -183,6 +190,7 @@ export function RoutineDetail({ row, roster = [], models = [], teams = [], proje
           </p>}
         </dd>
       </div>
+      <DecisionFacts definition={definition} />
       {isWebhook(definition.trigger) && <RoutineWebhook row={row} onOpenRun={onOpenRun} />}
       {ranByTeam && guards && <div className="settings-row items-start">
         <dt className="settings-row-title w-24 shrink-0">Guardrails</dt>

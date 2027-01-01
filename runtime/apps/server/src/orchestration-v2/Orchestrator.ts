@@ -6,6 +6,7 @@ import type {
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
 } from "@nabla-engine/contracts";
+import { latestConversationRun } from "@nabla-engine/shared/nablaSideWakes";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -73,6 +74,7 @@ import {
   resolveProviderInstanceEnabled,
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
+  type ProviderThreadId,
   RunId,
   RuntimeMode,
   ThreadLinkedPullRequest,
@@ -214,6 +216,16 @@ import * as MailboxSteer from "../nabla/mailboxSteer.ts";
 import * as MovedAgents from "../nabla/movedAgents.ts";
 import * as NablaNextPlan from "../nabla/NablaNextPlan.ts";
 import * as RestartUnread from "../nabla/restartUnread.ts";
+import {
+  backgroundWorkHolders,
+  backgroundWorkScope,
+  followsWake,
+  hasWokenSession,
+  handoffItems,
+  handoffRuns,
+  sameNativeConversation,
+  withoutSideWakes,
+} from "../nabla/sideWakes.ts";
 import * as StoppedChat from "../nabla/stoppedChat.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -1021,12 +1033,15 @@ function followsCurrentConversation(
         | "notification"
         | "delegatedCompletion"
         | "followsThreadSelection"
+        | "wakeProviderThreadId"
       >
     | undefined,
 ): boolean {
   return (
     message?.delegatedCompletion !== undefined ||
     message?.followsThreadSelection === true ||
+    // Nabla: a session that wakes by itself goes on with what the thread runs on by then.
+    (message?.notification !== undefined && message.wakeProviderThreadId !== undefined) ||
     (message?.notification?.source.kind === "monitor" && !isBufferedProviderNotification(message))
   );
 }
@@ -1251,7 +1266,12 @@ function latestStableRun(
   return (
     projection.runs
       .filter((run) => run.status === "completed" && run.checkpointId !== null)
-      .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null
+      .toSorted(
+        (left, right) =>
+          // Nabla: a fork goes on from the conversation, not from a wake that ran beside it.
+          Number(left.besideConversation ?? false) - Number(right.besideConversation ?? false) ||
+          right.ordinal - left.ordinal,
+      )[0] ?? null
   );
 }
 
@@ -1428,6 +1448,7 @@ function conversationProviderThread(
     "thread" | "providerThreads" | "runs" | "turnItems"
   >,
   parentRunId?: RunId,
+  turns: ReadonlyArray<OrchestrationV2Run> = projection.runs,
 ): OrchestrationV2ProviderThread | undefined {
   const startedByScheduledFreshRun = (providerThread: OrchestrationV2ProviderThread) =>
     projection.runs.some(
@@ -1450,11 +1471,17 @@ function conversationProviderThread(
           isScheduledFreshRun(run, projection.turnItems),
       );
       const round = latest && providerThreadForRun(projection, latest);
-      return active &&
+      // A wake beside the conversation leaves the active row alone, so ask which account ran last.
+      const last = latestExecutedRun(turns);
+      const current =
+        last?.besideConversation === true
+          ? (providerThreadForRun(projection, last) ?? active)
+          : active;
+      return current &&
         round &&
         !providerThreadPredatesBoundary(round, contextBoundaryOrdinal(projection)) &&
         MovedAgents.holdsConversation(
-          { instanceId: active.providerInstanceId, driver: active.driver },
+          { instanceId: current.providerInstanceId, driver: current.driver },
           round,
         )
         ? round
@@ -1507,6 +1534,7 @@ function dispatchProviderThread(
   >,
   freshContext: boolean,
   fromAgent: boolean,
+  turns: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2ProviderThread | undefined {
   return freshContext ||
     fromAgent ||
@@ -1515,7 +1543,63 @@ function dispatchProviderThread(
     ? projection.providerThreads.find(
         (candidate) => candidate.id === projection.thread.activeProviderThreadId,
       )
-    : conversationProviderThread(projection, message.delegatedCompletion?.parentRunId);
+    : conversationProviderThread(projection, message.delegatedCompletion?.parentRunId, turns);
+}
+
+/**
+ * Nabla: the session a turn belongs to whatever the conversation does: the one that woke. What a
+ * side turn left behind, its continuation and the results of its tasks, follows that turn.
+ */
+function wokenProviderThreadId(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "providerThreads" | "runs" | "turnItems"
+  >,
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "notification" | "wakeProviderThreadId" | "delegatedCompletion"
+  >,
+  turn: Pick<
+    OrchestrationV2Run,
+    "restartContinuationOfRunId" | "manualContinuationOfRunId" | "usageLimitContinuationOfRunId"
+  >,
+): ProviderThreadId | null | undefined {
+  const sideRun = (runId: RunId | undefined) =>
+    projection.runs.find((run) => run.id === runId && run.besideConversation === true);
+  const continued = sideRun(
+    turn.restartContinuationOfRunId ??
+      turn.manualContinuationOfRunId ??
+      turn.usageLimitContinuationOfRunId,
+  );
+  if (continued !== undefined) return continued.providerThreadId;
+  const parentRunId = message.delegatedCompletion?.parentRunId;
+  if (sideRun(parentRunId) !== undefined) {
+    return conversationProviderThread(projection, parentRunId)?.id;
+  }
+  return message.notification === undefined ? undefined : message.wakeProviderThreadId;
+}
+
+/**
+ * Nabla: where the conversation is, as if no wake had run beside it. `next` takes the person's next
+ * message. `active` is the row the thread keeps: the last turn's own, or `next` when only news of
+ * background work has moved it since. `view` is the thread on that row.
+ */
+function conversationPlace(projection: OrchestrationV2ThreadProjection) {
+  const undisturbed = withoutSideWakes(projection);
+  const on = (row: OrchestrationV2ProviderThread | undefined) =>
+    row === undefined || row.id === undisturbed.thread.activeProviderThreadId
+      ? undisturbed
+      : { ...undisturbed, thread: { ...undisturbed.thread, activeProviderThreadId: row.id } };
+  const row = (id: ProviderThreadId | null | undefined) =>
+    undisturbed.providerThreads.find((candidate) => candidate.id === id);
+  const last = row(latestConversationRun(projection)?.providerThreadId);
+  const next = conversationProviderThread(on(last));
+  const shown = row(undisturbed.thread.activeProviderThreadId);
+  const active =
+    shown !== undefined && (last === undefined || sameNativeConversation(shown, last))
+      ? shown
+      : next;
+  return { view: on(active), active, next };
 }
 
 /** Threads with no started run (imported, or reserved by another queued run) never cross it. */
@@ -1550,6 +1634,14 @@ function uniqueSessions(
   sessions: ReadonlyArray<OrchestrationV2ProviderSession>,
 ): ReadonlyArray<OrchestrationV2ProviderSession> {
   return Array.from(new Map(sessions.map((session) => [session.id, session])).values());
+}
+
+// The switch plan can describe the selected accounts while the native ID belongs to another CLI.
+function canResumeNativeThread(
+  source: OrchestrationV2ProviderThread,
+  target: Pick<ProviderAdapter.ProviderAdapterV2["Service"], "driver">,
+): boolean {
+  return source.nativeThreadRef?.driver === target.driver;
 }
 
 function rootProviderThreadsForProvider(
@@ -1742,6 +1834,97 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // A missing provider is reported where its adapter is needed.
       Effect.orElseSucceed(() => false),
     );
+
+  /** Nabla: whether this account can go on in the native conversation another one left. */
+  const resumesConversation = (
+    projection: Parameters<typeof providerSwitchService.plan>[0]["projection"],
+    left: OrchestrationV2ProviderThread,
+    selection: ModelSelection,
+  ) =>
+    left.nativeThreadRef === null || left.providerInstanceId === selection.instanceId
+      ? Effect.succeed(false)
+      : providerSwitchService
+          .plan({
+            projection: {
+              ...projection,
+              thread: {
+                ...projection.thread,
+                activeProviderThreadId: left.id,
+                modelSelection: {
+                  ...projection.thread.modelSelection,
+                  instanceId: left.providerInstanceId,
+                },
+              },
+            },
+            targetModelSelection: selection,
+          })
+          .pipe(
+            Effect.map(({ transition }) => transition.type === "restart_and_resume"),
+            Effect.orElseSucceed(() => false),
+          );
+
+  /**
+   * Nabla: the session a wake runs in, which alone holds what woke it, and whether that is beside
+   * the conversation. Undefined when the turn's provider cannot go on in it, or when a merge-back
+   * waits: a side turn would leave that waiting, and a message cannot queue in front of it.
+   */
+  const placeWake = Effect.fn("Orchestrator.placeWake")(function* (
+    projection: OrchestrationV2ThreadProjection,
+    wokenId: ProviderThreadId | null | undefined,
+    selection: ModelSelection,
+  ) {
+    if (wokenId == null) return undefined;
+    const woken = projection.providerThreads.find((candidate) => candidate.id === wokenId);
+    if (woken === undefined) return undefined;
+    const provider = yield* Effect.option(providerAdapters.get(selection.instanceId));
+    if (
+      Option.isNone(provider) ||
+      pendingMergeBackTransfersForThread(projection).length > 0 ||
+      woken.appThreadId !== projection.thread.id ||
+      woken.ownerNodeId !== null ||
+      woken.nativeThreadRef === null ||
+      woken.lastRunOrdinal === null ||
+      !MovedAgents.holdsConversation(provider.value, woken) ||
+      !projection.runs.some(
+        (run) =>
+          run.providerThreadId === woken.id &&
+          run.startedAt !== null &&
+          run.status !== "rolled_back",
+      )
+    ) {
+      return undefined;
+    }
+    const { view, active, next } = conversationPlace(projection);
+    /** The session a message goes to when the thread is on `row`. */
+    const goesTo = Effect.fnUntraced(function* (row: OrchestrationV2ProviderThread | undefined) {
+      return row !== undefined &&
+        !providerThreadPredatesBoundary(row, contextBoundaryOrdinal(projection)) &&
+        (MovedAgents.holdsConversation(provider.value, row) ||
+          (yield* resumesConversation(view, row, selection)))
+        ? row
+        : rootProviderThreadsForProvider(view, provider.value)[0];
+    });
+    const isWoken = (row: OrchestrationV2ProviderThread | undefined) =>
+      row !== undefined && sameNativeConversation(woken, row);
+    // A wake right behind its round goes on with it. The result of a task is not said by anyone.
+    const results = new Set(
+      projection.messages.filter((message) => message.delegatedCompletion).map(({ id }) => id),
+    );
+    const said = latestExecutedRun(
+      projection.runs.filter((run) => !results.has(run.userMessageId)),
+    );
+    const saidIn =
+      said === null || said.besideConversation === true
+        ? undefined
+        : providerThreadForRun(projection, said);
+    const followsItsRound = saidIn !== undefined && isWoken(yield* goesTo(saidIn));
+    return {
+      session: woken,
+      current: active,
+      undisturbed: view,
+      beside: !isWoken(yield* goesTo(active)) || !(followsItsRound || isWoken(yield* goesTo(next))),
+    };
+  });
 
   /** `usageLimitHoldsQueue`, but an agent that moved off the limited provider starts its queue. */
   const limitHoldsQueue = Effect.fn("Orchestrator.limitHoldsQueue")(function* (
@@ -2581,21 +2764,47 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
-      const modelSelection = yield* currentSelection(
+      const wokenId =
+        queuedMessage === undefined
+          ? undefined
+          : wokenProviderThreadId(projection, queuedMessage, storedQueuedRun);
+      const threadSelection = yield* currentSelection(
         queuedRunModelSelection(projection, storedQueuedRun),
       );
+      const placedWake = yield* placeWake(projection, wokenId, threadSelection);
+      // Buffered output is in the session that woke alone, also when the thread has left its CLI since.
+      const canUseQueuedSelection =
+        wokenId != null &&
+        placedWake === undefined &&
+        queuedMessage !== undefined &&
+        isBufferedProviderNotification(queuedMessage);
+      const queuedSelection = canUseQueuedSelection
+        ? yield* currentSelection(storedQueuedRun.modelSelection)
+        : threadSelection;
+      const leftWake = canUseQueuedSelection
+        ? yield* placeWake(projection, wokenId, queuedSelection)
+        : undefined;
+      const wake = leftWake === undefined ? placedWake : { ...leftWake, beside: true };
+      const modelSelection = leftWake === undefined ? threadSelection : queuedSelection;
+      const beside = wake?.beside === true;
+      // Nabla: what the turn goes on from, the thread as if no wake had run beside it.
+      const undisturbed = wake?.undisturbed ?? withoutSideWakes(projection);
+      // A restart can return a side turn to the queue; where it runs is decided again.
+      const { besideConversation: _, ...waitingRun } = storedQueuedRun;
       const queuedRun = {
-        ...storedQueuedRun,
+        ...waitingRun,
         modelSelection,
         providerInstanceId: modelSelection.instanceId,
       };
       // A limited provider would fail and consume every waiting message.
       if (
-        yield* limitHoldsQueue(
+        // What waits behind a wake of the CLI that the thread left runs elsewhere.
+        leftWake === undefined &&
+        (yield* limitHoldsQueue(
           projection,
           queuedRun.providerInstanceId,
           options?.userStarted === true ? undefined : yield* DateTime.now,
-        )
+        ))
       ) {
         return;
       }
@@ -2727,38 +2936,68 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
-      const followsCurrent = followsCurrentConversation(queuedMessage);
+      const followsCurrent = wake !== undefined || followsCurrentConversation(queuedMessage);
       const freshContext = queuedRun.freshContext === true;
       const fromAgent = isAgentMessage(queuedMessage);
-      const activeProviderThread = dispatchProviderThread(
-        projection,
-        queuedMessage,
-        freshContext,
-        fromAgent,
-      );
+      const activeProviderThread =
+        wake === undefined
+          ? dispatchProviderThread(
+              undisturbed,
+              queuedMessage,
+              freshContext,
+              fromAgent,
+              projection.runs,
+            )
+          : beside
+            ? wake.session
+            : wake.current;
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
       // Nabla: its agent has moved to another CLI since, which cannot go on in the reserved row.
       const queuedBeforeMove = !freshContext && (yield* conversationMoved(storedProviderThread));
+      // Nabla: behind a side turn it reserved the conversation's row, which is another account's.
+      const reservedAcross =
+        undisturbed !== projection &&
+        wake === undefined &&
+        !freshContext &&
+        !MovedAgents.holdsConversation(targetAdapter, storedProviderThread);
       // A run queued before a fresh run started is bound to the conversation that run left behind.
       const followsLatestContext =
         !freshContext &&
         (followsCurrent ||
           fromAgent ||
           queuedBeforeMove ||
+          reservedAcross ||
           providerThreadPredatesBoundary(storedProviderThread, contextBoundary));
-      const targetProviderThread = followsLatestContext
-        ? activeProviderThread !== undefined &&
-          MovedAgents.holdsConversation(targetAdapter, activeProviderThread) &&
-          !providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
+      // What started ahead of it can have moved the conversation since, so this reads it again.
+      const resumedProviderThread =
+        reservedAcross &&
+        activeProviderThread !== undefined &&
+        !providerThreadPredatesBoundary(activeProviderThread, contextBoundary) &&
+        (yield* resumesConversation(undisturbed, activeProviderThread, queuedRun.modelSelection))
           ? activeProviderThread
-          : rootProviderThreadsForProvider(projection, targetAdapter)[0]
-        : freshContext &&
-            // The reserved row belongs to the instance the run queued on, which may have changed.
-            (!MovedAgents.holdsConversation(targetAdapter, storedProviderThread) ||
-              storedProviderThread.firstRunOrdinal !== null ||
-              storedProviderThread.nativeThreadRef !== null)
-          ? undefined
-          : storedProviderThread;
+          : undefined;
+      const targetProviderThread =
+        wake !== undefined
+          ? wake.session
+          : resumedProviderThread !== undefined
+            ? {
+                ...resumedProviderThread,
+                providerInstanceId: queuedRun.providerInstanceId,
+                providerSessionId: null,
+              }
+            : followsLatestContext
+              ? activeProviderThread !== undefined &&
+                MovedAgents.holdsConversation(targetAdapter, activeProviderThread) &&
+                !providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
+                ? activeProviderThread
+                : rootProviderThreadsForProvider(undisturbed, targetAdapter)[0]
+              : freshContext &&
+                  // The reserved row belongs to the instance the run queued on, which may have changed.
+                  (!MovedAgents.holdsConversation(targetAdapter, storedProviderThread) ||
+                    storedProviderThread.firstRunOrdinal !== null ||
+                    storedProviderThread.nativeThreadRef !== null)
+                ? undefined
+                : storedProviderThread;
       const queuedProviderThread: OrchestrationV2ProviderThread = targetProviderThread ?? {
         id: idAllocator.derive.providerThread({
           driver: targetAdapter.driver,
@@ -2782,13 +3021,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         createdAt: now,
         updatedAt: now,
       };
-      const selectionChanged = !modelSelectionsEqual(
-        projection.thread.modelSelection,
-        queuedRun.modelSelection,
-      );
+      const selectionChanged =
+        !beside &&
+        !modelSelectionsEqual(projection.thread.modelSelection, queuedRun.modelSelection);
       // The picker may already have moved ahead of the native conversation.
       const switchFromActiveProvider =
-        (followsCurrent || queuedBeforeMove) &&
+        (followsCurrent || queuedBeforeMove || reservedAcross) &&
         activeProviderThread !== undefined &&
         !MovedAgents.holdsConversation(targetAdapter, activeProviderThread);
       const switchPlan =
@@ -2797,16 +3035,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .plan({
                 projection: switchFromActiveProvider
                   ? {
-                      ...projection,
+                      ...undisturbed,
                       thread: {
-                        ...projection.thread,
+                        ...undisturbed.thread,
                         modelSelection: {
-                          ...projection.thread.modelSelection,
+                          ...undisturbed.thread.modelSelection,
                           instanceId: activeProviderThread.providerInstanceId,
                         },
                       },
                     }
-                  : projection,
+                  : undisturbed,
                 targetModelSelection: queuedRun.modelSelection,
               })
               .pipe(
@@ -2864,12 +3102,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const sessionsToDetach = releasableSessions.filter(
         (session) => !busySessionIds.has(session.id),
       );
+      // Nabla: a side turn can hold open the session of an account that was only picked. The plan is
+      // about that one then, and tells nothing of the account that has the conversation.
+      const plansConversation =
+        undisturbed === projection ||
+        (activeProviderThread !== undefined &&
+          (switchFromActiveProvider ||
+            activeProviderThread.providerInstanceId ===
+              undisturbed.thread.modelSelection.instanceId ||
+            MovedAgents.holdsConversation(targetAdapter, activeProviderThread) ||
+            (yield* resumesConversation(
+              undisturbed,
+              activeProviderThread,
+              queuedRun.modelSelection,
+            ))));
       const canResumeAcrossInstances =
         !freshContext &&
+        plansConversation &&
         switchPlan?.instanceChanged === true &&
         switchPlan.transition.type === "restart_and_resume" &&
         activeProviderThread !== undefined &&
-        activeProviderThread.nativeThreadRef !== null;
+        canResumeNativeThread(activeProviderThread, targetAdapter) &&
+        // Its agent can run on another CLI by now, whose accounts never had this conversation.
+        (undisturbed === projection || !(yield* conversationMoved(activeProviderThread)));
       const deliveryProviderThread = canResumeAcrossInstances
         ? {
             ...queuedProviderThread,
@@ -2888,23 +3143,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
-      const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-      const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+      const latestCompletedRun = undisturbed.runs.findLast((run) => run.status === "completed");
+      const sourceRuns = handoffRuns(projection);
+      const latestHandoffRun = sourceRuns.findLast(isHandoffSourceRun);
       const latestHandoffThread = projection.providerThreads.find(
         (candidate) => candidate.id === latestHandoffRun?.providerThreadId,
       );
+      // Nabla: sent after the conversation's last turn, it waited for a side turn alone. It starts
+      // as it would have right away, when only leaving a CLI hands anything over.
+      const lastTurn = latestConversationRun(projection);
+      const waitedBeside =
+        failedRun?.besideConversation === true &&
+        activeProviderThread !== undefined &&
+        MovedAgents.holdsConversation(targetAdapter, activeProviderThread) &&
+        lastTurn?.completedAt != null &&
+        DateTime.isLessThanOrEqualTo(lastTurn.completedAt, queuedRun.requestedAt);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
-        projection,
+        { runs: sourceRuns, providerTurns: projection.providerTurns },
         queuedProviderThread.id,
       );
       const coveredRuns =
+        beside ||
+        waitedBeside ||
         freshContext ||
         canResumeAcrossInstances ||
         latestHandoffRun === undefined ||
         (latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId &&
           !(latestHandoffThread !== undefined && (yield* conversationMoved(latestHandoffThread))))
           ? []
-          : projection.runs.filter(
+          : sourceRuns.filter(
               (run) =>
                 isHandoffSourceRun(run) &&
                 run.ordinal >= contextBoundary &&
@@ -3100,6 +3367,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuePosition: null,
         startedAt: null,
         contextHandoffId: activeHandoff?.id ?? null,
+        ...(beside ? { besideConversation: true as const } : {}),
         ...wakeWorkStartedAt(
           projection,
           {
@@ -3374,6 +3642,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: startingRun,
           },
+          // The session's own event came before the run that says it is beside the conversation.
+          ...(beside
+            ? [
+                {
+                  type: "thread.metadata-updated" as const,
+                  threadId,
+                  occurredAt: now,
+                  payload: { ...wake.undisturbed.thread, updatedAt: now },
+                },
+              ]
+            : []),
         ],
         [
           ...sessionsToDetach.map((session) => ({
@@ -4636,22 +4915,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
-            const plan = yield* providerSwitchService
-              .plan({
-                projection: providerContext!,
-                targetModelSelection: command.modelSelection,
-              })
-              .pipe(mapDispatchError(command));
+            const planFor = (projection: NonNullable<typeof providerContext>) =>
+              providerSwitchService
+                .plan({ projection, targetModelSelection: command.modelSelection })
+                .pipe(mapDispatchError(command));
+            const plan = yield* planFor(providerContext!);
             if (plan.instanceChanged || plan.releaseProviderSessionIds.length > 0) {
-              const projection = yield* loadProjectionForCommand(command, ["runs"], {
-                turnItemTypes: [],
-              });
+              const projection = yield* loadProjectionForCommand(
+                command,
+                ["runs", "providerThreads"],
+                { turnItemTypes: [], omitSettledSubagentRecords: true },
+              );
               if (projection.runs.some(isActiveRun)) {
                 return yield* new OrchestratorProviderSelectionBusyError({
                   commandId: command.commandId,
                   threadId: command.threadId,
                 });
               }
+              // Nabla: the session to release is the conversation's, not a side turn's.
+              const context = { ...providerContext!, ...projection };
+              const undisturbed = withoutSideWakes(context);
+              if (undisturbed !== context) return yield* planFor(undisturbed);
             }
             return plan;
           })
@@ -6533,11 +6817,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .plan({
           projection: {
             ...input.projection,
-            thread: { ...input.projection.thread, modelSelection: targetRun.modelSelection },
+            thread: {
+              ...input.projection.thread,
+              modelSelection: targetRun.modelSelection,
+              // Nabla: a side turn runs in a conversation that is not the chat's own.
+              ...(targetRun.besideConversation === true
+                ? { activeProviderThreadId: providerThread.id }
+                : {}),
+            },
           },
           targetModelSelection: input.modelSelection,
         })
-        .pipe(mapDispatchError(input.command))).transition.type === "restart_and_resume";
+        .pipe(mapDispatchError(input.command))).transition.type === "restart_and_resume" &&
+      canResumeNativeThread(
+        providerThread,
+        yield* providerAdapters
+          .get(input.modelSelection.instanceId)
+          .pipe(mapDispatchError(input.command)),
+      );
     const requiresProviderThreadHandoff =
       (providerInstanceChanged && !canResumeAcrossInstances) ||
       selectionTransition?.type === "create_with_handoff";
@@ -6574,7 +6871,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
       const existingTargetProviderThread = rootProviderThreadsForProvider(
-        input.projection,
+        withoutSideWakes(input.projection),
         targetAdapter,
       ).find((candidate) => candidate.id !== providerThread.id);
       const targetProviderSessionId =
@@ -6633,13 +6930,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           toProviderInstanceId: input.modelSelection.instanceId,
           coveredRunOrdinals: { from: Math.max(1, contextBoundary), to: targetRun.ordinal },
           strategy: "full_thread_summary",
-          items: yield* readHandoffItems(
-            input.command.threadId,
-            contextBoundary === 0
-              ? undefined
-              : input.projection.runs
-                  .filter((run) => run.ordinal >= contextBoundary)
-                  .map((run) => run.id),
+          items: handoffItems(
+            input.projection.runs,
+            yield* readHandoffItems(
+              input.command.threadId,
+              contextBoundary === 0
+                ? undefined
+                : input.projection.runs
+                    .filter((run) => run.ordinal >= contextBoundary)
+                    .map((run) => run.id),
+            ),
+            targetRun,
           ),
           runs: input.projection.runs,
           createdAt: now,
@@ -6726,8 +7027,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+    // Nabla: restarted with a message, a turn beside the conversation becomes the conversation's.
+    const { besideConversation: _, ...replacedRun } = targetRun;
     const restartedRun: OrchestrationV2Run = {
-      ...targetRun,
+      ...replacedRun,
       providerInstanceId: input.modelSelection.instanceId,
       modelSelection: input.modelSelection,
       providerThreadId: restartProviderThread.id,
@@ -6965,6 +7268,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    const guest = StoppedChat.followUpGuest(command, projection.messages);
+    if (guest !== undefined) {
+      command = {
+        ...command,
+        context: { ...(command.context ?? { version: 1, records: [] }), guest },
+      };
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -7145,6 +7455,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.runs.some(
           (run) =>
             run.id !== source.id &&
+            // Nabla: a side turn takes nothing over from the conversation.
+            (run.besideConversation !== true || source.besideConversation === true) &&
             run.status !== "queued" &&
             !cancelledBeforeStart(run) &&
             runRanAfter(run, source),
@@ -7588,6 +7900,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         active !== undefined &&
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
+        // Nabla: a side turn is joined only by what its own session waits for.
+        (active.besideConversation !== true ||
+          command.wakeProviderThreadId === providerThread.id) &&
         (!commandNotice || providerThread.goal?.status === "active") &&
         (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
       ) {
@@ -7612,6 +7927,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             outcome: "updated" as const,
             summary: "Resumed thread",
           };
+    // Only notifications passed the check above that the server or a provider made them.
+    const wokenBy =
+      command.notification === undefined || command.wakeProviderThreadId === undefined
+        ? {}
+        : { wakeProviderThreadId: command.wakeProviderThreadId };
     const dispatchText =
       command.manualContinuationOfRunId !== undefined
         ? ""
@@ -7730,12 +8050,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
-    const activeProviderThread = dispatchProviderThread(
-      projection,
-      { ...command, delegatedCompletion },
-      freshContext,
-      isAgentMessage(command),
-    );
     const activeRun = projection.runs.find(isActiveRun);
     // Messages after failed or stopped worktree setup must wait for a worktree,
     // rather than start in the project checkout.
@@ -7756,12 +8070,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.deliveryIntent === "auto" && dispatchMode.type === "queue_after_active"
         ? queuedRunForSender(projection, command)
         : undefined);
-    const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
     const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
+    // A wake that waits is placed when it starts.
+    const wake = shouldQueue
+      ? undefined
+      : yield* placeWake(
+          projection,
+          wokenProviderThreadId(projection, { ...command, delegatedCompletion }, command),
+          modelSelection,
+        );
+    const beside = wake?.beside === true;
+    // Nabla: what the turn goes on from, the thread as if no wake had run beside it.
+    const undisturbed = wake?.undisturbed ?? withoutSideWakes(projection);
+    const activeProviderThread =
+      wake === undefined
+        ? dispatchProviderThread(
+            undisturbed,
+            { ...command, delegatedCompletion },
+            freshContext,
+            isAgentMessage(command),
+            projection.runs,
+          )
+        : beside
+          ? wake.session
+          : wake.current;
+    const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -7837,9 +8174,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(mapDispatchError(command));
       const targetProviderThread = freshContext
         ? undefined
-        : MovedAgents.holdsConversation(queuedAdapter, queueProviderThread)
+        : MovedAgents.holdsConversation(queuedAdapter, queueProviderThread) ||
+            // Without the side turn it waits for, it would go on in this session right away.
+            (activeRun?.besideConversation === true &&
+              (yield* resumesConversation(undisturbed, queueProviderThread, modelSelection)))
           ? queueProviderThread
-          : rootProviderThreadsForProvider(projection, queuedAdapter)[0];
+          : rootProviderThreadsForProvider(undisturbed, queuedAdapter)[0];
       const selectedProviderSession =
         targetProviderThread?.providerSessionId === null ||
         targetProviderThread?.providerSessionId === undefined
@@ -8031,6 +8371,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),
+        ...wokenBy,
       };
       const emitEvent = emit(events, command);
       if (targetProviderThread === undefined) {
@@ -8147,7 +8488,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       return;
     }
-    const pendingForkTransfer = pendingForkTransferForThread(projection);
+    const pendingForkTransfer = beside ? undefined : pendingForkTransferForThread(projection);
     const pendingMergeBackSourceThreadIds = new Set(
       pendingMergeBackTransfers.map((transfer) => transfer.sourceThreadId),
     );
@@ -8164,8 +8505,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const now = yield* DateTime.now;
     if (
-      !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
-      projection.thread.providerInstanceId !== modelSelection.instanceId
+      !beside &&
+      (!modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
+        projection.thread.providerInstanceId !== modelSelection.instanceId)
     ) {
       yield* emit(
         events,
@@ -8199,10 +8541,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const ordinal = nextRunOrdinal(projection);
     const runId = idAllocator.derive.run({ threadId: command.threadId, ordinal });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
-    const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-    const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+    const latestCompletedRun = undisturbed.runs.findLast((run) => run.status === "completed");
+    const sourceRuns = handoffRuns(projection);
+    const latestHandoffRun = sourceRuns.findLast(isHandoffSourceRun);
     const legacyImportItems =
-      projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
+      !beside && projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
         : [];
     const isProviderSwitch =
@@ -8215,11 +8558,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ? yield* providerSwitchService
           .plan({
             projection: {
-              ...projection,
+              ...undisturbed,
               thread: {
-                ...projection.thread,
+                ...undisturbed.thread,
                 modelSelection: {
-                  ...projection.thread.modelSelection,
+                  ...undisturbed.thread.modelSelection,
                   instanceId: activeProviderThread.providerInstanceId,
                 },
               },
@@ -8228,11 +8571,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command))
       : null;
-    const canResumeAcrossInstances =
-      !freshContext &&
-      isProviderSwitch &&
-      activeProviderThread.nativeThreadRef !== null &&
-      providerSwitchPlan?.transition.type === "restart_and_resume";
     const releasableSessions = uniqueSessions([
       ...projection.providerSessions.filter(
         (session) =>
@@ -8399,6 +8737,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
+        ...(beside ? { besideConversation: true as const } : {}),
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -8455,6 +8794,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),
+        ...wokenBy,
       };
       const turnItem: OrchestrationV2TurnItem = {
         createdBy: command.createdBy,
@@ -8631,6 +8971,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           } satisfies PendingOrchestrationEffectV2,
         ]);
       }
+      if (beside) {
+        // The session's own event came before the run that says it is beside the conversation.
+        yield* emitEvent({
+          type: "thread.metadata-updated",
+          threadId: command.threadId,
+          occurredAt: now,
+          payload: { ...wake.undisturbed.thread, updatedAt: now },
+        });
+      }
       const pendingEffect = {
         id: `effect:${command.commandId}:provider-turn.start:${runId}`,
         commandId: command.commandId,
@@ -8711,9 +9060,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
+    const canResumeAcrossInstances =
+      !freshContext &&
+      isProviderSwitch &&
+      canResumeNativeThread(activeProviderThread, adapter) &&
+      providerSwitchPlan?.transition.type === "restart_and_resume" &&
+      (undisturbed === projection || !(yield* conversationMoved(activeProviderThread)));
     const targetProviderThread =
       isProviderSwitch && !canResumeAcrossInstances
-        ? rootProviderThreadsForProvider(projection, adapter)[0]
+        ? (wake?.session ?? rootProviderThreadsForProvider(undisturbed, adapter)[0])
         : activeProviderThread;
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
@@ -8913,11 +9268,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const targetLastCompletedRun =
       targetProviderThread === undefined
         ? undefined
-        : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
+        : lastDeliveredRunForProviderThread(
+            { runs: sourceRuns, providerTurns: projection.providerTurns },
+            targetProviderThread.id,
+          );
     const providerSwitchCoveredRuns =
-      !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
+      beside || !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
         ? []
-        : projection.runs.filter(
+        : sourceRuns.filter(
             (run) =>
               isHandoffSourceRun(run) &&
               run.ordinal >= contextBoundary &&
@@ -9106,6 +9464,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 .filter((run) => run.ordinal <= mergeBackSourceRun.ordinal)
                 .map((run) => run.id),
             ),
+            mergeBackSourceRun,
           );
     const mergeBackHandoff =
       pendingMergeBackTransfer === undefined ||
@@ -9250,6 +9609,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       updatedAt: now,
       ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
       ...(notification === undefined ? {} : { notification }),
+      ...wokenBy,
     };
     const turnItem: OrchestrationV2TurnItem = {
       createdBy: command.createdBy,
@@ -12910,7 +13270,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const markStoppedRun = Effect.fnUntraced(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
-      { readonly type: "run.interrupt" | "thread.stop" }
+      { readonly type: "run.interrupt" | "thread.stop" | "thread.background-work.settle" }
     >;
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly thread: OrchestrationV2AppThread;
@@ -12980,7 +13340,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const holdStoppedThread = Effect.fn("Orchestrator.holdStoppedThread")(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
-      { readonly type: "run.interrupt" | "thread.stop" }
+      { readonly type: "run.interrupt" | "thread.stop" | "thread.background-work.settle" }
     >;
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "subagents">;
@@ -13047,6 +13407,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const bufferedMessageIds = new Set(
       queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
     );
+    // Nabla: Stop ends the conversation's own last turn, while late tool calls look at the thread's.
+    if (latest?.besideConversation === true && !isLiveRun(latest))
+      yield* markStoppedRun({ ...input, thread, run: latest });
+    // Force stop leaves the person's already queued follow-up free to take over the session.
+    const peerIds =
+      input.command.reason === RunExecutionService.FORCE_STOP_REASON
+        ? new Set(queuedMessages.filter(StoppedChat.fromAnotherAgent).map((message) => message.id))
+        : undefined;
     for (const run of runs) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
       // Stop must reach those sources even when interrupting the resumed run succeeds.
@@ -13058,6 +13426,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* markStoppedRun({ ...input, thread, run });
       }
       if (run.status !== "queued") continue;
+      if (peerIds && !peerIds.has(run.userMessageId)) continue;
       if (bufferedMessageIds.has(run.userMessageId)) {
         yield* dispatchQueuedRunCancel(
           {
@@ -13192,6 +13561,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             "runtimeRequests",
             "turnItems",
             "providerThreads",
+            "messages",
           ],
           {
             turnItemTypes: [
@@ -13202,6 +13572,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               "reasoning",
             ],
             turnItemStatuses: ["pending", "running", "waiting"],
+            messageRoles: ["user"],
           },
         ),
         projectionStore.getProviderControlContext(command.threadId, {
@@ -13279,6 +13650,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       const now = yield* DateTime.now;
       if (stopped.providerTurn !== undefined && stoppedRun.status === "running") {
+        // The worker also settles ordinary interrupts, without a Force stop reason.
+        if (command.reason === RunExecutionService.FORCE_STOP_REASON) {
+          yield* markStoppedRun({
+            command,
+            events,
+            thread: projection.thread,
+            run: stoppedRun,
+            now,
+          });
+          yield* holdStoppedThread({
+            command,
+            events,
+            projection,
+            cohortRunIds: [stoppedRun.id],
+            now,
+          });
+        }
         const output = yield* projectionStore
           .getThreadRecords(command.threadId, ["messages"], {
             messageRunIds: [stoppedRun.id],
@@ -13295,11 +13683,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       // A new turn may have started since Stop; its work is not this Stop's.
+      // Nabla: once sessions wake in themselves, a turn in another one has no part in this work.
+      const anySession = !hasWokenSession(projection);
       if (
         projection.runs.some(
           (run) =>
             run.id !== stoppedRun.id &&
-            (run.status === "preparing" || run.status === "starting" || run.status === "running"),
+            (run.status === "preparing" || run.status === "starting" || run.status === "running") &&
+            (anySession || run.providerThreadId === command.providerThreadId),
         )
       ) {
         return;
@@ -13467,7 +13858,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         omitSettledLeafNodes: true,
       },
     );
-    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    const named = projection.runs.find((candidate) => candidate.id === command.runId);
+    // Stop can reach earlier background work through the last wake, never a newer turn.
+    const latest = projection.runs.findLast((candidate) => candidate.status !== "queued");
+    const endedWake = named?.besideConversation === true && !isLiveRun(named);
+    const hasBackgroundWork =
+      named?.id === latest?.id &&
+      derivePendingBackgroundWork({
+        latestRun: named,
+        turnItems: projection.turnItems,
+        runs: projection.runs,
+        ...backgroundWorkScope(projection),
+      }).length > 0;
+    // Nabla: once a session has woken, the last turn can be in another one than the work. Stop then
+    // goes to the last turn of each session that has some and still runs: work ends with its process.
+    const holders = yield* Effect.filter(
+      backgroundWorkHolders(projection),
+      Effect.fnUntraced(function* ({ providerSessionId }) {
+        if (providerSessionId === null) return false;
+        return yield* providerSessions.get(providerSessionId).pipe(
+          Effect.map(Option.isSome),
+          Effect.orElseSucceed(() => false),
+        );
+      }),
+    );
+    const holder = hasBackgroundWork
+      ? (holders.find(({ id }) => id === named?.providerThreadId) ?? holders[0])
+      : undefined;
+    const run =
+      holder !== undefined
+        ? (latestExecutedRun(
+            projection.runs.filter(
+              (candidate) =>
+                candidate.providerThreadId === holder.id && candidate.status !== "rolled_back",
+            ),
+          ) ?? named)
+        : endedWake
+          ? (latestConversationRun(projection) ?? named)
+          : named;
     const rootNode =
       run?.rootNodeId === null
         ? undefined
@@ -13476,15 +13904,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run?.providerThreadId === null
         ? undefined
         : projection.providerThreads.find((candidate) => candidate.id === run?.providerThreadId);
-    const hasBackgroundWork =
-      run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
-      derivePendingBackgroundWork({
-        latestRun: run,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0;
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
     const providerTurn =
@@ -13498,7 +13917,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (candidate) => candidate.providerThreadId === run?.providerThreadId,
           )
         : undefined);
-    if (run === undefined || rootNode === undefined || providerThread === undefined) {
+    if (
+      run === undefined ||
+      rootNode === undefined ||
+      providerThread === undefined ||
+      (endedWake && (!hasBackgroundWork || hasLiveRun(projection)))
+    ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -13567,7 +13991,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
 
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
-    if (hasBackgroundWork || command.holdQueue === true) {
+    if (
+      hasBackgroundWork ||
+      command.holdQueue === true ||
+      // Nabla: a running wake stops with the work that the other sessions have left.
+      (named !== undefined && isLiveRun(named) && followsWake(named, projection))
+    ) {
       const runOrdinals = new Map(
         projection.runs.map((candidate) => [candidate.id, candidate.ordinal]),
       );
@@ -13593,6 +14022,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (latest === undefined || runOrdinal > latest.runOrdinal) {
           latestTurnByProviderThread.set(turn.providerThreadId, { turn, runOrdinal });
         }
+      }
+      for (const { id } of holders) {
+        if (id === providerThread.id || latestTurnByProviderThread.has(id)) continue;
+        const turn = projection.providerTurns.findLast(
+          (candidate) => candidate.providerThreadId === id,
+        );
+        if (turn !== undefined) latestTurnByProviderThread.set(id, { turn, runOrdinal: -1 });
       }
       for (const { turn } of latestTurnByProviderThread.values()) {
         const owner = projection.providerThreads.find(
@@ -13842,8 +14278,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: interruptRequestItem,
     });
     yield* stopRemainingWork();
+    // Nabla: the thread looks stopped once a running turn, or one beside the conversation, was
+    // reached. Work in the other sessions ends before that.
+    const othersFirst =
+      holders.length > 0 && (isLiveRun(run) || named?.besideConversation === true);
     yield* Ref.update(effects, (existing) => [
       ...existing,
+      ...(othersFirst ? otherProviderInterrupts : []),
       {
         id: `effect:${command.commandId}:provider-turn.interrupt:${providerTurn.id}`,
         commandId: command.commandId,
@@ -13855,7 +14296,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnId: providerTurn.id,
         },
       } satisfies PendingOrchestrationEffectV2,
-      ...otherProviderInterrupts,
+      ...(othersFirst ? [] : otherProviderInterrupts),
     ]);
     return undefined;
   });
@@ -14071,10 +14512,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const projection = yield* projectionStore
-      .getThreadRecords(command.threadId, ["runs", "providerThreads", "turnItems", "subagents"], {
-        turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-        turnItemStatuses: ["pending", "running", "waiting"],
-      })
+      .getThreadRecords(
+        command.threadId,
+        ["runs", "providerThreads", "turnItems", "subagents", "messages"],
+        {
+          turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+          turnItemStatuses: ["pending", "running", "waiting"],
+          messageRoles: ["user"],
+        },
+      )
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
@@ -14097,10 +14543,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) ??
       (derivePendingBackgroundWork({
         latestRun,
-        providerThreads: projection.providerThreads,
         turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
         runs: projection.runs,
+        ...backgroundWorkScope(projection),
       }).length > 0
         ? latestRun
         : undefined);

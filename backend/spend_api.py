@@ -13,7 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from backend import audit, read_scope, roster, spend_diagnostic, spend_gate, spend_ledger, team_compat, storage, tasks
-from backend.api_auth import require_session
+from backend.api_auth import local_decision_session, require_session
 
 router = APIRouter()
 
@@ -63,6 +63,8 @@ async def preview_policy(body: Any = Body(...)):
 async def put_policy(request: Request, body: Any = Body(...), session: str = Depends(require_session)):
     """정책(하루 상한 · 다시 승인 문턱 · 승인 기한 · Nebula 세션 예산 · 하루의 경계)을 바꾼다. 상한 바꿈은 장부의 전이다 - 올리기는 줄이 없고, 낮추기는 그 순간 이미 쓴 몫 · 이미 적힌
     예약을 되부르지 않은 채 오늘 걸린 승인의 남은 몫을 늦게 건 것부터 덜어 낸다(감소는 거절하지 않는다). 낮추기의 `shrink` 줄을 먼저 적고 정책 파일을 쓴다."""
+    if isinstance(body, dict) and spend_ledger.DECISION_CAP in body and not local_decision_session.get():
+        raise HTTPException(403, "Set the Decision API limit in a browser on this computer.")
     try:
         out = await asyncio.to_thread(spend_ledger.set_policy, body)
     except ValueError as exc:
@@ -70,7 +72,8 @@ async def put_policy(request: Request, body: Any = Body(...), session: str = Dep
     except (OSError, TimeoutError):
         raise HTTPException(409, "The spend ledger is busy. Try again in a moment") from None
     audit.record("spend_policy_saved", "The spend policy changed", actor=audit.actor(_proof(session)), decision="allowed", data_root=storage.root(),
-                 detail={"daily_cap_usd_milli": out["cap_usd_milli"], "was_usd_milli": out["was_usd_milli"], "shrunk_usd_milli": out["shrunk_usd_milli"]})
+                 detail={"daily_cap_usd_milli": out["cap_usd_milli"], "was_usd_milli": out["was_usd_milli"], "shrunk_usd_milli": out["shrunk_usd_milli"],
+                         **({spend_ledger.DECISION_CAP: body[spend_ledger.DECISION_CAP]} if spend_ledger.DECISION_CAP in body else {})})
     return {**out, "policy": _policy_view(out["policy"])}
 
 

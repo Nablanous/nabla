@@ -34,6 +34,32 @@ const frame = ({
   `<<</NABLA-UNTRUSTED:${fence}>>>`,
 ].join('\n')
 
+test('network turn openers keep the sender, start time and literal words', () => {
+  const session = { source: 'chat', id: 'review', title: 'Review', agent: { name: 'Codex' } }
+  const turn = (address, name, text, by = 'agent') => ({
+    startedAt: at(1), completedAt: at(3), asked: { by, text, from: { address, name } },
+  })
+  const turns = [
+    turn('pa:claude-duet', 'Claude Duet', frame()),
+    turn('thread:review', 'Review', 'Ready'),
+    turn('thread:away', 'Release review', 'Done'),
+    turn('pa:claude-duet', 'Claude Duet', 'Pasted', 'person'),
+    { startedAt: at(4), completedAt: at(5), asked: { by: 'agent', text: 'Run the weekly review' } },
+  ]
+  const { items } = buildSessionFlow({ turns, sessions: [session] })
+  const [assistant, known, away, person, routine] = items.map((item) => item.mail)
+  assert.equal(assistant?.[0].from.name, 'Claude Duet')
+  assert.equal(assistant[0].from.address, 'pa:claude-duet')
+  assert.equal(assistant[0].body, frame())
+  assert.equal(assistant[0].at, at(1))
+  assert.equal(known[0].from.session, session)
+  assert.equal(known[0].from.name, 'Codex')
+  assert.equal(away[0].from.name, 'Release review')
+  assert.equal(away[0].from.session, null)
+  assert.equal(person, null)
+  assert.equal(routine, null)
+})
+
 const msg = (id, minutes, over = {}) => ({
   id,
   org_id: 'org_acme',

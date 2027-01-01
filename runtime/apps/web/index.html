@@ -516,6 +516,11 @@
         width: 64px;
         height: 64px;
         object-fit: contain;
+        filter: brightness(0);
+      }
+
+      html.dark #boot-shell-logo {
+        filter: brightness(0) invert(1);
       }
 
       /* App CSS locks body and #root scrolling once main loads, so the error screen scrolls itself. */
@@ -760,7 +765,7 @@
     <div id="root">
       <div id="boot-shell">
         <div id="boot-shell-card" aria-label="Nabla splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Nabla" />
+          <img id="boot-shell-logo" src="/favicon.svg" alt="Nabla" />
         </div>
       </div>
     </div>

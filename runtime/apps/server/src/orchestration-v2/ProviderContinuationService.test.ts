@@ -183,11 +183,13 @@ describe("ProviderContinuationService", () => {
         });
         const command = (yield* Queue.take(dispatched)) as {
           readonly creationSource: string;
+          readonly wakeProviderThreadId: ProviderThreadId;
           readonly text: string;
           readonly notification: OrchestrationV2Notification;
         };
         assert.notEqual(command.creationSource, "provider");
         assert.equal(command.creationSource, "server");
+        assert.equal(command.wakeProviderThreadId, providerThreadId);
         assert.equal(command.text, "Delegated task completed.");
         assert.deepEqual(command.notification, {
           source: { kind: "monitor" },
@@ -542,7 +544,10 @@ describe("ProviderContinuationService", () => {
       yield* Effect.gen(function* () {
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
         yield* requests.offer(request());
-        yield* Queue.take(dispatched);
+        assert.include(yield* Queue.take(dispatched), {
+          creationSource: "provider",
+          wakeProviderThreadId: providerThreadId,
+        });
         yield* Effect.yieldNow;
         assert.isTrue(Option.isNone(yield* Queue.poll(dispatched)));
       }).pipe(

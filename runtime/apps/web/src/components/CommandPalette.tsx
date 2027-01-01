@@ -337,6 +337,36 @@ function openIntentView(intent: CommandPaletteOpenIntent | null): CommandPalette
 
 const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
 
+export function CommandPaletteOverlay() {
+  const state = useCommandPaletteStore();
+  const setOpen = (open: boolean) => dispatchCommandPalette({ _tag: "SetOpen", open });
+  const openChildSearch = (mode: "files" | "content", context: CommandPaletteReturnContext) =>
+    dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
+
+  return (
+    <CommandDialog
+      open={state.open}
+      onOpenChange={(open, eventDetails) => {
+        if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
+          eventDetails.cancel();
+          dispatchCommandPalette({ _tag: "BackToCommand" });
+          return;
+        }
+        setOpen(open);
+      }}
+    >
+      <CommandPaletteDialog
+        mode={state.mode}
+        session={state.session}
+        openIntent={state.openIntent}
+        setOpen={setOpen}
+        openChildSearch={openChildSearch}
+        initialContext={state.restoredSearch}
+      />
+    </CommandDialog>
+  );
+}
+
 export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();

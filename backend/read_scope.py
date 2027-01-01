@@ -55,6 +55,12 @@ def once(key: Hashable, read: Callable[[], T]) -> T:
     return memo[key]
 
 
+def peek(key: Hashable, default: Any = None) -> Any:
+    """범위 안에 이미 기억된 값이 있으면 돌려준다(없거나 범위 밖이면 `default`, D927)."""
+    memo = _memo.get()
+    return default if memo is None else memo.get(key, default)
+
+
 class _Reading:
     """줄을 선 읽기 하나. 먼저 온 스레드가 읽고 나머지는 그 값을 받는다."""
 

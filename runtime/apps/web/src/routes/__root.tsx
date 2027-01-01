@@ -21,27 +21,29 @@ import { inQuickWindow } from "../nabla/quickWindow";
 import { NablaErrorFold } from "../nabla/ui/NablaErrorDetails";
 import { nablaToastPosition } from "../nabla/nablaLook";
 import { isNativeRuntime } from "../nabla/native/mode";
-import { CommandPalette } from "../components/CommandPalette";
+import { CommandPaletteShell as CommandPalette } from "../nabla/CommandPaletteShell";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
 import { GuestShareDialogHost } from "../components/chat/GuestShareControls";
-import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
-import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
-import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { DevReplayHost } from "../components/DevReplayHost";
 import { FirstRunGate } from "../components/onboarding/FirstRunGate";
-import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDialog";
-import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
-import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
-import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
-import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
-import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
-import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
-import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
-import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
-import { CiRerunApproval } from "../components/CiRerunApproval";
-import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
-import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
-import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
+import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
+import {
+  AddProjectToMachineDialogHost,
+  ChatGptWelcomeCoordinator,
+  CiRerunApproval,
+  ConnectDeviceApprovalCoordinator,
+  ConnectOnboardingDialog,
+  DesktopAppActivationCoordinator,
+  DesktopWebLinkCoordinator,
+  ProjectCloneToastCoordinator,
+  RelayClientInstallDialog,
+  ReopenClosedViewShortcut,
+  RunningThreadKeepAlive,
+  SnapShotCoordinator,
+  SshPasswordPromptDialog,
+  ThemeEditorHost,
+  UseInAnotherAppDialogHost,
+} from "../nabla/deferredRootHostProxies";
 import { PairingLoadFailureSurface } from "../components/auth/PairingRouteSurface";
 import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";

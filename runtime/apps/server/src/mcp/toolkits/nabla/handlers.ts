@@ -140,6 +140,24 @@ const callerOf = Effect.fn("NablaToolkit.caller")(function* () {
   return { threadId: thread.threadId, agentId: agent.value.agentId };
 });
 
+/** The caller of a Studio save: a chat that may write. Delegated work hands its draft to the parent. */
+const studioWriter = Effect.fn("NablaToolkit.studioWriter")(function* (what: string) {
+  const scope = yield* requireNabla;
+  if (McpInvocationContext.isNablaMemoryReadOnly(scope)) {
+    return yield* new NablaMcpFailure({
+      code: "forbidden",
+      message: `Read-only and Plan sessions cannot save ${what}.`,
+    });
+  }
+  if (scope.thread?.subagent === true) {
+    return yield* new NablaMcpFailure({
+      code: "forbidden",
+      message: `Delegated work does not save ${what}. Put the draft in your answer, and your parent saves it.`,
+    });
+  }
+  return yield* callerOf();
+});
+
 const clientAgentId = (label: string): string => {
   const slug = label
     .toLowerCase()
@@ -223,7 +241,7 @@ const listed = (agent: NablaEngineAgent): NablaMcpAgent => {
     description: agent.description,
     model: agent.model,
     runtimeModeCeiling: agent.runtimeModeCeiling,
-    delegatable: agent.delegatable,
+    delegatable: reason === undefined && agent.delegatable,
     available: reason === undefined,
     ...(reason === undefined ? {} : { reason }),
   };
@@ -403,14 +421,7 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
   ),
   [NABLA_STUDIO_SAVE_TOOLS.skill]: McpToolAccess.writes((fields) =>
     Effect.gen(function* () {
-      const scope = yield* requireNabla;
-      if (McpInvocationContext.isNablaMemoryReadOnly(scope)) {
-        return yield* new NablaMcpFailure({
-          code: "forbidden",
-          message: "Read-only and Plan sessions cannot save skills.",
-        });
-      }
-      const caller = yield* callerOf();
+      const caller = yield* studioWriter("skills");
       const controlPlane = yield* NablaControlPlane.NablaControlPlane;
       return yield* controlPlane
         .skillsSave({ ...fields, ...caller })
@@ -435,14 +446,7 @@ export const layer = McpToolAccess.toLayer(NablaToolkit, {
   ),
   [NABLA_STUDIO_SAVE_TOOLS.tool]: McpToolAccess.writes((fields) =>
     Effect.gen(function* () {
-      const scope = yield* requireNabla;
-      if (McpInvocationContext.isNablaMemoryReadOnly(scope)) {
-        return yield* new NablaMcpFailure({
-          code: "forbidden",
-          message: "Read-only and Plan sessions cannot save Studio tools.",
-        });
-      }
-      const caller = yield* callerOf();
+      const caller = yield* studioWriter("Studio tools");
       const controlPlane = yield* NablaControlPlane.NablaControlPlane;
       return yield* controlPlane
         .toolsSave({ ...fields, ...caller })

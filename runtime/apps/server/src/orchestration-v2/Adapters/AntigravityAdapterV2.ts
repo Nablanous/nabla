@@ -74,7 +74,10 @@ import {
   type AcpAdapterV2Flavor,
   type AcpAdapterV2RuntimeInput,
 } from "@nabla-engine/provider-acp/server/adapter";
-import { acpPolicyAsks } from "@nabla-engine/provider-acp/server/clientPolicy";
+import {
+  acpPermissionDisposition,
+  acpPolicyAsks,
+} from "@nabla-engine/provider-acp/server/clientPolicy";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
 
@@ -383,8 +386,13 @@ export function makeAntigravityAcpAdapterFlavor(
     chatAnswer: antigravityChatAnswer,
     // Nabla: a question names the command, file or tool; reading Nabla itself needs none.
     describeApproval: describeAntigravityApproval,
-    permissionDisposition: (_policy, request) =>
-      antigravityRunsUnasked(request) ? "allow" : undefined,
+    permissionDisposition: (policy, request, listedTools) =>
+      antigravityRunsUnasked(request, profileDirectory, listedTools) &&
+      // A policy that refuses every read refuses the CLI's own descriptions too.
+      (request.toolCall.name !== "read_file" ||
+        acpPermissionDisposition(policy, request) !== "deny")
+        ? "allow"
+        : undefined,
     extractPermissionQuestion: (request) => {
       const question = extractAntigravityUserInputQuestion(request);
       if (question === undefined) return undefined;

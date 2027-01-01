@@ -1,3 +1,8 @@
+import {
+  isConversationMissing,
+  lostSideTurnFailure,
+  withLostSideTurn,
+} from "../nabla/missingConversation.ts";
 import { defaultNablaMemoryLifecycle } from "../nabla/NablaMemoryLifecycle.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import {
@@ -1962,7 +1967,7 @@ export const layer: Layer.Layer<
               event.type === "idle_flush"
                 ? flushIdleAssistantText(event.at)
                 : Effect.gen(function* () {
-                    yield* ingestEvent(yield* routeEvent(event));
+                    yield* ingestEvent(yield* routeEvent(withLostSideTurn(input.run, event)));
                   }),
             Effect.gen(function* () {
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
@@ -2238,10 +2243,14 @@ export const layer: Layer.Layer<
         const compact =
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
-        const { message: _message, ...resumeInput } = turnInput;
+        const { message: resumedBy, ...resumeInput } = turnInput;
         const startTurn =
           input.resume === true
-            ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
+            ? (input.session.resumeTurn?.({
+                ...resumeInput,
+                messageId: resumedBy.messageId,
+                resumedBy,
+              }) ??
               Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: input.session.driver,
@@ -2302,10 +2311,14 @@ export const layer: Layer.Layer<
                           },
                           openRunOwnedSubagents: openSubagents,
                           terminal: makeFailedTerminalEvent(
-                            makeProviderFailure({
-                              cause: Cause.squash(cause),
-                              class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                            }),
+                            lostSideTurnFailure(
+                              input.run,
+                              isConversationMissing(Cause.squash(cause)),
+                            ) ??
+                              makeProviderFailure({
+                                cause: Cause.squash(cause),
+                                class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                              }),
                             latestItemOrdinal + 1,
                           ),
                           failureItemPersisted: false,
@@ -2337,6 +2350,7 @@ export const layer: Layer.Layer<
  * always set one, so a missing reason means a person stopped the run.
  */
 export const USER_STOP_REASON = "Stopped by user";
+export const FORCE_STOP_REASON = "Force stopped by user";
 
 export function makeInterruptResultTurnItem(input: {
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];

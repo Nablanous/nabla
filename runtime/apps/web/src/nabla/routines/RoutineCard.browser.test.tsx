@@ -74,7 +74,12 @@ function nablaWith(
     run,
     trouble: () => trouble,
   };
-  const none = { ...(setup && { setup }), follow: () => elsewhere, turnOn: vi.fn(), run: vi.fn() };
+  const none = {
+    ...(setup && { setup: vi.fn() }),
+    follow: () => elsewhere,
+    turnOn: vi.fn(),
+    run: vi.fn(),
+  };
   const computers = [{ environmentId: LAPTOP, name: "Laptop" }];
   const faces: Array<NablaAgentIconProps> = [];
   const host = makeTestNablaHost({
@@ -262,16 +267,22 @@ function pending(create = true) {
 
 function setupSource(first: unknown) {
   let display = first;
+  let trouble: string | null = null;
   const listeners = new Set<() => void>();
   const tell = (next: unknown) => {
     display = next;
     for (const listener of listeners) listener();
+  };
+  const fail = (line: string | null) => {
+    trouble = line;
+    tell({ state: "failed" });
   };
   const decide = vi.fn(async (_seen: unknown, choice: "approve" | "decline") => {
     tell({ state: choice === "approve" ? "applied" : "declined" });
   });
   const source = {
     current: () => display,
+    trouble: () => trouble,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -279,8 +290,35 @@ function setupSource(first: unknown) {
     retry: vi.fn(),
     decide,
   };
-  return { setup: vi.fn(() => source), tell, decide };
+  return { setup: vi.fn(() => source), tell, fail, decide };
 }
+
+it("shows the Decision recipient and field before turning on a saved Routine", async () => {
+  using _nabla = nablaWith({ ...OFF, condition: "Bug report", sends: "body.title → OpenAI" });
+  await using _screen = await render(chat("monday"));
+  await expect.element(card().getByText("Bug report", { exact: true })).toBeVisible();
+  await expect.element(card().getByText("body.title → OpenAI", { exact: true })).toBeVisible();
+});
+
+it("shows the Decision before the person approves the request", async () => {
+  const first = pending();
+  first.fields.push(
+    { key: "condition", before: null, after: "Priority", raised: true },
+    { key: "sends", before: null, after: "Fixed text → OpenAI", raised: false },
+    { key: "fixed_text", before: null, after: "Service down", raised: false },
+    { key: "equals", before: null, after: "High", raised: false },
+  );
+  const { setup } = setupSource(first);
+  using _nabla = nablaWith(OFF, THIS_PC, setup);
+  await using _screen = await render(setupCard());
+  await expect.element(card().getByText("Priority", { exact: true })).toBeVisible();
+  await expect.element(card().getByText("Fixed text → OpenAI", { exact: true })).toBeVisible();
+  expect(card().getByText(/Service down|High/).elements()).toHaveLength(0);
+  await userEvent.click(card().getByRole("button", { name: "Monday thesis check · Details" }));
+  const details = page.getByRole("dialog");
+  await expect.element(details.getByText("Service down")).toBeVisible();
+  await expect.element(details.getByText("High", { exact: true })).toBeVisible();
+});
 
 const permissions = [
   { value: "ask", label: "Supervised" },
@@ -668,13 +706,64 @@ it("keeps decline available when approval is blocked, and closes quietly", async
   expect(nabla.run).not.toHaveBeenCalled();
 });
 
-it("never reads or decides another computer's setup request, even with a connected host", async () => {
-  const { setup } = setupSource(pending());
+it("reviews, picks and approves another computer's setup request there, with Runs on and away faces", async () => {
+  const first = {
+    ...pending(),
+    choices: { permission: { value: "auto", options: permissions } },
+  };
+  const next = {
+    ...first,
+    fields: first.fields.map((f) =>
+      f.key === "permission" ? { ...f, after: "Auto-accept edits", raised: false } : f,
+    ),
+    choices: { permission: { value: "edits", options: permissions } },
+  };
+  const { setup, tell, decide } = setupSource(first);
+  const choose = vi.fn(async () => tell(next));
+  const source = { ...setup(), choose };
+  const awaySetup = vi.fn(() => source);
+  using nabla = nablaWith({ ...OFF, on: true, next: "2026-12-28T00:00:00Z" }, LAPTOP, awaySetup);
+  await using _screen = await render(setupCard(LAPTOP));
+  expect(awaySetup).toHaveBeenCalledWith(request.id, "monday", "chat");
+  expect(nabla.here.setup).not.toHaveBeenCalled();
+  await expect.element(card().getByText("Runs on Laptop")).toBeVisible();
+  expect(nabla.faces.length).toBeGreaterThan(0);
+  expect(nabla.faces.every(({ away }) => away === true)).toBe(true);
+  await userEvent.click(card().getByRole("button", { name: "Permission: Auto" }));
+  await userEvent.click(option("Auto-accept edits"));
+  expect(choose).toHaveBeenCalledWith({ permission: "edits" });
+  await userEvent.click(card().getByRole("button", { name: /^Approve and turn on:/ }));
+  expect(decide.mock.calls).toEqual([[next, "approve"]]);
+  await expect.element(card().getByRole("status")).toHaveTextContent("On");
+  await expect.element(card().getByText("Runs on Laptop")).toBeVisible();
+  await expect.element(card().getByRole("button", { name: /^Open:/ })).not.toBeInTheDocument();
+  expect(nabla.host.openPlace).not.toHaveBeenCalled();
+});
+
+it("declines another computer's setup request and shows a door trouble or quiet line when unavailable", async () => {
+  const { setup, tell, fail, decide } = setupSource(pending());
   using _nabla = nablaWith(OFF, LAPTOP, setup);
   await using screen = await render(setupCard(LAPTOP));
+  await act(() => fail("That computer is off or not connected"));
+  await expect.element(page.getByText("Couldn't load this request")).toBeVisible();
+  expect(screen.container.textContent).toContain("That computer is off or not connected");
+  await act(() => tell({ state: "local" }));
   expect(screen.container.textContent).toBe("Approve on Laptop");
   expect(screen.container.querySelector("button")).toBeNull();
-  expect(setup).not.toHaveBeenCalled();
+  await act(() => tell(pending()));
+  await userEvent.click(card().getByRole("button", { name: /^Decline:/ }));
+  expect(decide.mock.calls[0]?.[1]).toBe("decline");
+  expect(screen.container.textContent).toBe("Declined");
+
+  {
+    using _older = nablaWith(OFF, LAPTOP);
+    await using older = await render(setupCard(LAPTOP));
+    expect(older.container.textContent).toBe("Approve on Laptop");
+    expect(older.container.querySelector("button")).toBeNull();
+  }
+  await using unknown = await render(setupCard(EnvironmentId.make("studio-pc")));
+  expect(unknown.container.textContent).toBe("Approve on the computer running this chat");
+  expect(unknown.container.querySelector("button")).toBeNull();
 });
 
 it("shows an agent's reason instead of controls to run or enable a stopped routine", async () => {
@@ -1084,6 +1173,18 @@ it.each([
   }
 });
 
+it("keeps the recipient visible when a saved Routine is turned on in a group", async () => {
+  const { rows, setup } = batch();
+  using _nabla = nablaWith(
+    { ...OFF, condition: "Bug report", sends: "body.title → OpenAI" },
+    THIS_PC,
+    setup,
+  );
+  await using _screen = await render(group([rows[0]!, savedRow]));
+  await expect.element(page.getByText("Bug report", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("body.title → OpenAI", { exact: true })).toBeVisible();
+});
+
 it("leaves unchecked requests for another press and turns on only selected saved routines", async () => {
   const { rows, setup, a, b, second } = batch();
   b.tell({ ...second, turnsOn: false });
@@ -1150,13 +1251,43 @@ it("declines all local requests, including blocked and unchecked rows, without e
   expect(screen.container.querySelectorAll('[role="status"]')).toHaveLength(3);
 });
 
-it("does not subscribe to a remote request or offer a local decision for it", async () => {
-  const { rows, setup } = batch();
+it("reviews and decides a group of setup requests on another computer with one press", async () => {
+  const { rows, setup, follow, a, b, c, first, second, third } = batch();
+  using nabla = nablaWith(null, LAPTOP, setup, follow);
+  await using screen = await render(group(rows, LAPTOP));
+  expect(setup).toHaveBeenCalled();
+  expect(nabla.here.setup).not.toHaveBeenCalled();
+  await expect.element(page.getByText("Runs on Laptop")).toBeVisible();
+  expect(nabla.faces.length).toBeGreaterThan(0);
+  expect(nabla.faces.every(({ away }) => away === true)).toBe(true);
+  await userEvent.click(page.getByRole("button", { name: "Turn on 3 routines" }));
+  expect(a.decide.mock.calls).toEqual([[first, "approve"]]);
+  expect(b.decide.mock.calls).toEqual([[second, "approve"]]);
+  expect(c.decide.mock.calls).toEqual([[third, "approve"]]);
+  expect(screen.container.querySelectorAll('[role="status"]')).toHaveLength(3);
+  expect(nabla.host.openPlace).not.toHaveBeenCalled();
+});
+
+it("shows the quiet line or door trouble for remote group rows that cannot be reviewed", async () => {
+  const { rows, setup, a, b, c } = batch();
   using _nabla = nablaWith(OFF, LAPTOP, setup);
   await using screen = await render(group(rows, LAPTOP));
+  await act(() => {
+    a.tell({ state: "local" });
+    b.tell({ state: "local" });
+    c.tell({ state: "local" });
+  });
   expect(screen.container.textContent).toContain("Approve on Laptop");
   expect(screen.container.querySelector("button")).toBeNull();
-  expect(setup).not.toHaveBeenCalled();
+  await act(() => a.fail("Allow Remote access for this computer there first"));
+  expect(screen.container.textContent).toContain(
+    "Allow Remote access for this computer there first",
+  );
+
+  using _older = nablaWith(OFF, LAPTOP);
+  await using older = await render(group(rows, LAPTOP));
+  expect(older.container.textContent).toContain("Approve on Laptop");
+  expect(older.container.querySelector("button")).toBeNull();
 });
 
 it("locks the batch in order and never substitutes a newer request or saved consent while waiting", async () => {
@@ -1289,7 +1420,12 @@ it("never opens the local routine for a stopped routine on another computer", as
   );
   await using screen = await render(group([rows[0]!, savedRow], LAPTOP));
   expect(screen.container.textContent).toContain("Waiting for access");
-  expect(screen.container.querySelector("button:not([disabled])")).toBeNull();
+  const stopped = page
+    .getByText(/Waiting for access/)
+    .element()
+    .closest("li")!;
+  expect(stopped.querySelector("button:not([disabled])")).toBeNull();
+  await expect.element(page.getByRole("button", { name: /^Open:/ })).not.toBeInTheDocument();
   expect(nabla.host.openPlace).not.toHaveBeenCalled();
 });
 

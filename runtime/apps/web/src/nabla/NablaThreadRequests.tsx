@@ -2,6 +2,7 @@ import { type ScopedThreadRef, ThreadId } from "@nabla-engine/contracts";
 
 import { readThreadShell } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { NablaAssistantWork } from "./NablaAssistantWork";
 import { readNablaHost } from "./native/host";
 
 /** Whether `threadId` is this conversation or one that its agents opened, however deep. */
@@ -29,12 +30,18 @@ export function NablaThreadRequests(props: {
   readonly threadRef: ScopedThreadRef | null;
   /** An agent is at work here, so a request may come at any moment. */
   readonly live: boolean;
+  readonly showAssistants?: boolean;
 }) {
   const { threadRef, live } = props;
   const ownEnvironmentId = usePrimaryEnvironmentId();
   const Requests = readNablaHost()?.views.threadRequests ?? null;
-  if (Requests === null || threadRef === null || threadRef.environmentId !== ownEnvironmentId) {
+  if (threadRef === null || threadRef.environmentId !== ownEnvironmentId) {
     return null;
   }
-  return <Requests within={(threadId) => isWithin(threadRef, threadId)} live={live} />;
+  return (
+    <>
+      {props.showAssistants ? <NablaAssistantWork threadRef={threadRef} inline /> : null}
+      {Requests ? <Requests within={(threadId) => isWithin(threadRef, threadId)} live={live} /> : null}
+    </>
+  );
 }

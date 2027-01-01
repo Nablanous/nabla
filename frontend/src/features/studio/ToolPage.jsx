@@ -1,5 +1,5 @@
 // Studio › Tools 의 상세(D769) - 도구 하나가 무엇이고 누가 쓰는가, 그리고 그 자리에서 값을 넣어 보기. 틀은 에이전트 상세와 같다(DetailFrame + 장착판).
-// 해 보기는 저장한 툴에 글을 채우거나 JSON 에서 값을 꺼내거나 이 PC 의 모델에 묻거나 코드 툴(D805)을 부를 뿐이다 - MCP 툴은 그 서버를 쥔 에이전트의 대화에서만 돈다.
+// 해 보기는 저장된 판을 부른다. Decision(D921)은 보낼 회사를 확인한 판으로 고정한다. MCP는 에이전트의 대화에서만 돈다.
 import { useRef, useState } from 'react'
 import { api } from '../../api.js'
 import AgentLogo from '../../components/AgentLogo.jsx'
@@ -15,6 +15,8 @@ import { studioError } from '../../lib/studioError.js'
 import { BoardRow, EquipmentGroup, EquipmentItem } from '../agent-hub/Equipment.jsx'
 import { modelOrigin, nameOfRef } from '../agent-hub/connect/localModels.js'
 import { useLocalModels } from '../agent-hub/connect/useLocalModels.js'
+import { answerText } from './decision.js'
+import { DecisionAction, useDecisionApis } from './DecisionFields.jsx'
 import AgentHolders from './AgentHolders.jsx'
 import { argumentsOf, choicesOf, fieldsOf, serverName, templateParts, testLine } from './library.js'
 
@@ -60,25 +62,37 @@ function TryField({ tool, input, value, onChange, onRead }) {
 }
 
 function TryIt({ tool }) {
+  const deciding = tool.operation === 'decision'
+  const setup = useDecisionApis(deciding)
   const [values, setValues] = useState({})
   const [busy, setBusy] = useState(false)
   const [answer, setAnswer] = useState(null)      // { output } | { error }
   const run = async (event) => {
     event.preventDefault()
+    if (busy || (deciding && !values.input?.trim())) return
     setBusy(true)
-    try { setAnswer(await api.studioTools.call(tool.id, argumentsOf(tool, values))) }
-    catch (err) { setAnswer({ error: studioError(err, { doing: 'run it' }) }) }
+    try {
+      const result = await api.studioTools.call(tool.id, argumentsOf(tool, values), deciding ? tool.version : undefined)
+      setAnswer(deciding ? { output: answerText(result.output) } : result)
+    }
+    catch (err) {
+      if (deciding) setup.retry()
+      setAnswer({ error: studioError(err, { doing: 'run it' }) })
+    }
     finally { setBusy(false) }
   }
   const set = (name, value) => setValues((now) => ({ ...now, [name]: value }))
   return (
     <BoardRow title="Try it" text testId="tool-try">
-      <form className="flex flex-col gap-2" onSubmit={run}>
+      <form className="flex flex-col gap-2" onSubmit={deciding ? (event) => event.preventDefault() : run}>
         {fieldsOf(tool).map((input) => (
           <TryField key={input.name} tool={tool} input={input} value={values[input.name] || ''} onChange={(value) => set(input.name, value)}
             onRead={(text, error = null) => { set(input.name, text); setAnswer(error && { error }) }} />
         ))}
-        <div className="flex justify-end"><Button type="submit" icon={IconPlay} busy={busy}>Run</Button></div>
+        <div className="flex justify-end">
+          {deciding ? <DecisionAction setup={setup} decision={tool.decision} busy={busy} onRun={run} label="Run" />
+            : <Button type="submit" icon={IconPlay} busy={busy}>Run</Button>}
+        </div>
       </form>
       <div role="status" className="empty:hidden">
         {answer?.error ? <StudioError error={answer.error} /> : answer && (
@@ -131,6 +145,17 @@ function CodeSource({ tool }) {
 
 /** 도구가 하는 일 - 글 템플릿은 입력 자리가 또렷하고, JSON 은 꺼내는 자리, MCP 툴은 그 서버, 모델 툴은 그 모델이다 */
 function Source({ tool, servers, onOpenServer }) {
+  if (tool.operation === 'decision') return (
+    <>
+      <BoardRow title="Question" text testId="tool-source"><p className="whitespace-pre-wrap wrap-anywhere">{tool.decision.question}</p></BoardRow>
+      <BoardRow title="Sends to" text>
+        <span className="flex items-center gap-2">
+          <AgentLogo provider={tool.decision.provider} size={18} />
+          <span className="min-w-0 wrap-anywhere">{tool.destination} · {tool.decision.model}</span>
+        </span>
+      </BoardRow>
+    </>
+  )
   if (tool.operation === 'model') return <ModelSource tool={tool} />
   if (tool.operation === 'script') return <CodeSource tool={tool} />
   if (tool.operation === 'mcp') {
@@ -161,8 +186,9 @@ export default function ToolPage({ tool, roster, servers, onEquip, onEdit, onDel
       actions={<><Button icon={IconPencil} onClick={onEdit} data-testid="tool-edit">Edit</Button><MoreButton items={menu} label="More tool actions" testId="tool-more" /></>}>
       <div className="settings-group">
         <AgentHolders roster={roster} holders={tool.attachedAgentIds} onChange={onEquip} onOpenAgent={onOpenAgent} onOpenAgents={onOpenAgents} />
+        {tool.operation === 'decision' && <Source tool={tool} />}
         {tool.operation !== 'mcp' && <TryIt key={`${tool.id}@${tool.version}`} tool={tool} />}
-        <Source tool={tool} servers={servers} onOpenServer={onOpenServer} />
+        {tool.operation !== 'decision' && <Source tool={tool} servers={servers} onOpenServer={onOpenServer} />}
       </div>
     </DetailFrame>
   )

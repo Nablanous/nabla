@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from backend import agent_faces, atomic_io, bot_identity, safepath, storage
+from backend import agent_faces, atomic_io, bot_identity, read_scope, safepath, storage
 
 IMAGE_BYTES = 128 * 1024
 _NAME = r"[a-z][a-z0-9-]{0,31}"
@@ -38,7 +38,22 @@ def check(value: Any) -> dict[str, str]:
     raise PictureError(_HINT)
 
 
+def _existing_stems() -> Optional[frozenset[str]]:
+    """요청 범위 안에서 저장된 얼굴 파일 이름 목록을 한 번만 읽는다(D927)."""
+    folder = Path(storage.root()) / "config" / "agent-pictures"
+    try:
+        return frozenset(p.stem for p in folder.iterdir() if p.name.endswith(".json"))
+    except FileNotFoundError:
+        return frozenset()
+    except OSError:
+        return None
+
+
 def read(agent_id: Any) -> Optional[dict[str, str]]:
+    if isinstance(agent_id, str):
+        stems = read_scope.once(("agent_pictures.stems", str(storage.root())), _existing_stems)
+        if stems is not None and agent_id not in stems:
+            return None
     path = _path(agent_id)
     if path is None:
         return None

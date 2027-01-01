@@ -35,6 +35,7 @@ export async function twoComputers(page, { devices = [LAPTOP], accounts = ACCOUN
   await page.route('**/api/computers/dev_laptop/api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname.split('/api/').at(-1)
+    if (path === 'chat-cards/waiting') return route.fulfill({ json: { cards: [], requests: [], routines: [], others: {} } })    // 앱이 Inbox 의 수를 스스로 센다(D919) - 화면이 한 부탁이 아니다
     away.asked.push([request.method(), path, request.postDataJSON()])
     const refuse = typeof away.refuse === 'function' ? away.refuse(request.method(), path) : away.refuse
     if (refuse) return route.fulfill({ status: refuse.status, json: { detail: refuse.detail, code: refuse.code } })

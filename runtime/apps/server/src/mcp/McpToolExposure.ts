@@ -55,7 +55,7 @@ const NABLA_STUDIO_THREAD_TOOLS: ReadonlySet<string> = new Set([
   "nabla_tools_call",
 ]);
 
-const NABLA_REPORT_REVIEW_TOOLS: ReadonlySet<string> = new Set([
+export const NABLA_REPORT_REVIEW_TOOLS: ReadonlySet<string> = new Set([
   "nabla_reports_list",
   "nabla_report_read",
   "nabla_report_update",
@@ -163,6 +163,38 @@ export function clientMayUse(scope: McpInvocationScope, requested: string): bool
 const MAX_RESULTS = 10;
 // Sessions that ended are never reported here, so keep only the newest.
 const MAX_SESSIONS = 256;
+
+/** Per registry. Discovery by search is cumulative, but a tools/list replaces the whole answer. */
+export function makeSessionListings() {
+  const sessions = new Map<
+    string,
+    { names: ReadonlySet<string>; stillVisible: (() => boolean) | undefined }
+  >();
+  return {
+    read(id: string) {
+      const listing = sessions.get(id);
+      if (listing?.stillVisible?.() === false) {
+        sessions.delete(id);
+        return undefined;
+      }
+      return listing?.names;
+    },
+    replace(
+      id: string,
+      tools: ReadonlyArray<{ readonly name: string }>,
+      stillVisible?: () => boolean,
+    ) {
+      sessions.delete(id);
+      sessions.set(id, { names: new Set(tools.map((tool) => tool.name)), stillVisible });
+      for (const oldest of sessions.keys()) {
+        if (sessions.size <= MAX_SESSIONS) break;
+        sessions.delete(oldest);
+      }
+    },
+    forget: (id: string) => sessions.delete(id),
+  };
+}
+
 // A client that never lists again still gets its answer.
 const LISTING_TIMEOUT = "2 seconds";
 // The list it just asked for has to reach it before the answer does.
@@ -241,6 +273,9 @@ export const make = (
     if (isNablaBuildToolName(tool)) return canBuild(capabilities);
     if (!NABLA_DIRECT_TOOLS.has(tool)) return true;
     if (!nablaLinked || capabilities?.has("nabla") !== true) return false;
+    // Delegated work hands what it made to its parent, and the parent saves it.
+    if (NABLA_STUDIO_WRITE_TOOLS.has(tool) && !McpInvocationContext.hiddenFromSubagents())
+      return false;
     return (
       !memoryReadOnly || !(NABLA_MEMORY_WRITE_TOOLS.has(tool) || NABLA_STUDIO_WRITE_TOOLS.has(tool))
     );

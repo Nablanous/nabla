@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api_auth import require_human
 from backend.api_auth import require_session
+from backend.api_auth import local_decision_access
+from backend import decision_tools
 
 from backend import api_errors, script_tools, skill_eval_runner, skill_hub, skill_origin, skill_proposals, skill_store, studio_library, studio_tools
 
@@ -95,6 +97,8 @@ def _member(request: Request) -> bool:
 def _hub_errors():
     try:
         yield
+    except decision_tools.Failure as exc:
+        raise HTTPException(exc.status, exc.detail) from None
     except KeyError:
         raise HTTPException(404, "Library item not found") from None
     except (skill_store.SkillInUse, skill_store.SkillExists) as exc:
@@ -159,6 +163,8 @@ def _by_the_person(request: Request, tool: studio_tools.Definition) -> None:
     """코드는 사람이 제 브라우저에서 누른 것만 돌리고 저장한다(D805) - 승인 정책이 꺼져 있어도 같다."""
     if tool.operation == script_tools.OPERATION:
         require_session(request)
+    if tool.operation == "decision" and not local_decision_access.get():
+        raise HTTPException(403, "Manage decision tools on this computer")
 
 
 @router.get("/studio/tools")
@@ -198,7 +204,7 @@ def try_studio_tool(body: studio_tools.ToolTry, request: Request):
 @router.post("/studio/tools/{id}/call")
 def call_studio_tool(id: str, body: studio_tools.ToolCall):
     with _hub_errors():
-        return studio_tools.call(id, body)
+        return studio_tools.call(id, body, allow_decision=local_decision_access.get())
 
 
 @router.post("/studio/tools/{id}/publish")

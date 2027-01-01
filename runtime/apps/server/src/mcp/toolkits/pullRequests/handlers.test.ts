@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   PullRequestOperationError,
   type OrchestrationProjectShell,
+  type PullRequestChecksState,
   type PullRequestRef,
   type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
@@ -33,7 +34,11 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import { listThreadPullRequests } from "./handlers.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
-import { CHILD_PULL_REQUEST_REPORT_NEXT, PullRequestsToolkit } from "./tools.ts";
+import {
+  CHECKS_ALREADY_PASSED_WATCH_NEXT,
+  CHILD_PULL_REQUEST_REPORT_NEXT,
+  PullRequestsToolkit,
+} from "./tools.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
@@ -138,6 +143,7 @@ interface HarnessOptions {
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
+  readonly watchChecksState?: PullRequestChecksState;
   readonly generate?: (
     input: PullRequestRef,
   ) => Effect.Effect<
@@ -168,7 +174,22 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerDependencies = Layer.mergeAll(
-    Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+    Layer.mock(PullRequestWatchService.PullRequestWatchService)({
+      setWatching: (input) =>
+        Effect.succeed({
+          host: input.target.host ?? "github.com",
+          repository: input.target.repository ?? "example-org/nabla-engine",
+          number: input.target.number ?? 123,
+          url:
+            input.target.url ??
+            `https://github.com/example-org/nabla-engine/pull/${input.target.number ?? 123}`,
+          watching: input.watching,
+          wasWatching: false,
+          ...(options.watchChecksState === undefined
+            ? {}
+            : { checksState: options.watchChecksState }),
+        }),
+    }),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -493,6 +514,27 @@ describe("pull request toolkit handlers", () => {
         { kind: "derived", numbers: [10] },
       ]);
     }),
+  );
+
+  it.effect(
+    "omits the already-passed watch guidance when the starting read sees pending checks",
+    () =>
+      Effect.gen(function* () {
+        const pendingHarness = yield* makeHarness({ watchChecksState: "pending" });
+        const pending = yield* pendingHarness.call("watch_pull_request", {
+          url: "https://github.com/example-org/nabla-engine/pull/123",
+        });
+        expect(pending.checksState).toBe("pending");
+        expect(pending.next).toBeUndefined();
+
+        const passingHarness = yield* makeHarness({ watchChecksState: "passing" });
+        const passing = yield* passingHarness.call("watch_pull_request", {
+          url: "https://github.com/example-org/nabla-engine/pull/123",
+        });
+        expect(passing.checksState).toBe("passing");
+        expect(passing.next).toBe(CHECKS_ALREADY_PASSED_WATCH_NEXT);
+        expect(passing.next).toContain("Act on that now");
+      }),
   );
 });
 

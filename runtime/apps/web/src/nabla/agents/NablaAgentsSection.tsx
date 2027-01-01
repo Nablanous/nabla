@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { ThreadDetailsSection } from "../../components/chat/ThreadDetailsSection";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { NablaAssistantWork } from "../NablaAssistantWork";
 import { closeNablaAgentsCard } from "../nablaThreadDetails";
 import { CrewList } from "./CrewList";
 import { openNablaAgents } from "./nablaAgentsView";
@@ -16,6 +17,21 @@ import { useNablaCrew, useNablaCrewTurn } from "./useNablaCrew";
  * card shows by itself with nothing else in it (`alone`), until the person closes it.
  */
 export function NablaAgentsSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly alone: boolean;
+}) {
+  const { environmentId, threadId } = props;
+  const ref = scopeThreadRef(environmentId, threadId);
+  return (
+    <>
+      <Agents {...props} />
+      <NablaAssistantWork threadRef={ref} inline={false} />
+    </>
+  );
+}
+
+function Agents(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly alone: boolean;

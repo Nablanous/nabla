@@ -171,7 +171,7 @@ function configFor(name) {
     // 레포 루트에서 `node desktop/scripts/build.mjs` 를 돌리면 "resolves outside the workspace root" 로 굽기를 거절했다(S15 에서 드러남).
     beforePack: path.join(__dirname, 'before-pack.cjs'),
     afterExtract: path.join(__dirname, 'after-extract.cjs'),
-    // 아이콘은 흰 판 위의 공식 ∇ 마크 — scripts/brand/build_mark.py 가 파비콘과 같은 윤곽에서 만든다(D197). macOS 판의 icon.icns 와
+    // 아이콘은 검은 판 위의 흰 ∇ 마크 — scripts/brand/build_mark.py 가 파비콘과 같은 윤곽에서 만든다(D197). macOS 판의 icon.icns 와
     // 1024px icon.png 도 같은 폴더(buildResources)에 있어 electron-builder 가 찾는다
     win: { electronLanguages: ['en-US', 'ko'], target: [{ target: 'nsis', arch: ['x64'] }], icon: 'assets/icon.ico' },
     // one-click 사용자 범위가 기본값이라 적지 않는다. guid 는 업그레이드 식별을 appId 와 떼어 둔다. differentialPackage 는 기본값이지만 적어 둔다 —

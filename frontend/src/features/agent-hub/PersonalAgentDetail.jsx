@@ -22,6 +22,7 @@ import RequestsFrom from '../marketplace/RequestsFrom.jsx'
 import { useAppsAgents, useAppsById } from '../marketplace/useApps.js'
 import CopyPathButton from '../workspace/CopyPathButton.jsx'
 import { BoardRow } from './Equipment.jsx'
+import PersonalChecks from './PersonalChecks.jsx'
 import PersonalConnectionInfo from './PersonalConnectionInfo.jsx'
 import PersonalIdentity from './PersonalIdentity.jsx'
 import { PersonalFace } from './PersonalLogo.jsx'
@@ -143,6 +144,7 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
             <MoreButton items={gone ? [...last, { type: 'sep' }, gone] : last} label="More actions for this agent" testId="agent-detail-more" />
           </>
         )}>
+        <PersonalChecks entry={entry} live={live} serviceId={serviceId} />
         {ask && (
           <div className="settings-group" data-testid="personal-picture-ask">
             <BoardRow title="Picture">
@@ -169,7 +171,10 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
             : <span data-testid="personal-agent-runtime">{card.runtimeAgent}</span>)}
           sharedWith={bot ? pcCaller.bots.filter((other) => other.id !== bot.id).map((other) => other.name) : []}
           url={isCloud ? MCP_URL : ''} command={isCloud ? '' : localMcpCommand(connId)}
-          roots={(pcCaller ? live?.pcHomeLocal?.workspace_roots : connection?.allow?.workspace_roots) || []} home={Boolean(pcCaller)} onChanged={reread} onClose={close} />
+          roots={(pcCaller ? live?.pcHomeLocal?.workspace_roots : connection?.allow?.workspace_roots) || []} home={Boolean(pcCaller)} onChanged={reread} onClose={close}>
+          {connection?.kind === 'personal' && <PersonalTools facts name={who} connection={connection} all={Object.values(live?.connections || {})}
+            isCloud={isCloud} access={access} onChanged={reread} />}
+        </PersonalConnectionInfo>
       )}
       {open === 'tools' && connection && (
         <PersonalTools name={who} connection={connection} all={Object.values(live?.connections || {})} isCloud={isCloud} access={access} onChanged={reread} onClose={close} />

@@ -46,6 +46,7 @@ export class NablaOrgDirectory extends Context.Service<
     readonly awaitPlacement: (threadId: string) => Effect.Effect<void>;
     /** Synchronous check for `McpSchema.EnabledWhen`, which runs outside Effect. */
     readonly hasSync: (threadId: string) => boolean;
+    readonly membership?: (threadId: string) => symbol | undefined;
     readonly sync: Effect.Effect<void>;
     readonly discover?: (threadId: string, refresh: Effect.Effect<void>) => Discovery;
   }
@@ -94,7 +95,22 @@ const placements = () => {
   };
 };
 
+// A poll that still includes a thread preserves its listing. Leaving and rejoining does not.
+const memberships = () => {
+  const grants = new Map<string, symbol>();
+  return {
+    get: (id: string) => grants.get(id),
+    replace(next: ReadonlyArray<string>) {
+      const ids = new Set(next);
+      for (const id of grants.keys()) if (!ids.has(id)) grants.delete(id);
+      for (const id of ids) if (!grants.has(id)) grants.set(id, Symbol());
+      return ids;
+    },
+  };
+};
+
 const makePolled = Effect.gen(function* () {
+  const members = memberships();
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
   const firstAnswer = yield* Deferred.make<void>();
   let threads: ReadonlySet<string> = new Set();
@@ -106,7 +122,7 @@ const makePolled = Effect.gen(function* () {
   const opening = new Map<string, Effect.Effect<void>>();
 
   const hold = (next: ReadonlyArray<string>) => {
-    threads = new Set(next);
+    threads = members.replace(next);
     failedSinceMs = null;
     lastFailure = undefined;
     Deferred.doneUnsafe(firstAnswer, Effect.void);
@@ -125,7 +141,7 @@ const makePolled = Effect.gen(function* () {
     if (failedSinceMs === null) return;
     const now = yield* Clock.currentTimeMillis;
     if (now - failedSinceMs >= ORG_THREADS_ERROR_TTL_MS) {
-      threads = new Set();
+      threads = members.replace([]);
       failedSinceMs = null;
     }
   });
@@ -149,7 +165,7 @@ const makePolled = Effect.gen(function* () {
             if (failedSinceMs === null) {
               failedSinceMs = now;
             } else if (now - failedSinceMs >= ORG_THREADS_ERROR_TTL_MS) {
-              threads = new Set();
+              threads = members.replace([]);
               failedSinceMs = null;
             }
           }
@@ -174,6 +190,7 @@ const makePolled = Effect.gen(function* () {
       return threads.has(threadId);
     }),
     hasSync: (threadId) => threads.has(threadId),
+    membership: members.get,
     sync: sync(),
     discover: (threadId, refresh) => ({
       refresh,
@@ -210,12 +227,13 @@ export const make = makePolled.pipe(Effect.map(({ directory }) => directory));
 /** Static in-memory directory for tests that do not run the polling loop. */
 export const layerStatic = (initial: ReadonlyArray<string> = []) =>
   Layer.sync(NablaOrgDirectory, () => {
-    let threads: ReadonlySet<string> = new Set(initial);
+    const members = memberships();
+    let threads: ReadonlySet<string> = members.replace(initial);
     return NablaOrgDirectory.of({
       ...placements(),
       replace: Effect.fn("NablaOrgDirectory.replace")((next: ReadonlyArray<string>) =>
         Effect.sync(() => {
-          threads = new Set(next);
+          threads = members.replace(next);
         }),
       ),
       snapshot: Effect.sync(() => threads),
@@ -223,6 +241,7 @@ export const layerStatic = (initial: ReadonlyArray<string> = []) =>
         Effect.sync(() => threads.has(threadId)),
       ),
       hasSync: (threadId) => threads.has(threadId),
+      membership: members.get,
       sync: Effect.void,
     });
   });

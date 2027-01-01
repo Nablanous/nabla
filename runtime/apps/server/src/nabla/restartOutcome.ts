@@ -143,14 +143,15 @@ export const goesOnAfterRestart = Effect.fn("nabla.goesOnAfterRestart")(function
     const prompt = derive.userTurnItem({ messageId: run.userMessageId });
     if ((yield* input.wordsOf(run)).some(({ id }) => id !== prompt)) return false;
   }
-  if (questions.length > 0) return true;
+  const awaitsAnswer = questions.length > 0;
   // Recovery holds queued runs; only messages that release on their own go on after the turn.
   const waiting = projection.runs.filter(
     ({ status, queueHeld, restartUnreadOfRunId }) =>
       status === "queued" && queueHeld !== true && restartUnreadOfRunId === undefined,
   );
   if (waiting.length > 0) {
-    if (run === undefined || !input.continues || run.status === "preparing") return false;
+    if (!awaitsAnswer && (run === undefined || !input.continues || run.status === "preparing"))
+      return false;
     const queued: Array<OrchestrationV2ConversationMessage> = [];
     for (const candidate of waiting) {
       const message = yield* readMessage(candidate);
@@ -162,7 +163,8 @@ export const goesOnAfterRestart = Effect.fn("nabla.goesOnAfterRestart")(function
         return false;
       queued.push(message);
     }
-    if (queued.some((message) => !releasesOnItsOwn(message, true))) {
+    // The person's answer starts a new turn even after a Stop or with continuation off.
+    if (!awaitsAnswer && queued.some((message) => !releasesOnItsOwn(message, true))) {
       if (input.stopsOf === undefined) return false;
       const history = yield* input.stopsOf();
       // Recovery holds every queued run before a later turn checks whether the chat is stopped.
@@ -182,7 +184,7 @@ export const goesOnAfterRestart = Effect.fn("nabla.goesOnAfterRestart")(function
       if (!queued.every((message) => releasesOnItsOwn(message, stopped))) return false;
     }
   }
-  if (run === undefined) return true;
+  if (awaitsAnswer || run === undefined) return true;
   // Recovery cancels a run whose workspace is still being prepared.
   if (!input.continues || run.status === "preparing") return false;
   if (run.status === "waiting") return true;

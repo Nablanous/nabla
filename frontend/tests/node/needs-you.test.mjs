@@ -146,3 +146,22 @@ test('an extension adds its own kind, and rows keep the order of what was read',
   assert.deepEqual(got.map(({ key, kind, title }) => [key, kind, title]), [['question:q1', 'question', 'Which release?'], ['plan:p1', 'plan', 'A review team']])
   assert.deepEqual(got[1].item, { plan_id: 'p1', goal: 'A review team' })
 })
+
+test('remote computer rows show the computer name as a fact and isolate keys by device id', () => {
+  const card = { itemId: 'c1', threadId: 't1', tool: 'nabla_build_agent', names: ['Helper'], count: 1, sender: { name: 'Editor', agent_id: 'editor' } }
+  const req = { threadId: 't1', requestId: 'r1', kind: 'command', title: 'Run this?', agent: { name: 'Codex', rosterAgent: 'codex' } }
+  const routine = { id: 'sur_1', kind: 'routine', state: 'pending', change: 'create', turns_on: true, by: 'basic:claudeAgent', by_name: 'Claude',
+    after: { id: 'nightly', name: 'Nightly check', enabled: true, owner: { agent_id: 'claude' } } }
+  const got = needRows([
+    ['awayCard', [{ deviceId: 'dev_a', computer: 'Laptop', card }, { deviceId: 'dev_b', computer: 'Studio', card: { ...card, sender: {} } }]],
+    ['awayRequest', [{ deviceId: 'dev_a', computer: 'Laptop', request: req }]],
+    ['awayRoutine', [{ deviceId: 'dev_a', computer: 'Laptop', doc: routine }]],
+  ], NEEDS, by)
+  assert.deepEqual(got.map(line), [
+    ['awayCard:dev_a:c1', 'Create Helper?', 'Editor · Laptop', 'Open'],
+    ['awayCard:dev_b:c1', 'Create Helper?', 'Studio', 'Open'],
+    ['awayRequest:dev_a:t1:r1', 'Run this?', 'Codex · Laptop', 'Open'],
+    ['awayRoutine:dev_a:sur_1', 'Turn on Nightly check?', 'Claude · Laptop', 'Review'],
+  ])
+  assert.equal(got[0].face.remote, true)
+})

@@ -1,5 +1,5 @@
-// 본인의 다른 컴퓨터에 있는 카드(D888). 이 PC의 편집기와 메뉴에는 그 컴퓨터의 id를 넘기지 않는다.
-import { useState } from 'react'
+// 본인의 다른 컴퓨터에 있는 카드(D888 · D923). 이 PC의 편집기와 메뉴에는 그 컴퓨터의 id를 넘기지 않는다.
+import { useEffect, useState } from 'react'
 import AgentAvatar, { OtherPictures } from '../../components/AgentAvatar.jsx'
 import StateWord from '../../components/StateWord.jsx'
 import TeamIcon from '../../components/cards/TeamIcon.jsx'
@@ -11,27 +11,9 @@ import { activityOf } from '../../lib/useAgentActivity.js'
 import { onThisAccount } from '../../lib/ownComputer.js'
 import { useAskComputer, useAskTrouble } from './connect/askComputer.js'
 import { HUB_FACE, HubCard, HubCardSkeletons, HubGrid, cardState } from './HubCards.jsx'
+import { cardStatus, forgetDeviceDetails } from './otherAgent.js'
 
-// 상대의 응답도 카드에 쓰는 사실만 읽는다. 중복 여부는 계정 id를 받지 않는다.
-function cardStatus(status) {
-  const facts = {}
-  for (const key of ['installed', 'logged_in', 'uniqueness_verified']) {
-    if (typeof status?.[key] === 'boolean') facts[key] = status[key]
-  }
-  if (status?.duplicate_of === true) facts.duplicate_of = true
-  if (status?.key === 'missing') facts.key = 'missing'
-  const source = status?.snapshot?.auth?.source
-  if (['endpoint_key', 'harness_key'].includes(source)) facts.snapshot = { auth: { source } }
-  const state = status?.readiness?.state
-  if (['ready', 'offline', 'failing'].includes(state)) {
-    facts.readiness = { state }
-    const code = status.readiness.reason_code
-    if (['model_disabled', 'model_ended', 'model_unavailable'].includes(code)) facts.readiness.reason_code = code
-  }
-  return facts
-}
-
-const readHub = async (computer) => {
+export const readRemoteHub = async (computer) => {
   const hub = await computer.agentHub()
   if (!Array.isArray(hub?.agents) || !Array.isArray(hub.teams)) throw new Error('Update Nabla there')
   return { ...hub, agents: hub.agents.map((agent) => ({ ...agent, status: cardStatus(agent.status) })) }
@@ -52,10 +34,11 @@ function Group({ id, title, cards, whole }) {
   )
 }
 
-function Details({ host, item, state, agents, onOpenChat, close }) {
+function Details({ host, item, state, agents, older = false, onOpenChat, close }) {
   const members = item.members && membersOf(item, agents)
   const twin = !members && [...agents.values()].some((other) => other.id !== item.id && other.name === item.name)
   const chat = !members && item.inChat && item.enabled && host.environmentId?.trim() && onOpenChat
+  const note = !members && older ? `Update Nabla on ${host.label}` : `Change it on ${host.label}`
   return (
     <Modal size="sm" padded label={item.name} onClose={close} className="max-h-full overflow-y-auto">
       <ModalHeader title={item.name} onClose={close} />
@@ -80,28 +63,38 @@ function Details({ host, item, state, agents, onOpenChat, close }) {
         </div>
       )}
       <ModalActions>
-        <span className="mr-auto min-w-0 break-words text-xs text-mut">Change it on {host.label}</span>
+        <span className="mr-auto min-w-0 break-words text-xs text-mut">{note}</span>
         {chat && <Button variant="primary" size="lg" onClick={() => { close(); onOpenChat(item.id, { environmentId: host.environmentId }) }}>Chat</Button>}
       </ModalActions>
     </Modal>
   )
 }
 
-export default function OtherHub({ host, visible, needle, onOpenChat }) {
+export default function OtherHub({ host, visible, needle, onOpenChat, onOpenAgent = null, olderAgent = null }) {
   const own = onThisAccount(host)
-  const reply = useAskComputer(own ? host.deviceId : null, visible, readHub)
+  const reply = useAskComputer(own ? host.deviceId : null, visible, readRemoteHub, 'agent-hub')
   const trouble = useAskTrouble(host, reply)
   if (!own) return <ErrorState title="Connect through your Nabla account" page />
   if (trouble) {
+    if (reply.error?.code === 'client_not_approved' || reply.error?.code === 'remote_access_needed') {
+      forgetDeviceDetails(host.deviceId)
+    }
     const title = reply.error.code === 'update_needed' ? 'Update Nabla there' : trouble.line
     return <ErrorState title={title} action={trouble.action} page testId="other-hub-error" />
   }
-  if (!reply.data) return <HubCardSkeletons count={8} />
-  return <Cards hub={reply.data} host={host} visible={visible} needle={needle} onOpenChat={onOpenChat} />
+  const hub = reply.data
+  if (!hub) return <HubCardSkeletons count={8} />
+  return <Cards hub={hub} host={host} visible={visible} needle={needle} onOpenChat={onOpenChat} onOpenAgent={onOpenAgent} olderAgent={olderAgent} />
 }
 
-function Cards({ hub, host, visible, needle, onOpenChat }) {
+function Cards({ hub, host, visible, needle, onOpenChat, onOpenAgent, olderAgent }) {
   const [picked, setPicked] = useState(null)
+  const [older, setOlder] = useState(false)
+  useEffect(() => {
+    if (!olderAgent || olderAgent.deviceId !== host.deviceId) return
+    setOlder(true)
+    setPicked({ id: olderAgent.id })
+  }, [olderAgent, host.deviceId])
   const { agents, pictures } = hubFaces(hub)
   const activity = { busyAgents: new Set(), waitingAgents: new Set() }
   for (const { id, busy, waiting } of hub.agents) {
@@ -112,10 +105,15 @@ function Cards({ hub, host, visible, needle, onOpenChat }) {
     ? cardState(agent.id, agent.status, activityOf(activity, agent.id))?.el
     : <StateWord>Off</StateWord>
   const matches = (item) => !needle || item.name.toLowerCase().includes(needle) || item.id?.includes(needle)
+  const openAgent = (agent) => {
+    if (!onOpenAgent || older) { setPicked({ id: agent.id }); return }
+    const twin = [...agents.values()].some((other) => other.id !== agent.id && other.name === agent.name)
+    onOpenAgent(agent, { twin })
+  }
   const agentCards = hub.agents.filter(matches).map((agent) => (
-    <HubCard key={agent.id} className="agent-card" testId={`agent-row-${agent.id}`} buttonTestId={`agent-open-${agent.id}`}
+    <HubCard key={agent.id} className="agent-card" testId={`agent-row-${agent.id}`} buttonTestId={`agent-open-${agent.id}`} data-hub-item={`other-agent:${agent.id}`}
       face={<AgentAvatar agent={agent} size={HUB_FACE} />} title={agent.name} subtitle={modelOf(agent)} state={stateOf(agent)}
-      onClick={() => setPicked({ id: agent.id })} />
+      onClick={() => openAgent(agent)} />
   ))
   const teamCards = hub.teams.map((team, index) => matches(team) && (
     <HubCard key={index} testId="team-row" buttonTestId="team-open" title={team.name}
@@ -130,7 +128,7 @@ function Cards({ hub, host, visible, needle, onOpenChat }) {
         <Group id="agent" title="Agents" cards={agentCards} whole={Boolean(needle)} />
         <Group id="team" title="Agent Teams" cards={teamCards} whole={Boolean(needle)} />
       </div>
-      {detail && visible && <Details host={host} item={detail} state={picked.id ? stateOf(detail) : null} agents={agents} onOpenChat={onOpenChat} close={() => setPicked(null)} />}
+      {detail && visible && <Details host={host} item={detail} state={picked.id ? stateOf(detail) : null} agents={agents} older={older} onOpenChat={onOpenChat} close={() => setPicked(null)} />}
     </OtherPictures.Provider>
   )
 }

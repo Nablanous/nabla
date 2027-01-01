@@ -162,6 +162,29 @@ describe("project query refresh", () => {
     }
   });
 
+  it("keeps a refused draft on its file and out of attachments with the same name", () => {
+    const registry = AtomRegistry.make();
+    atomHooks.registry = registry;
+    projectMocks.readFile.mockReturnValue(Atom.make(AsyncResult.success(file("disk"))));
+    projectMocks.optimisticFile.mockReturnValue(
+      Atom.make({ saved: false, data: file("draft"), replaces: [], changedOnDisk: true }),
+    );
+    try {
+      expect(useProjectFileQuery(environmentId, "/repo", "src/preview.ts")).toMatchObject({
+        data: { contents: "draft" },
+        changedOnDisk: true,
+        isOverwriting: false,
+      });
+      expect(useProjectFileQuery(environmentId, "/repo", "src/preview.ts", false)).toMatchObject({
+        data: null,
+        changedOnDisk: false,
+      });
+    } finally {
+      registry.dispose();
+      atomHooks.registry = null;
+    }
+  });
+
   it("refetches a listing when the workspace mutation changes, not when it is first read", async () => {
     let fetches = 0;
     const listing = Atom.make(() => {

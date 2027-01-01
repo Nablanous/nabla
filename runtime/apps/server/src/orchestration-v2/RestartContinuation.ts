@@ -18,6 +18,8 @@ import type {
   ProjectionRuntimeRecoveryState,
 } from "./ProjectionStore.ts";
 
+import { CONTINUE_PROMPT } from "../nabla/continuePrompt.ts";
+import { withoutEndedSideWakes } from "../nabla/sideWakes.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -34,9 +36,6 @@ import {
   restartCancelledBackgroundWorkNote,
   restartContinuationNote,
 } from "./RestartBackgroundNote.ts";
-
-const CONTINUE_PROMPT =
-  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
 const MAX_CONTINUATION_CHAIN = 3;
 const CONTINUATION_LOOP_WINDOW_MS = 5 * 60 * 1_000;
@@ -162,7 +161,7 @@ function hasOpenAwaitedWork(
 }
 
 /** Settled runs require a live session so stale crash records cannot wake them. */
-export function restartContinuationRun(
+function runToContinue(
   projection: Pick<
     ProjectionRuntimeRecoveryState,
     | "thread"
@@ -174,8 +173,9 @@ export function restartContinuationRun(
     | "turnItems"
   >,
   now: DateTime.Utc,
+  runs: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2Run | undefined {
-  const run = projection.runs.reduce<OrchestrationV2Run | undefined>(
+  const run = runs.reduce<OrchestrationV2Run | undefined>(
     (latest, candidate) =>
       candidate.status !== "queued" &&
       !neverStarted(candidate) &&
@@ -233,6 +233,14 @@ export function restartContinuationRun(
   return run;
 }
 
+/** Nabla: what the conversation waits for goes before what an ended side turn waits for. */
+export const restartContinuationRun = (
+  projection: Parameters<typeof runToContinue>[0],
+  now: DateTime.Utc,
+): OrchestrationV2Run | undefined =>
+  runToContinue(projection, now, withoutEndedSideWakes(projection.runs)) ??
+  runToContinue(projection, now, projection.runs);
+
 export const continueRestartedRun = Effect.fn("RestartContinuation.continueRestartedRun")(
   function* (input: {
     readonly threadId: ThreadId;
@@ -274,6 +282,8 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       projection.runs.some(
         (run) =>
           run.id !== source.id &&
+          // Nabla: a side turn takes nothing over from the conversation.
+          (run.besideConversation !== true || source.besideConversation === true) &&
           run.status !== "queued" &&
           !cancelledBeforeStart(run) &&
           runRanAfter(run, source),

@@ -13,7 +13,7 @@ import {
 import { latestExecutedRun, runRanAfter } from "@nabla-engine/shared/orchestrationV2ThreadError";
 import type { IdAllocatorV2Derive } from "@nabla-engine/provider-core/server/IdAllocator";
 import { unreadSteerNotice } from "./claudeSteer.ts";
-import { USER_STOP_REASON } from "../orchestration-v2/RunExecutionService.ts";
+import { FORCE_STOP_REASON, USER_STOP_REASON } from "../orchestration-v2/RunExecutionService.ts";
 
 type Message = Pick<OrchestrationV2ConversationMessage, "createdBy" | "creationSource" | "text">;
 type MessageDispatch = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
@@ -22,7 +22,9 @@ export type Steer = Extract<OrchestrationV2TurnItem, { type: "user_message" | "n
 
 /** The person's Stop: in Chat and the terminal chat, and in the Workspace (`project_sessions.py`). */
 const personStop = (reason: string | undefined) =>
-  reason === USER_STOP_REASON || reason === "Stopped from Workspace";
+  reason === USER_STOP_REASON ||
+  reason === FORCE_STOP_REASON ||
+  reason === "Stopped from Workspace";
 
 /** The person's Stop replaces an agent's; nothing replaces the person's. */
 export const stopRequestReason = (earlier: string | undefined, next: string | undefined) => {
@@ -43,6 +45,17 @@ export const fromAnotherAgent = (message: Message) =>
 // Only the worker and Stop recovery can mark a follow-up. JSON commands cannot carry a symbol.
 const followUp = Symbol("nabla.internalSteerFollowUp");
 export const internalSteerFollowUp = { [followUp]: true } as const;
+
+/** Only the original message can vouch for the author of an internal retry. */
+export const followUpGuest = (
+  command: MessageDispatch,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+) =>
+  followUp in command
+    ? messages.find(
+        (message) => message.threadId === command.threadId && message.id === command.messageId,
+      )?.context?.guest
+    : undefined;
 
 const unreadAtRestart = Symbol("nabla.unreadAtRestart");
 
@@ -180,6 +193,11 @@ export function steerNoticeEvent(
   } as const;
 }
 
+/** Forwarding a guest's words never makes them the owner's own steer. */
+export const steerCreationSource = (
+  message: Pick<OrchestrationV2ConversationMessage, "context" | "creationSource">,
+) => message.context?.guest ? "server" : message.creationSource;
+
 /** Reuse the declined-steer path so the original message, sender and receipt stay together. */
 export function retryUnreadSteer(
   run: OrchestrationV2Run,
@@ -198,8 +216,7 @@ export function retryUnreadSteer(
     attachments: message.attachments,
     ...(message.context ? { context: message.context } : {}),
     createdBy: message.createdBy,
-    // A guest's words keep their author in the context. Only the guest's own app sends as "web".
-    creationSource: message.context?.guest ? "server" : message.creationSource,
+    creationSource: steerCreationSource(message),
     ...(message.scheduledTaskId === undefined ? {} : { scheduledTaskId: message.scheduledTaskId }),
     ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
@@ -298,13 +315,23 @@ export function stillStopped(
 export const releasesOnItsOwn = (
   message: Pick<
     OrchestrationV2ConversationMessage,
-    "createdBy" | "creationSource" | "scheduledTaskId" | "text"
+    "createdBy" | "creationSource" | "scheduledTaskId" | "text" | "notification"
   >,
   stopped: boolean,
-): boolean =>
-  fromAnotherAgent(message)
+): boolean => {
+  // A held question or approval request still needs the person after a scheduled turn.
+  if (
+    stopped &&
+    message.createdBy === "agent" &&
+    message.creationSource === "server" &&
+    message.notification?.source.kind === "delegated_task" &&
+    message.notification.outcome === "updated"
+  )
+    return false;
+  return fromAnotherAgent(message)
     ? !stopped
     : message.createdBy !== "user" || message.scheduledTaskId !== undefined;
+};
 
 /** Insert before the first waiting agent message, keeping the rest of the queue in order. */
 export function beforeWaitingMessages(

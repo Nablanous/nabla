@@ -27,8 +27,11 @@ import { hasWorkingSessions } from './keepAwakeActivity.js'
 import { waitingRequestCount } from './appRequests.js'
 import { waitingHandoffs } from '../features/agent-handoff/handoffModel.js'
 import { approvalQueue } from './startApproval.js'
+import { onForgetLastSeen } from './lastSeen.js'
+import { AUDIT_MOST, AUDIT_PAGE, missesRows, sinceOf, withNewRows, withOlderRows } from './auditRows.js'
 import { subscribeRouteGate } from './routeGate.js'
 import { intervalWhileVisible, pageHidden } from './visiblePoll.js'
+import { needsPaste } from './assistantWork.js'
 import { decisionCount } from './waitingDecisions.js'
 
 /* ── 첫 화면 문 ─────────────────────────────────────────────────── */
@@ -63,6 +66,9 @@ function publishRoutines(state) {
 export function refreshAgentRoutines(force = false) {
   if (!routines.users || (!force && document.visibilityState !== 'visible')) return Promise.resolve()
   if (!force && routines.inflight) return routines.inflight
+  return readAgentRoutines()
+}
+function readAgentRoutines() {
   const request = Promise.allSettled([api.routines(), api.hermesRoutines()]).then(([agents, imported]) => {
     if (routines.inflight !== request) return
     const previous = routines.state.definitions
@@ -99,52 +105,153 @@ export function useLiveAgentRoutines(enabled = true) {
   return state
 }
 
-// 감사 목록은 필터별 공용 저장소다. 구독자 0 또는 숨은 창에서는 폴링하지 않는다.
+// 감사 목록은 필터별 공용 저장소다(D927). 처음 한 쪽만 읽고, 3초 폴링은 새 줄(`since`)만 앞에 잇는다. 잇는 규칙은 auditRows.js 다.
+// 화면을 내려도 최근 목록을 메모리에 남겨 돌아오면 곧바로 서고, 로그아웃과 사용자 전환 때 전부 비운다. 구독자 0 또는 숨은 창에서는 폴링하지 않는다.
+const AUDIT_STORES = 12
+const AUDIT_EVERY_MS = 3000
 const audits = new Map()
+let auditEpoch = 0
+
 const auditKey = (filters) => JSON.stringify(Object.entries(filters).filter(([, v]) => v != null && v !== '').sort())
-function auditStore(filters) {
-  const key = auditKey(filters)
-  if (!audits.has(key)) audits.set(key, { filters, listeners: new Set(), users: 0, timer: null, inflight: false,
-    state: { items: [], error: '', loading: true } })
-  return audits.get(key)
+const freshAudit = () => ({ timer: null, inflight: false, loadingMore: false, loaded: false, keep: AUDIT_MOST,
+  state: { items: [], hasMore: false, loadingMore: false, error: '', loading: true } })
+
+const emitAudit = (store) => { for (const fn of [...store.listeners]) fn() }
+const auditLater = (store) => {
+  clearTimeout(store.timer)
+  store.timer = setTimeout(() => { void readAudit(store) }, AUDIT_EVERY_MS)
 }
-async function tickAudit(store) {
+
+function evictIdleAudits() {
+  for (const [key, store] of [...audits]) {
+    if (audits.size <= AUDIT_STORES) return
+    if (!store.users && !store.listeners.size && !store.inflight) audits.delete(key)
+  }
+}
+
+/** 읽어 둔 것을 모두 잊는다. 열려 있는 목록은 폴링의 다음 차례에 처음부터 다시 읽는다 */
+function forgetAudits() {
+  auditEpoch += 1
+  for (const [key, store] of [...audits]) {
+    clearTimeout(store.timer)
+    Object.assign(store, freshAudit())
+    if (store.users) auditLater(store)
+    else if (!store.listeners.size) audits.delete(key)
+    emitAudit(store)
+  }
+}
+onForgetLastSeen((ev) => { if (ev.type === 'all') forgetAudits() })
+
+function auditStore({ limit, ...filters }) {
+  const page = Math.max(1, Math.min(AUDIT_MOST - 1, Number(limit) || AUDIT_PAGE))
+  const key = auditKey({ ...filters, limit: page })
+  const store = audits.get(key) || { filters, page, listeners: new Set(), users: 0, ...freshAudit() }
+  audits.delete(key)                                   // 쓴 것을 맨 뒤로 - 앞에서부터 놓는다
+  audits.set(key, store)
+  evictIdleAudits()
+  return store
+}
+
+const askAudit = async (store, more) => (await api.audit({ ...store.filters, ...more })).items || []
+
+async function readAudit(store, { ahead = false } = {}) {
   clearTimeout(store.timer); store.timer = null
-  if (!store.users || store.inflight) return
-  if (document.visibilityState !== 'visible') return
+  if (store.inflight || (!ahead && (!store.users || document.visibilityState !== 'visible'))) return
+  const epoch = auditEpoch
+  const { page } = store
   store.inflight = true
-  try { store.state = { items: (await api.audit(store.filters)).items || [], error: '', loading: false } }
-  catch (e) { store.state = { ...store.state, error: e.message, loading: false } }
-  finally { store.inflight = false }
-  for (const fn of store.listeners) fn()
-  const key = auditKey(store.filters)
-  if (!store.users && !store.listeners.size && audits.get(key) === store) { audits.delete(key); return }
-  if (store.users && document.visibilityState === 'visible') store.timer = setTimeout(() => tickAudit(store), 3000)
+  try {
+    if (!store.loaded || !store.state.items.length) {
+      const rows = await askAudit(store, { limit: page + 1 })
+      if (epoch !== auditEpoch) return
+      store.loaded = true
+      store.state = { ...store.state, items: rows.slice(0, page), hasMore: rows.length > page, error: '', loading: false }
+      emitAudit(store)
+    } else {
+      const since = sinceOf(store.state.items)
+      let asked = page + 1
+      let rows = await askAudit(store, { since, limit: asked })
+      // 새 줄이 한 쪽을 넘겼다 - 사이가 비지 않게 한 번 넓혀 묻는다
+      if (epoch === auditEpoch && missesRows(store.state.items, rows, asked)) {
+        asked = AUDIT_MOST
+        rows = await askAudit(store, { since, limit: asked })
+      }
+      if (epoch !== auditEpoch) return
+      const next = withNewRows(store.state, rows, { asked, page, keep: store.loadingMore ? Infinity : store.keep })
+      if (next !== store.state || store.state.error) {
+        store.state = { ...store.state, items: next.items, hasMore: next.hasMore, error: '', loading: false }
+        emitAudit(store)
+      }
+    }
+  } catch (e) {
+    if (epoch !== auditEpoch) return
+    store.state = { ...store.state, error: e.message, loading: false }
+    emitAudit(store)
+  } finally {
+    if (epoch === auditEpoch) {
+      store.inflight = false
+      if (store.users && document.visibilityState === 'visible') auditLater(store)
+    }
+  }
 }
+
+async function readOlderAudit(store) {
+  if (store.loadingMore || !store.state.hasMore || !store.state.items.length) return
+  const epoch = auditEpoch
+  const { page } = store
+  store.loadingMore = true
+  store.state = { ...store.state, loadingMore: true, error: '' }
+  emitAudit(store)
+  try {
+    const last = store.state.items.at(-1)
+    let next = null
+    for (const asked of [page + 1, AUDIT_MOST]) {
+      const rows = await askAudit(store, { until: last.ts, limit: asked })
+      if (epoch !== auditEpoch) return
+      next = withOlderRows(store.state.items, rows, { asked, page })
+      if (!next.stuck) break
+    }
+    // 그사이 목록이 새 줄로 갈렸으면 이 답은 지금 목록의 뒤가 아니다
+    if (store.state.items.at(-1) !== last) next = store.state
+    store.keep = Math.max(AUDIT_MOST, next.items.length)
+    store.state = { ...store.state, items: next.items, hasMore: next.hasMore, loadingMore: false }
+  } catch (e) {
+    if (epoch !== auditEpoch) return
+    store.state = { ...store.state, loadingMore: false, error: e.message }
+  } finally {
+    if (epoch === auditEpoch) { store.loadingMore = false; emitAudit(store) }
+  }
+}
+
+/** 한가한 시간에 Activity 의 첫 쪽을 미리 읽어 둔다(D927) */
+function prefetchAudit() {
+  const store = auditStore({})
+  return store.loaded ? Promise.resolve() : readAudit(store, { ahead: true })
+}
+
+/** `limit` 은 한 쪽의 줄 수다(없으면 50). 답은 `{ items, hasMore, loadingMore, error, loading, loadMore }` */
 export function useLiveAudit(filters, enabled = true) {
   const key = auditKey(filters)
   const store = useMemo(() => auditStore(filters), [key])
   const subscribe = useMemo(() => (fn) => {
     store.listeners.add(fn)
-    return () => {
-      store.listeners.delete(fn)
-      if (!store.users && !store.listeners.size && !store.inflight && audits.get(key) === store) audits.delete(key)
-    }
-  }, [store, key])
+    return () => { store.listeners.delete(fn) }
+  }, [store])
   const state = useSyncExternalStore(subscribe, () => store.state)
+  const loadMore = useMemo(() => () => readOlderAudit(store), [store])
   useEffect(() => {
     if (!enabled) return undefined
     store.users += 1
-    tickAudit(store)
-    const visible = () => { if (document.visibilityState === 'visible') tickAudit(store) }
+    void readAudit(store)
+    const visible = () => { if (document.visibilityState === 'visible') void readAudit(store) }
     document.addEventListener('visibilitychange', visible)
     return () => {
       store.users -= 1
-      if (!store.users) { clearTimeout(store.timer); store.timer = null; if (!store.listeners.size && !store.inflight && audits.get(key) === store) audits.delete(key) }
+      if (!store.users) { clearTimeout(store.timer); store.timer = null; evictIdleAudits() }
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [store, enabled, key])
-  return state
+  }, [store, enabled])
+  return { ...state, loadMore }
 }
 
 /* ── 활동 ───────────────────────────────────────────────────────── */
@@ -840,6 +947,7 @@ const INBOX_READS = [(force) => refreshInboxCounts(force), (force) => refreshInb
   (force) => refreshAppRequests(force), (force) => refreshRunHandoffs(force), (force) => refreshHardStops(force),
   (force) => refreshVerificationBaselines(force), (force) => refreshEngineRequests(force), (force) => refreshHandoffTakeovers(force),
   (force) => (force ? refreshSetupRequests(true) : null),      // 답한 뒤와 사람의 Refresh 만 - 3초 주기에는 얹지 않는다
+  (force) => (force ? refreshRoutineDecisions() : null),
   (force) => (force ? refreshOpenCards(true) : null)]          // 내린 뒤와 사람의 Refresh 만 - 3초 주기에는 얹지 않는다
 export function refreshInbox(force = false) {
   return Promise.all(INBOX_READS.map((read) => read(force)))
@@ -1182,21 +1290,59 @@ export function useLiveOpenCards(active = true) {
   return useSyncExternalStore(openCards.subscribe, openCards.snapshot, openCards.empty)
 }
 
+// 레일과 Inbox 는 물음의 목록만 공유한다. 본문은 고른 카드에서만 읽는다.
+const routineQuestions = asyncStore(
+  EMPTY_OPEN_CARDS,
+  () => api.routineDecisions().then(({ questions }) => ({
+    rows: Array.isArray(questions) ? questions : [], loaded: true, missing: !Array.isArray(questions), error: null,
+  })),
+  {
+    dedupe: true, swallowError: true,
+    mapError: (prev, error) => [403, 404].includes(error.status)
+      ? { ...EMPTY_OPEN_CARDS, loaded: true, missing: true }
+      : { ...prev, loaded: true, error: error.message },
+  },
+)
+export const refreshRoutineDecisions = () => routineQuestions.refresh(true)
+export function useRoutineDecisions(active) {
+  useEffect(() => { if (active && !routineQuestions.snap.missing) routineQuestions.refresh() }, [active])
+  return useSyncExternalStore(routineQuestions.subscribe, routineQuestions.snapshot, routineQuestions.empty)
+}
+
 /* ── Inbox 를 열기 전에도 세는 결정 ─────────────────────────────────── */
 // 비용 승인 · 하드 스톱 · 검증 기준선 · 이어받기의 카드는 보이는 Inbox 에서만 3초마다 읽는다(서버가 기록 폴더를 훑는다). 그것만으로는 Inbox 를 열지 않은 사람이 기다리는 결정을
 // 모르므로 앱이 같은 저장소를 30초마다 한 번 읽어 수를 센다. 보이는 Inbox 가 이미 읽는 목록과 닫힌 길은 건너뛰고, 가려진 창은 쉬다가 다시 보이면 곧 읽는다.
+// 주인의 비서 목록과 맡긴 일(D925). 세 화면과 레일이 같은 응답을 보며, 늦게 온 읽기가 방금 한 일을 되돌리지 않는다.
+const NO_WORK = { assistants: [], items: [], loaded: false, error: null, missing: false }
+const assistantWork = asyncStore(NO_WORK, async () => {
+  const doc = await api.assistantWork()
+  const assistants = Array.isArray(doc?.assistants) ? doc.assistants : []
+  const items = Array.isArray(doc?.items) ? doc.items : []
+  return { assistants, items, loaded: true, error: null, missing: false }
+}, {
+  dedupe: true, swallowError: true, trackPending: true,
+  mapError: (prev, error) => [401, 403, 404].includes(error.status)
+    ? { ...NO_WORK, loaded: true, missing: true }
+    : { ...prev, loaded: true, error: error.message },
+})
+export const refreshAssistantWork = () => assistantWork.refresh(true)
+export function useAssistantWork(active = true) {
+  useEffect(() => { if (active && !assistantWork.snap.missing) assistantWork.refresh() }, [active])
+  return useSyncExternalStore(assistantWork.subscribe, assistantWork.snapshot, assistantWork.empty)
+}
+
 const DECISIONS_MS = 30_000
-const DECISION_STORES = [spend, hardStops, verificationBaselines, handoffTakeovers, wakeAlerts, setupRequests, openCards]
+const DECISION_STORES = [spend, hardStops, verificationBaselines, handoffTakeovers, wakeAlerts, setupRequests, openCards, routineQuestions, assistantWork]
 const readDecisions = () => { for (const store of DECISION_STORES) if (!store.users && !store.snap.missing) store.refresh() }
 const subscribeDecisions = (listener) => {
   const stops = DECISION_STORES.map((store) => store.subscribe(listener))
   return () => stops.forEach((stop) => stop())
 }
-const decisionsNow = () => decisionCount({ approvals: spend.snap.approvals, hardStops: hardStops.snap.rows, baselines: verificationBaselines.snap.rows,
+const decisionsNow = () => assistantWork.snap.items.filter(needsPaste).length + routineQuestions.snap.rows.length + decisionCount({ approvals: spend.snap.approvals, hardStops: hardStops.snap.rows, baselines: verificationBaselines.snap.rows,
   wakes: wakeAlerts.snap.alerts, takeovers: handoffTakeovers.snap, setupRequests: setupRequests.snap.rows, openCards: openCards.snap.rows })
 const noDecisions = () => 0
 
-/** Inbox 의 일곱 카드에서 사람의 결정을 기다리는 수 - Inbox 의 수에 든다. 수가 그대로면 셸을 다시 그리지 않는다. */
+/** Inbox 에서 사람의 결정을 기다리는 수. 수가 그대로면 셸을 다시 그리지 않는다. */
 export function useWaitingDecisions(enabled = true) {
   useEffect(() => {
     if (!enabled) return undefined
@@ -1211,8 +1357,11 @@ export function useWaitingDecisions(enabled = true) {
 // 앞 사람의 판에서 이미 떠난 읽기의 답도 버린다: 바뀐 뒤에 닿은 403 이 길을 도로 닫으면 사람이 또 바뀔 때까지 아무도 묻지 않는다
 const CLOSED_TO_SOME = [[engineRequests, EMPTY_ENGINE_REQUESTS], [runHandoffs, EMPTY_RUN_HANDOFFS], [hardStops, EMPTY_HARD_STOPS],
   [verificationBaselines, EMPTY_VERIFICATION_BASELINES], [handoffTakeovers, EMPTY_HANDOFF_TAKEOVERS], [wakeAlerts, EMPTY_WAKE_ALERTS],
-  [setupRequests, EMPTY_SETUP_REQUESTS], [openCards, EMPTY_OPEN_CARDS]]
+  [setupRequests, EMPTY_SETUP_REQUESTS], [openCards, EMPTY_OPEN_CARDS], [routineQuestions, EMPTY_OPEN_CARDS]]
 subscribeRouteGate(() => {
+  assistantWork.seq += 1
+  assistantWork.promise = null
+  assistantWork.emit(NO_WORK)
   for (const [store, empty] of CLOSED_TO_SOME) {
     store.seq += 1
     store.promise = null
@@ -1397,6 +1546,16 @@ export function useLiveTeams(active = true) {
   usePollingSeat(active)
   return result
 }
+
+/** 미리 읽기(readAhead.js, D927)가 채우는 저장소 - 아직 오지 않은 것만 읽는다. 온 것은 그 화면이 열릴 때 스스로 새로 읽는다. */
+export const readFirst = Object.freeze({
+  registry: () => (reg.snap.loaded ? Promise.resolve(reg.snap) : refreshRegistry()),
+  projects: () => (prj.snap.loaded ? Promise.resolve(prj.snap) : refreshProjects()),
+  teams: () => (teamLibrary.snap.rows ? Promise.resolve(teamLibrary.snap.rows) : refreshTeams()),
+  routines: () => (routines.state.loading ? (routines.inflight || readAgentRoutines()) : Promise.resolve()),
+  skills: () => (skl.snap.loaded ? Promise.resolve() : refreshSkills()),
+  activity: prefetchAudit,
+})
 
 /* ── 설계 어시스턴트 Del 의 켜고 끔 ─────────────────────── */
 // 실행체 후보 저장소(`refreshPlatformCandidates` · `usePlatformCandidates`)는 Settings › Design assistant 와 함께 그 확장으로 옮겼다가(C1-33) D651 3단계에
@@ -1768,4 +1927,12 @@ const jobsSnapshot = () => pjob.rows
 /** 이 창이 띄운 일의 줄 목록 - 줄이 바뀔 때만 새 배열이다. */
 export function useProjectJobs() {
   return useSyncExternalStore(subscribeJobs, jobsSnapshot, jobsSnapshot)
+}
+
+// 맡긴 일의 주소는 연결 id 와 다르다. 빈 스레드로 걸러 본문 없이 주소록만 한 번 읽는다.
+const workDirectory = collection(() => api.assistantWork({ thread_id: '' }).then((out) => out.assistants || []), { dedupe: true })
+
+export function useWorkAssistant(address) {
+  const { rows } = useCollection(workDirectory, address?.startsWith('pa:home-'))
+  return rows?.find((row) => row.address === address)
 }

@@ -28,6 +28,17 @@ import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 
+it("replaces the last listing, keeping only the 256 most recently listed sessions", () => {
+  const listings = McpToolExposure.makeSessionListings();
+  const read = { name: "nabla_memory_read" };
+  for (let index = 0; index < 256; index++) listings.replace(String(index), [read]);
+  listings.replace("0", []);
+  listings.replace("256", [read]);
+  expect(listings.read("0")).toEqual(new Set());
+  expect(listings.read("1")).toBeUndefined();
+  expect(listings.read("256")).toEqual(new Set([read.name]));
+});
+
 const searchable = [
   { name: "preview_open", description: "Opens a browser page." },
   { name: "preview_resize", description: "Resizes the browser." },

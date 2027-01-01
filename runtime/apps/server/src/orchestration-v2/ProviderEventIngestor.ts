@@ -34,6 +34,7 @@ import {
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { NablaAccountRoom } from "../nabla/NablaAccountRoom.ts";
+import { KeptPictures, keptPicturesForProviderEvent } from "../nabla/keptPictures.ts";
 import {
   defaultNablaMemoryLifecycle,
   type ActiveTurnToken,
@@ -271,6 +272,7 @@ export const layer: Layer.Layer<
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
     const accountRoom = yield* NablaAccountRoom;
+    const keptPictures = yield* KeptPictures;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
 
@@ -776,7 +778,7 @@ export const layer: Layer.Layer<
               const endpoint =
                 reported.class === "usage_limit" && reported.resetAt == null
                   ? (yield* Effect.flatMap(
-                      instances.getInstance(input.providerInstanceId),
+                      instances.getInstance(reported.accountInstanceId ?? input.providerInstanceId),
                       (instance) => instance?.snapshot.getSnapshot ?? Effect.undefined,
                     ))?.auth.endpoint
                   : undefined;
@@ -976,7 +978,7 @@ export const layer: Layer.Layer<
                   .turnEnded({
                     instanceId: input.providerInstanceId,
                     event: input.event,
-                    instance: instances.getInstance(input.providerInstanceId),
+                    getInstance: instances.getInstance,
                     run:
                       input.runId === undefined
                         ? Effect.undefined
@@ -991,6 +993,20 @@ export const layer: Layer.Layer<
                     Effect.ignoreCause({ log: true }),
                     Effect.forkIn(scope, { startImmediately: true }),
                   );
+              }),
+              // Nabla: snapshot viewed and Markdown-linked pictures off the ingest path.
+              Effect.tap((storedEvents) => {
+                if (storedEvents.length === 0) return Effect.void;
+                const kept = keptPicturesForProviderEvent(input.event);
+                if (kept === null) return Effect.void;
+                return Effect.forEach(
+                  kept.paths,
+                  (filePath) =>
+                    keptPictures
+                      .keep({ threadId: kept.threadId, path: filePath })
+                      .pipe(Effect.ignoreCause({ log: true })),
+                  { concurrency: 2, discard: true },
+                ).pipe(Effect.forkIn(scope, { startImmediately: true }));
               }),
               Effect.flatMap((storedEvents) =>
                 Effect.gen(function* () {

@@ -13,7 +13,7 @@ import {
   pcHomeCallerEntries,
   personalEntries,
 } from '../../src/features/agent-hub/personalServices.js'
-import { botCanCall, botRows } from '../../src/features/agent-hub/connect/connectModel.js'
+import { BOTS, botCanCall, botRows } from '../../src/features/agent-hub/connect/connectModel.js'
 import { MCP_QUICK_APPS, VERIFY_CONNECT_MESSAGE, mcpHandoffAction } from '../../src/components/mcp/mcpApps.js'
 
 const NOW = Date.parse('2026-10-20T10:00:00Z')
@@ -139,6 +139,22 @@ test('personalEntries and pcHomeCallerEntries require contact for lamp.on', () =
   assert.equal(callerSeen.card.lamp.on, true)
   assert.equal(callerSeen.card.lamp.label, 'Connected')
   assert.equal(callerSeen.card.lastContactAt, T_5M)
+})
+
+test('ChatGPT and Dots show plugin installation, sign-in and the plans OpenAI lists', () => {
+  const chatgpt = MCP_QUICK_APPS.find((app) => app.id === 'chatgpt')
+  const dots = BOTS.find((bot) => bot.id === 'dot')
+  assert.match(chatgpt.steps.join(' '), /Create as a plugin.*Install.*Sign in with Google/)
+  assert.match(dots.steps.join(' '), /Create it as a plugin.*install.*sign in with Google/)
+  for (const note of [chatgpt.steps.join(' '), dots.warn]) {
+    assert.match(note, /OpenAI lists.*Business.*Enterprise.*Edu.*web/)
+  }
+})
+
+test('Gemini quick connect and the bot card require History on', () => {
+  const gemini = MCP_QUICK_APPS.find((app) => app.id === 'gemini')
+  assert.match(gemini.steps[1], /History on/)
+  assert.match(BOTS.find((bot) => bot.id === 'gemini').warn, /History on/)
 })
 
 test('connect guidance asks every assistant for a one-time verification call and not continuous watching', () => {

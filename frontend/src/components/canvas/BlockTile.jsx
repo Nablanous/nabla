@@ -127,6 +127,7 @@ function runnerOf(spec, agent, { isOrg, isComp, isFn, isHuman, api, orgInfo, una
   if (isComp) return { text: humanizeId(spec.method_id || spec.id) }
   if (isFn) return { text: functionLine(spec) }
   if (isHuman) return { text: 'Human approval' }
+  if (spec.decision) return { text: spec.role?.title || humanizeId(spec.decision.tool) }
   if (api) return { text: 'API', model: friendlyModelLabel(null, spec.model?.submodel || agent?.engine?.submodel || agent?.engine?.model) }
   if (spec.agent_ref) return { text: agentDisplayName(agent, spec.agent_ref) || 'Agent', model: friendlyModelLabel(entry, spec.model?.submodel) }
   return { text: modelLabel(spec, entry) || 'Model' }
@@ -170,7 +171,8 @@ function BlockTile({ data, selected, kind }) {
   // 중첩 팀에 역할 제목이 없으면 그 팀의 크기를, 걷힌 패턴은 그 사실을 말한다. 도는 동안의 마지막 출력은 이 줄의 툴팁이다
   const roleTitle = spec.role?.title
   let role
-  if (isComp) role = { text: 'Pattern blocks were removed', tone: 'err' }
+  if (spec.decision) role = { text: 'Decision' }
+  else if (isComp) role = { text: 'Pattern blocks were removed', tone: 'err' }
   else if (isOrg && missing) role = { text: 'Team not found', tone: 'err' }
   else if (isOrg && !roleTitle) role = { text: orgInfo?.blocks != null ? `${orgInfo.blocks} agent${orgInfo.blocks === 1 ? '' : 's'}` : 'Nested team' }
   else role = { text: roleTitle || nodeIdName(isOrg ? spec.org_ref || spec.id : spec.id, agent) }

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  GuestMessageId,
   MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -11,6 +12,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import {
   backAfterRestart,
+  followUpGuest,
   releasesOnItsOwn,
   retryUnreadSteer,
   steerFollowUpQueuePosition,
@@ -110,6 +112,24 @@ it("keeps a guest as the author of words that go back in line", () => {
   const again = retryUnreadSteer(source, said as unknown as OrchestrationV2ConversationMessage);
   assert.equal(again.creationSource, "server");
   assert.deepEqual(again.context, said.context as unknown as typeof again.context);
+});
+
+it("takes only the guest saved for the same message and thread on an internal retry", () => {
+  const guest = { guestMessageId: GuestMessageId.make("guest:1"), name: "Sam", text: "Hello" };
+  const original = {
+    ...agent("guest"),
+    createdBy: "user",
+    creationSource: "web",
+    context: { version: 1, records: [], guest },
+  } satisfies OrchestrationV2ConversationMessage;
+  const retry = {
+    ...retryUnreadSteer(source, original),
+    context: { ...original.context, guest: { ...guest, name: "Wrong" } },
+  };
+  assert.deepEqual(followUpGuest(retry, [original]), guest);
+  assert.isUndefined(followUpGuest(retry, [{ ...original, threadId: ThreadId.make("other") }]));
+  assert.isUndefined(followUpGuest(retry, [{ ...original, id: id("other") }]));
+  assert.isUndefined(followUpGuest(JSON.parse(JSON.stringify(retry)), [original]));
 });
 
 it("lets a person's Stop replace an agent's and keeps the person's Stop", () => {

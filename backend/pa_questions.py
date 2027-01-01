@@ -21,7 +21,7 @@ ACCESS: dict[str, Words] = {
     "ask": ("It asks you in Nabla before it edits or runs commands.", "고치거나 명령을 실행하기 전에 Nabla에서 묻습니다."),
     "edits": ("It can edit files.", "파일을 고칠 수 있습니다."),
     "worktree": ("It can edit files in a new worktree.", "새 워크트리에서 파일을 고칠 수 있습니다."),
-    "full": ("It has full access.", "모든 권한으로 실행합니다."),
+    "full": ("It can run commands on this PC and edit files without asking again. It has full access.", "추가 확인 없이 이 PC에서 명령을 실행하고 파일을 고칠 수 있습니다."),
 }
 
 
@@ -149,6 +149,11 @@ def hand_over(agent: str, work: Any) -> Words:
     return _ask((f"May I hand this task over to {agent}?", f"{agent}에게 이 작업을 넘겨도 될까요?"), work=work)
 
 
+def create_routine(name: str, agents: str) -> Words:
+    name = _quoted(name)
+    return _ask((f'May I create and turn on the routine "{name}"?', f'"{name}" 루틴을 만들고 켜도 될까요?'), agents=agents)
+
+
 def routine(name: str, agents: str) -> Words:
     name = _quoted(name)
     return _ask((f'May I change the routine "{name}"?', f'"{name}" 루틴을 바꿔도 될까요?'), agents=agents)
@@ -190,6 +195,37 @@ def project_todo(project: str, title: str, assigned: Optional[str], done_when: S
     links_en, links_ko = (f" Links: {quoted(*links)}.", f" 링크: {quoted(*links)}.") if links else ("", "")
     return (f"May I add {quoted(title)} to project {quoted(project)}{team_en}?{done_en}{links_en} A team routine may start work on it.",
             f"{quoted(project)} 프로젝트에 다음 할 일을 추가해도 될까요? {quoted(title)}{team_ko}{done_ko}{links_ko} 팀 루틴이 이 일을 시작할 수 있습니다.")
+
+
+def create_agent(name: str, description: str, runs_on: str, *, can_edit: bool, computer: Optional[str] = None) -> Words:
+    """An assistant asks to create and turn on a specialized agent right away (D926)."""
+    name_q = _quoted(name)
+    desc_q = _quoted(description)
+    runs_q = text_clean.in_quotes(runs_on, 120).rstrip(". ")
+    access_en, access_ko = (
+        ("It can edit files.", "파일을 고칠 수 있습니다.")
+        if can_edit
+        else ("It only reads and plans.", "읽고 계획만 세웁니다.")
+    )
+    asked = (
+        f'May I create and turn on the agent "{name_q}"? Role: "{desc_q}". Runs on: {runs_q}. {access_en}',
+        f'"{name_q}" 에이전트를 만들어 바로 켜도 될까요? 역할: "{desc_q}". 실행: {runs_q}. {access_ko}',
+    )
+    return on_computer(asked, computer) if computer else asked
+
+
+def create_team(name: str, lead: str, members: Sequence[str], goal: str, *, computer: Optional[str] = None) -> Words:
+    """An assistant asks to create a dynamic team right away (D926)."""
+    name_q = _quoted(name)
+    goal_q = _quoted(goal)
+    lead_q = _quoted(lead)
+    listed = ", ".join(f'"{_quoted(member)}"' for member in members)
+    count = len(members)
+    asked = (
+        f'May I create the team "{name_q}"? Goal: "{goal_q}". Lead: "{lead_q}". Members ({count}): {listed}.',
+        f'"{name_q}" 팀을 만들어도 될까요? 목표: "{goal_q}". 리더: "{lead_q}". 멤버 ({count}명): {listed}.',
+    )
+    return on_computer(asked, computer) if computer else asked
 
 
 def workflow(name: str) -> Words:

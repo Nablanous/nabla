@@ -40,6 +40,7 @@ import {
 import { isMissingExecutable } from "@nabla-engine/source-control-core/server/discovery";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { quoteGitPatchPath } from "@nabla-engine/shared/gitPatchPath";
+import { prepareCheckpointRestore } from "../nabla/checkpointRestore.ts";
 import {
   makeGitVcsDriverCore,
   PATCH_RENDER_PREFIX_ARGS,
@@ -1821,6 +1822,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 
       let commitOid = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
+      const isCheckpoint = commitOid !== null;
 
       if (!commitOid && input.fallbackToHead === true) {
         commitOid = yield* resolveHeadCommit(input.cwd);
@@ -1830,20 +1832,25 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         return false;
       }
 
-      const tracked = yield* execute({
-        operation,
-        cwd: input.cwd,
-        args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", "."],
-      });
-      const sparseConfig =
-        tracked.stdout.length > 0
-          ? yield* execute({
-              operation,
-              cwd: input.cwd,
-              args: ["config", "--bool", "core.sparseCheckout"],
-              allowNonZeroExit: true,
-            })
-          : null;
+      const plan = yield* prepareCheckpointRestore(
+        execute,
+        input,
+        commitOid,
+        isCheckpoint,
+        longPaths,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      const { tracked, hasFiles, exclusions } = plan;
+      const sparseConfig = tracked
+        ? yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: ["config", "--bool", "core.sparseCheckout"],
+            allowNonZeroExit: true,
+          })
+        : null;
       const sparseCheckout = sparseConfig?.stdout.trim() === "true";
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
@@ -1866,26 +1873,38 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           cwd: input.cwd,
           args: [...longPaths, "reset", "--quiet", "--", "."],
         });
+        yield* plan.unstage;
       });
       let mutationStarted = false;
+      let indexNeedsReset = false;
       const onSpawn = () => {
         mutationStarted = true;
       };
       // Queued commands preserve user staging; spawned children stop before this scope resets it.
       yield* Effect.addFinalizer((exit) =>
-        mutationStarted && Exit.hasInterrupts(exit) ? resetIndex.pipe(Effect.ignore) : Effect.void,
+        (mutationStarted && Exit.hasInterrupts(exit)) || (indexNeedsReset && Exit.isFailure(exit))
+          ? resetIndex.pipe(Effect.ignore)
+          : Effect.void,
       );
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
-      if (tracked.stdout.length > 0) {
-        const restore = [...longPaths, "restore", "--source", commitOid, "--worktree", "--staged"];
+      if (tracked) {
+        // A combined restore unlinks indexed additions, including force-added personal files.
+        // Reset the index first so only checkpoint paths can be written by the second pass.
+        const restore = (target: "--staged" | "--worktree", args: string[], stdin?: string) =>
+          execute({
+            operation,
+            cwd: input.cwd,
+            args: [...longPaths, "restore", "--source", commitOid, target, ...args],
+            ...(stdin === undefined ? {} : { stdin }),
+            onSpawn,
+          });
         // restore leaves skip-worktree paths alone. Outside a sparse checkout every such bit was
         // set by hand and capture recorded the file, so override them all.
-        yield* execute({
-          operation,
-          cwd: input.cwd,
-          args: [...restore, ...(sparseCheckout ? [] : ["--ignore-skip-worktree-bits"]), "--", "."],
-          onSpawn,
-        });
+        const scope = [...(sparseCheckout ? [] : ["--ignore-skip-worktree-bits"]), "--", "."];
+        yield* restore("--staged", scope);
+        indexNeedsReset = true;
+        yield* plan.remove;
+        if (hasFiles) yield* restore("--worktree", [...scope, ...exclusions]);
         if (sparseCheckout) {
           // Sparse exclusions stay excluded; only skip-worktree paths the rules select are manual.
           const manual = yield* Effect.gen(function* () {
@@ -1942,26 +1961,33 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             Effect.orElseSucceed((): string[] => []),
           );
           if (manual.length > 0) {
-            yield* execute({
-              operation,
-              cwd: input.cwd,
-              args: [
-                ...restore,
-                "--ignore-skip-worktree-bits",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-              ],
-              stdin: manual.map((entry) => `:(top,literal)${entry}\0`).join(""),
-            });
+            const args = [
+              "--ignore-skip-worktree-bits",
+              "--pathspec-from-file=-",
+              "--pathspec-file-nul",
+            ];
+            const paths = (entries: string[]) =>
+              entries.map((entry) => `:(top,literal)${entry}\0`).join("");
+            yield* restore("--staged", args, paths(manual));
+            const present = manual.filter(
+              (entry) => plan.snapshot.has(entry) && !plan.protectedLink(entry),
+            );
+            if (present.length > 0) yield* restore("--worktree", args, paths(present));
           }
         }
+      } else {
+        yield* plan.remove;
       }
       yield* recreateWorkspace;
+      const workspaceIsEmpty = fileSystem.readDirectory(input.cwd).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.orElseSucceed(() => false),
+      );
       const clean = execute({
         operation,
         cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", "--", "."],
-        env: { LC_ALL: "C" },
+        args: [...longPaths, "clean", "-fd", "--", ".", ...exclusions],
+        env: { LC_ALL: "C", ...plan.cleanEnv },
         allowNonZeroExit: true,
         onSpawn,
       });
@@ -1980,11 +2006,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const remaining = yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "clean", "-dn", "--", "."],
-          env: { LC_ALL: "C" },
+          args: [...longPaths, "clean", "-dn", "--", ".", ...exclusions],
+          env: { LC_ALL: "C", ...plan.cleanEnv },
         });
-        if (/^Would remove /m.test(remaining.stdout)) {
+        // On Windows the recreated workspace itself can be the only dry-run entry.
+        if (/^Would remove /m.test(remaining.stdout) && !(yield* workspaceIsEmpty)) {
           yield* resetIndex;
+          indexNeedsReset = false;
           return yield* new VcsProcessExitError({
             operation,
             command: "git clean",
@@ -1999,22 +2027,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const emptiedWorkspace =
           cleaned.exitCode === 1 &&
           /^warning: failed to remove \.\/: [^\n]+$/.test(cleaned.stderr.trim()) &&
-          (yield* fileSystem.readDirectory(input.cwd).pipe(
-            Effect.map((entries) => entries.length === 0),
-            Effect.orElseSucceed(() => false),
-          ));
+          (yield* workspaceIsEmpty);
         if (!emptiedWorkspace) {
           yield* resetIndex;
+          indexNeedsReset = false;
           return yield* new VcsProcessExitError({
             operation,
             command: "git clean",
             cwd: input.cwd,
             exitCode: cleaned.exitCode,
-            detail: cleaned.stderr.trim() || "Could not clean the checkpoint workspace.",
+            detail: "Could not clean the checkpoint workspace.",
           });
         }
       }
       yield* resetIndex;
+      indexNeedsReset = false;
+
+      // Match capture: without .gitmodules there are no child checkpoints to restore.
+      const hasSubmodules = yield* fileSystem
+        .exists(path.join(plan.root, ".gitmodules"))
+        .pipe(Effect.orElseSucceed(() => true));
+      if (!hasSubmodules) return true;
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
       // The root is already restored, so a failing submodule must not hide that from the caller.

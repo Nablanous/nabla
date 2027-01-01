@@ -18,6 +18,7 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   installFakeEnvironment,
+  threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
@@ -94,7 +95,9 @@ it("addresses a draft to the lead only when the team has one clear match", async
     name: "Designer",
   }));
   const agents = [team, missing, ambiguous, lead, ...twins];
-  using _environment = installFakeEnvironment([], {
+  // A returning user sees the selected recipient even before they pick the team.
+  const history = Array.from({ length: 5 }, (_, i) => threadWithHistory(`prior-${i}`, 1));
+  using _environment = installFakeEnvironment(history, {
     providers: [
       CLAUDE_PROVIDER,
       ...agents.map((agent) => ({

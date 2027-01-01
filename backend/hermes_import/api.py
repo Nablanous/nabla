@@ -13,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend import atomic_io, connect_hooks, filelock, hermes_connect
 from backend._winexec import UnsafeShimError
-from backend.api_auth import require_human, require_session
-from backend.automations import agent_authoring, authoring, proposals, store, team_routines, webhook
+from backend.api_auth import local_decision_session, require_human, require_session
+from backend.automations import agent_authoring, authoring, conditions, proposals, store, team_routines, webhook
 from backend.automations.authoring import agent_view
 from backend.chat_engine import EngineError
 from backend.executor.adapters.cli_common import clean_env, run_sync
@@ -137,7 +137,14 @@ def import_jobs(body: Import, proof: dict = Depends(require_human)):
 
 
 @router.get('/automations/routines')
-def agent_routines(project_id: str | None = None):
+def agent_routines(project_id: str | None = None, decisions: str | None = None):
+    if decisions is not None:
+        if not local_decision_session.get():
+            raise HTTPException(403, 'Only the local owner can review a routine decision')
+        try:
+            return JSONResponse(conditions.inbox(decisions, authoring.clock()), headers={'Cache-Control': 'no-store'})
+        except (ValueError, TimeoutError):
+            raise HTTPException(409, 'This decision is no longer waiting') from None
     return {'routines': agent_authoring.with_who_turned_off([
         agent_view(row) for row in store.list_definitions()
         if authoring.is_managed_routine(row) and (project_id is None or row.get('project_id') == project_id)])}
@@ -151,6 +158,8 @@ def status():
 
 def _validated_routine(body, *, now, saved=None):
     saved = saved or {}
+    if 'condition' in saved and 'condition' not in body:
+        body = {**body, 'condition': saved['condition']}
     # 화면에는 하루 몫의 칸이 없다 - 저장본의 값을 그대로 돌려보내므로, 일정을 바꾸면 새 일정의 몫을 다시 잰다
     doc, errors, _ = authoring.validate(authoring.refit_limits(body, saved), now=now, previous_trigger=saved.get('trigger'),
                                         previous_guards=saved.get('guards'))
@@ -316,16 +325,37 @@ def update_agent_routine(ident: str, body: dict, request: Request):
 @router.put('/automations/routines/{ident}/enabled')
 def enabled(ident: str, body: Enabled, proof: dict = Depends(require_human)):
     try:
-        row = authoring.turn(ident, body.enabled, seen=body.seen)
+        row = authoring.turn(ident, body.enabled, seen=body.seen, host_session=local_decision_session.get())
         return agent_view(row) if authoring.is_managed_routine(row) else store.view(ident, row=row)
     except (ValueError, OSError) as exc:
         raise problem(exc) from None
 
 
+class DecisionAnswer(StrictBody):
+    id: str = Field(pattern='^[0-9a-f]{32}$')
+    run: bool = Field(strict=True)
+
+
+@router.post('/automations/routines/{ident}/decision')
+def answer_decision(ident: str, body: DecisionAnswer, request: Request):
+    require_session(request, 'Use a signed-in browser session to answer a routine decision')
+    if not local_decision_session.get():
+        raise HTTPException(403, 'Only the local owner can answer a routine decision')
+    try:
+        result = conditions.answer(ident, body.id, body.run, authoring.clock())
+    except (ValueError, TimeoutError):
+        raise HTTPException(409, 'This decision is unavailable. Refresh and try again.') from None
+    scheduler = getattr(request.app.state, 'routine_scheduler', None)
+    if scheduler:
+        scheduler.nudge()
+    return {'decision': result}
+
+
 @router.post('/automations/routines/{ident}/run')
 async def run(ident: str, request: Request, body: Seen | None = None, proof: dict = Depends(require_human)):
     try:
-        return await request.app.state.routine_scheduler.fire(ident, seen=body.seen if body else None)
+        return await request.app.state.routine_scheduler.fire(
+            ident, seen=body.seen if body else None, host_session=local_decision_session.get())
     except RunRefused:
         raise                   # 비용 문의 답(승인을 기다린다 · 상한을 못 건다)은 앱의 처리기가 옮긴다 - 까닭을 "실패했다" 로 바꾸지 않는다
     except EngineError as exc:

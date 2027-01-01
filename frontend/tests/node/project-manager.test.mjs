@@ -6,7 +6,46 @@ import { askText, cadenceText, managerState, manages, managing, untilText } from
 import { allowAll, canEditFiles, limitsText, saveCanEdit } from '../../src/lib/assistantAccess.js'
 import { factGroups, projectSource } from '../../src/lib/projectReport.js'
 import { letterFace } from '../../src/lib/projects.js'
-import { capabilitiesOf } from '../../src/features/agent-hub/personalCapabilities.js'
+import { capabilitiesOf, enableAsk, switched } from '../../src/features/agent-hub/personalCapabilities.js'
+
+test('Agents is available only to active personal connections with a tenant outside research', () => {
+  const connection = { kind: 'personal', tenant: 'lab', can: { agents: false } }
+  const rows = (changes) => capabilitiesOf({ ...connection, ...changes }, true, {}).filter(row => row.key === 'agents')
+  const [agents] = rows()
+  assert.equal(agents.label, 'Agents')
+  assert.equal(rows().length, 1)
+  for (const changes of [{ tenant: null }, { tenant: '' }, { revoked_at: '2026-01-01' }, { kind: 'local' }, { kind: 'service' }, { can: { research_scan: true } }]) {
+    assert.deepEqual(rows(changes), [])
+    assert.throws(() => switched(agents, { ...connection, ...changes }, true))
+  }
+  const question = enableAsk(agents, 'Muse', connection)
+  assert.match(question.title, /Muse/)
+  assert.match(question.hint, /create agents/)
+  assert.match(question.hint, /computers/)
+  assert.match(question.hint, /read and write memory.*sync your personal memories between the computer or server running Nabla and a linked computer/)
+  const fresh = { ...connection, can: { agents: true, threads: true }, allow: { agents: ['editor'] } }
+  const off = { ...fresh, can: { agents: false, threads: true } }
+  assert.deepEqual(switched(agents, fresh, false), { skip: false, doc: off })
+  assert.equal(fresh.can.agents, true)
+  assert.deepEqual(switched(agents, off, true), { skip: false, doc: fresh })
+  assert.equal(switched(agents, off, false).skip, true)
+})
+
+test('Agents reflects the remote app’s verified read and write tools', () => {
+  const connection = { kind: 'personal', tenant: 'lab', can: { agents: true } }
+  const state = (...tools) => capabilitiesOf(connection, true, { tools }).find(row => row.key === 'agents').state
+  assert.equal(state('chat_agents').label, 'Unavailable')
+  for (const read of ['workspace_overview', 'agents_list']) {
+    assert.equal(state(read).label, 'Read only')
+    assert.doesNotMatch(state(read).desc, /_/)
+  }
+  for (const write of ['agent_create', 'agent_invoke', 'pc_pair']) {
+    const access = state('agents_list', write)
+    assert.equal(access.label, '')
+    assert.deepEqual(access.tools, ['agents_list', write])
+    assert.doesNotMatch(access.desc, /_/)
+  }
+})
 
 test('project to-dos follow the coding thread permissions of the remote app', () => {
   const connection = { kind: 'personal', can: { threads: true } }

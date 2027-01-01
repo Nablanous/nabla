@@ -4,13 +4,17 @@ import { newsLine, senderName } from '../../lib/inboxNews.js'
 import { fmtRowTime } from '../../lib/format.js'
 import { fullWhen } from '../../lib/fullWhen.js'
 import AppLogo from '../../features/marketplace/AppLogo.jsx'
+import AgentAvatar, { OtherPictures } from '../AgentAvatar.jsx'
+import { AssistantPicture } from '../../features/agent-hub/PersonalLogo.jsx'
 import BotFace from '../BotFace.jsx'
+import TeamIcon from '../cards/TeamIcon.jsx'
 import { IconClipboardCheck, IconGauge, IconGitBranch, IconHistory } from '../icons.jsx'
 import ListRow, { moveListFocus } from '../layout/ListRow.jsx'
 import { WhoFace } from './HandoffTakeoverCards.jsx'
 import SenderFace, { ReportFace } from './SenderFace.jsx'
 
 const FACE = 24
+const EMPTY_PICTURES = new Map()
 const ICONS = { cost: IconGauge, guard: IconGitBranch, check: IconClipboardCheck, budgets: IconGauge, changes: IconHistory }
 
 function IconFace({ name }) {
@@ -20,10 +24,18 @@ function IconFace({ name }) {
 
 /** `face` 는 lib/needsYou.js 의 줄이 준다 - 로스터의 에이전트 · 팀이면 `{agent_id}` · `{team_id}` 고, 모르면 중립 얼굴이다 */
 function NeedFace({ face = {} }) {
-  const { Face, icon, app, chat, who, name } = face
+  const { Face, icon, app, chat, who, name, remote } = face
+  if (remote) {
+    return (
+      <OtherPictures.Provider value={EMPTY_PICTURES}>
+        {face.team_id ? <TeamIcon members={[]} size={FACE} /> : <AgentAvatar agentRef={face.agent_id || null} size={FACE} />}
+      </OtherPictures.Provider>
+    )
+  }
   if (Face) return <Face size={FACE} />
   if (icon) return <IconFace name={icon} />
   if (app) return <AppLogo id={app} name={name} size={FACE} />
+  if (face.assistant) return <AssistantPicture assistant={face.assistant} size={FACE} />
   if (chat) return <BotFace face={chat} size={FACE} />
   if (who) return <WhoFace who={who} />
   if ('person' in face) return <SenderFace agent={face.person} name={name} size={FACE} />
@@ -47,16 +59,23 @@ const restOf = ({ read, total }) => (total <= read ? '' : read ? `Showing the la
 export default function InboxList({ requests, news, agents, current, sender, onRequest, onNews, className = '' }) {
   const waiting = requests.rows.filter((row) => row.open)
   const rest = restOf(requests.runs)
+  const awayNotes = requests.awayNotes || []
   const quiet = requests.quiet.filter(({ key, count }) => count > 0 || key === current)
   return (
     <nav aria-label="Inbox" className={`overflow-y-auto px-2 py-2 ${className}`} onKeyDown={moveListFocus} data-testid="inbox-list">
-      {(waiting.length > 0 || rest) && (
+      {(waiting.length > 0 || rest || awayNotes.length > 0) && (
         <Group label="Needs you" count={waiting.length}>
           {waiting.map((row) => (
             <ListRow key={row.key} testId="need-row" data-key={row.key} data-kind={row.kind} face={<NeedFace face={row.face} />} title={row.title} meta={row.who} titleAttr={row.title}
               trail={<span className="font-medium text-ink">{row.act}</span>} current={row.key === current} onClick={() => onRequest(row.key)} />
           ))}
           {rest && <p className="px-2.5 py-1 text-xs text-dim" data-testid="run-requests-truncated">{rest}</p>}
+          {awayNotes.map((note) => (
+            <p key={note.key} className="px-2.5 py-1 text-xs text-dim" role={note.testId === 'away-status-row' ? 'status' : undefined}
+              data-testid={note.testId} data-device-id={note.deviceId} data-kind={note.kind} title={note.detail || undefined}>
+              {note.text}
+            </p>
+          ))}
         </Group>
       )}
       {news.length > 0 && (

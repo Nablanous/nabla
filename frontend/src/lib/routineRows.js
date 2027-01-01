@@ -286,10 +286,14 @@ export function whyWords(ended) {
 /** `POST …/run` 의 답을 작은 글로 - `{ text, tone, runId, threadId }`. 시작했거나 이미 도는 중이면 `mut`, 그 밖에 못 돌린 까닭은 `err`. */
 export function runNotice(response, name = '') {
   const res = obj(response)
-  const started = name ? `Started ${name}` : 'Started'
-  if (res.status === 'skipped') return { text: whyWords(res) || 'Skipped', tone: res.reason === 'overlap' ? 'mut' : 'err', runId: null, threadId: null }
-  const running = res.status === 'running'
-  return { text: started, tone: 'mut', runId: (running && str(res.run_id)) || null, threadId: (running && str(res.thread_id)) || null }
+  if (res.status === 'running' || res.status === 'started') {
+    return { text: name ? `Started ${name}` : 'Started', tone: 'mut', runId: str(res.run_id) || null, threadId: str(res.thread_id) || null }
+  }
+  const text = res.reason === 'decision_denied' ? 'Use Run now on the computer where this routine runs.'
+    : res.status === 'waiting' ? 'Waiting for a decision'
+      : res.status === 'skipped' ? whyWords(res) || 'Skipped'
+        : res.status === 'failed' ? whyWords(res) || "The routine didn't start" : "Couldn't confirm the start"
+  return { text, tone: res.status === 'skipped' && res.reason === 'overlap' ? 'mut' : 'err', runId: null, threadId: null }
 }
 
 export function routineOutcome(row) {

@@ -2,6 +2,7 @@
 // 같은 단추(Sign in · Sign in again · Change folder · Retry)를 보이고, Change folder 가 계정을 이미 로그인된 다른 폴더에 다시 잇는다.
 // 모든 API 와 로그인 터미널은 스텁이다 - 자격 값은 어디에도 없고, 경로는 이 파일에서 지어낸 값이다.
 import { test, expect } from './nablaTest.js'
+import { stubStatuses } from './agentsTab.js'
 import { stubLoginTerminal } from './login-terminal.js'
 import { openConnectAdvanced, openConnectAgents, pickTab } from './frame.js'
 
@@ -69,12 +70,9 @@ async function stubAccounts(page, { health = 'expired', loggedIn = true, relinkE
     }
     return route.fulfill({ json: catalog(state) })
   })
-  await page.route('**/api/registry/roster/*/status*', (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-2)
-    return route.fulfill({ json: id === 'claude'
-      ? { installed: true, logged_in: true, email: 'default@example.test', login_available: true }
-      : { installed: true, logged_in: loggedIn, email: loggedIn ? 'work@example.test' : null, login_available: true } })
-  })
+  await stubStatuses(page, (id) => (id === 'claude'
+    ? { installed: true, logged_in: true, email: 'default@example.test', login_available: true }
+    : { installed: true, logged_in: loggedIn, email: loggedIn ? 'work@example.test' : null, login_available: true }))
   await page.route('**/api/usage*', (route) => {
     state.usageUrls.push(route.request().url())
     return route.fulfill({ json: usage(state) })
@@ -293,9 +291,9 @@ test('Usage retains a duplicate cleanup receipt after the sign-in card closes', 
     { id: 'claude-work', name: 'Claude Code · work', enabled: true, runtime: 'cli', engine: { model_id: 'claude-code' }, account: accountDoc(state.dir) },
   ]
   await page.route('**/api/registry/roster', (route) => route.fulfill({ json: removed ? roster.slice(0, 1) : roster }))
-  await page.route('**/api/registry/roster/claude-work/status*', (route) => route.fulfill({ json: removed
+  await stubStatuses(page, (id) => (id !== 'claude-work' ? undefined : removed
     ? { installed: true, logged_in: false, duplicate_of: { id: 'claude', name: 'Claude Code' }, duplicate_removed: true, cleanup_pending: true }
-    : { installed: true, logged_in: false, login_available: true } }))
+    : { installed: true, logged_in: false, login_available: true }))
   await page.route('**/api/usage*', (route) => {
     const data = usage(state)
     if (removed) { data.accounts = data.accounts.filter((a) => a.id !== ACCOUNT_ID); data.agents = data.agents.filter((a) => a.id !== 'claude-work') }
@@ -370,8 +368,7 @@ test('Kimi account folders show KIMI_CODE_HOME and Change folder re-links in Adv
     { id: 'kimi', name: 'Kimi', enabled: true, runtime: 'cli', engine: { model_id: 'kimi' } },
     { id: 'kimi-work', name: 'Kimi · work', enabled: true, runtime: 'cli', engine: { model_id: 'kimi' }, account: kimiAccountDoc(state.dir) },
   ] }))
-  await page.route('**/api/registry/roster/*/status*', (route) =>
-    route.fulfill({ json: { installed: true, logged_in: true, email: null, login_available: true } }))
+  await stubStatuses(page, () => ({ installed: true, logged_in: true, email: null, login_available: true }))
   await page.route('**/api/usage*', (route) => route.fulfill({ json: kimiUsage() }))
 
   await page.goto('/')

@@ -217,7 +217,7 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         ),
         mcp_tools=("request_team_run",),
         # 프로젝트 · worktree 인자 확장(WP16)과 별개로 실행 요청 표면은 이미 있다.
-        reason="PA는 실행을 요청하며, 사람이 승인한 뒤에만 run을 시작한다.",
+        reason="PA는 실행을 요청하며, 사람이 승인한 뒤에만 run을 시작한다. Decision 단계도 같은 팀 문서로 실행하고 화면 편집은 후속 PR에서 다룬다.",
         cli_commands=(("run",),),
     ),
     ActionParityRow(
@@ -730,12 +730,11 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ),
     ActionParityRow(
         action_id="engine_agent_switches",
-        action="특화 에이전트를 채팅에 켜기 · 위임 허용 · 다른 계정이나 회사로 옮기기",
-        ui="Agent Hub › agent › Use in chat · Allow delegation · Provider · Model · Tools",
+        action="특화 에이전트를 채팅에 켜기 · 다른 계정이나 회사로 옮기기",
+        ui="Agent Hub › agent › Use in chat · Provider · Model · Tools",
         rest_routes=(RestRoute("PUT", "/api/engine/agents/{agent_id}"),),
         human_only=True,
-        reason="채팅 엔진에 올릴 특화 에이전트와 그 위임 허용(기본 꺼짐, D648 4)은 사람이 정한다(사람 확인 문 - 정책이 켜지면 브라우저 세션) - 에이전트가 자기나 남을 엔진의 선택기에 올리거나 "
-               "다른 에이전트의 위임 문을 열지 못한다. 어느 계정에서 도는지(D848)도 사람이 정한다. MCP · CLI 에는 쓰기가 없다.",
+        reason="채팅 엔진에 올릴 특화 에이전트와 어느 계정에서 도는지는 사람이 정한다(D848 · D929). MCP · CLI 에는 쓰기가 없다.",
     ),
     ActionParityRow(
         action_id="engine_agent_create",
@@ -808,10 +807,13 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         action="에이전트 루틴 만들기 · 고치기",
         ui="Routines › New routine · Edit",
         rest_routes=(RestRoute("POST", "/api/automations/routines"), RestRoute("PUT", "/api/automations/routines/{ident}"),
+                     RestRoute("POST", "/api/automations/routines/{ident}/decision"),
                      RestRoute("GET", "/api/setup-requests"), RestRoute("GET", "/api/setup-requests/{id}"),
                      RestRoute("POST", "/api/setup-requests/{id}/approve"), RestRoute("POST", "/api/setup-requests/{id}/decline")),
         human_only=True,
-        reason="사람이 직접 작성한 루틴은 브라우저 세션에서 저장한다. 에이전트의 즉시 저장과 Del 의 승인된 계획은 꺼진 채로 만든다. "
+        cli_commands=(("routines", "get"), ("routines", "create"), ("routines", "update")),
+        reason="Decision 조건은 Chat, MCP 와 CLI 에서 쓰고 켜기 카드에 표시한다. Routines 조건 편집과 Inbox 의 물음 표시는 별도 화면 작업이고 답은 이 PC 의 사람만 한다(D921). "
+               "사람이 직접 작성한 루틴은 브라우저 세션에서 저장한다. 에이전트의 즉시 저장과 Del 의 승인된 계획은 꺼진 채로 만든다. "
                "Chat 도구는 고칠 수 있는 루틴을 까닭과 함께 즉시 끄거나, 되풀이하는 Chat 루틴의 자기 대화에서 다음 회차까지 쉬게 하거나(D907), 켜기나 새 Auto 를 요청할 수 있다(D894). 이 PC 의 사람 세션만 검토하고 결정하므로 MCP · CLI 에 승인과 거절을 열지 않는다.",
     ),
     ActionParityRow(
@@ -980,12 +982,13 @@ ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
     ),
     ActionParityRow(
         action_id="connect_use_this_computer",
-        action="이 컴퓨터를 AI 앱에 연결 · 기본 컴퓨터로 고르기",
-        ui="Settings › Computers › Use this computer · Make this the main computer",
+        action="이 컴퓨터를 AI 앱에 연결 · 기본 컴퓨터로 고르기 · 내 앱 자리 비우기",
+        ui="Settings › Computers › Use this computer · Make this the main computer · Remove app",
         rest_routes=(
             RestRoute("GET", "/api/connect/pc-home"),
             RestRoute("POST", "/api/connect/pc-home"),
             RestRoute("PUT", "/api/connect/pc-home/main"),
+            RestRoute("DELETE", "/api/connect/pc-home/apps/{app_id}"),
             RestRoute("PUT", "/api/connect/pc-home/notice"),
         ),
         human_only=True,
@@ -1170,10 +1173,10 @@ TOOLS_OUTSIDE_TABLE: dict[str, str] = {
     **dict.fromkeys(("get_handoff_pack", "submit_handoff", "respond_handoff"),
                     "구조화된 에이전트 인계 꾸러미(`handoffs` 능력) - 같은 구역(tenant) 안의 클라우드 개인 에이전트 · 지속 에이전트가 pull 방식으로 인계 내용을 주고받는다. "
                     "받는 쪽의 받아들이기 · 거절과 보낸 쪽의 거두기(`respond_handoff`)는 같은 주인의 신뢰 정책(D741) 안에서만 열린다"),
-    **dict.fromkeys(("agents_list", "agent_create", "agent_invoke", "pc_pair"),
-                    "한 사람의 에이전트 목록 · 등록 · 일 맡기기 · PC Home 잇기(D754, `agents` 능력) - 사람의 쪽은 Agent Hub · Studio 의 에이전트 관리와 "
+    **dict.fromkeys(("agents_list", "agent_create", "team_create", "agent_invoke", "pc_pair"),
+                    "한 사람의 에이전트 목록 · 등록 · 팀 만들기 · 일 맡기기 · PC Home 잇기(D754 · D926, `agents` 능력) - 사람의 쪽은 Agent Hub · Studio 의 에이전트 · 팀 관리와 "
                     "`nabla connections` · `nabla personal` · `python -m backend.engine_grants home` 이다. 자리 맡기기는 Nabla network 메일함, "
-                    "실행 에이전트 맡기기는 승인 대기 대화(`chat_operate`), PC 잇기는 로컬 터미널 승인 문을 지난다"),
+                    "실행 에이전트 · 팀의 즉시 생성은 시작 전에 묻기(D763), 실행 에이전트 맡기기는 승인 대기 대화(`chat_operate`), PC 잇기는 로컬 터미널 승인 문을 지난다"),
     "workspace_overview": ("계정 · 컴퓨터 · 열린 일 · 기본값을 첫 호출 하나로 읽는다(D870, `agents` 능력) - 사람은 같은 것을 Settings › Computers 와 Chat 의 스레드 목록에서 본다. "
                            "명령줄의 연결은 `nabla mcp call workspace_overview` 로 같은 도구를 부른다"),
     **dict.fromkeys(("thread_agents", "thread_list", "thread_get", "thread_start", "thread_send", "thread_archive", "thread_stop"),
@@ -1298,9 +1301,10 @@ ROUTES_OUTSIDE_TABLE: dict[RestRoute, str] = {
                     "구조화된 에이전트 인계 꾸러미(`handoffs` 능력) - 같은 구역(tenant) 안의 에이전트가 pull 방식으로 인계 내용을 주고받는 연결 범위 라우트다"),
     RestRoute("GET", "/api/connections/{conn_id}/overview"): "계정 · 컴퓨터 · 열린 일의 맥락(D870) - `workspace_overview` 가 부르는 연결 범위 라우트다. 이메일은 이 답에만 있다",
     **dict.fromkeys((RestRoute("GET", "/api/connections/{conn_id}/agents"), RestRoute("POST", "/api/connections/{conn_id}/agents"),
+                     RestRoute("POST", "/api/connections/{conn_id}/agents/teams"),
                      RestRoute("POST", "/api/connections/{conn_id}/agents/invoke"), RestRoute("POST", "/api/connections/{conn_id}/agents/pc")),
-                    "한 사람의 에이전트 목록 · 등록 · 일 맡기기 · PC Home 잇기(D754, `agents` 능력) - `agents_list` · `agent_create` · `agent_invoke` · `pc_pair` 가 그 연결의 "
-                    "열쇠 · OAuth 토큰으로 부르는 연결 범위 라우트다. 같은 사람 · 같은 구역만 보며 실행과 PC 잇기는 사람의 승인 문을 지난다"),
+                    "한 사람의 에이전트 목록 · 등록 · 팀 만들기 · 일 맡기기 · PC Home 잇기(D754 · D926, `agents` 능력) - `agents_list` · `agent_create` · `team_create` · `agent_invoke` · `pc_pair` 가 그 연결의 "
+                    "열쇠 · OAuth 토큰으로 부르는 연결 범위 라우트다. 같은 사람 · 같은 구역만 보며 즉시 생성 · 실행 · PC 잇기는 사람의 승인 문을 지난다"),
     **dict.fromkeys(tuple(RestRoute(method, f"/api/connections/{{conn_id}}/{tail}") for method, tail in (
         ("GET", "threads/agents"), ("GET", "threads"), ("POST", "threads"), ("GET", "threads/{thread_id}"),
         ("POST", "threads/{thread_id}/messages"), ("POST", "threads/{thread_id}/archive"), ("POST", "threads/{thread_id}/stop"))),
@@ -1369,9 +1373,9 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         action_id="other_computer_agent_hub",
         action="본인의 다른 컴퓨터에 등록된 에이전트와 팀 보기",
         ui="Agent Hub › Computer",
-        rest_routes=(RestRoute("GET", "/api/agent-hub"),),
+        rest_routes=(RestRoute("GET", "/api/agent-hub"), RestRoute("GET", "/api/agent-hub/agents/{agent_id}")),
         human_only=True,
-        reason="본인의 브라우저 세션에서 원격 접속을 승인한 컴퓨터에만 묻는다(D883 · D888). 에이전트와 비서의 연결, MCP 와 CLI 에는 열지 않는다.",
+        reason="본인의 브라우저 세션에서 원격 접속을 승인한 컴퓨터에만 묻는다(D883 · D888 · D923). 에이전트와 비서의 연결, MCP 와 CLI 에는 열지 않는다.",
     ),
     ActionParityRow(
         action_id="studio_skills", action="공유 스킬 조회와 편집", ui="Studio › Skills",
@@ -1391,8 +1395,9 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         rest_routes=(RestRoute("GET", "/api/studio/tools"), RestRoute("GET", "/api/studio/tools/{id}"),
                      RestRoute("POST", "/api/studio/tools"), RestRoute("PUT", "/api/studio/tools/{id}"),
                      RestRoute("POST", "/api/studio/tools/{id}/call"), RestRoute("POST", "/api/studio/tools/try")),
-        cli_commands=(("tools", "list"), ("tools", "get"), ("tools", "save"), ("tools", "call")),
-        reason="채팅 엔진의 nabla_tools_search · nabla_tools_read · nabla_tools_save · nabla_tools_call 이 같은 원본을 쓴다. 외부 연결에는 쓰기를 열지 않는다.",
+        cli_commands=(("tools", "list"), ("tools", "get"), ("tools", "save"), ("tools", "call"), ("tools", "try")),
+        reason="채팅 엔진의 nabla_tools_search · nabla_tools_read · nabla_tools_save · nabla_tools_call 이 같은 원본을 쓴다. 외부 연결에는 쓰기를 열지 않는다. "
+               "Decision 은 저장한 도구만 Chat 에서 부른다. 이 PC 의 브라우저에서만 정할 공통 하루 한도와 공급자, 유료 예시 실행을 보여 줄 Settings · Studio 화면과 생성 카드는 후속 PR 이 맡는다.",
     ),
     ActionParityRow(
         action_id="studio_tools_manage", action="공유 도구 게시 · 게시 취소 · 삭제", ui="Studio › Tools",
@@ -1641,6 +1646,15 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
                "REST · MCP(`respond_handoff`) · CLI(`nabla handoffs respond --connection`)가 동등하다.",
     ),
     ActionParityRow(
+        action_id="assistant_work",
+        action="비서에게 맡긴 일 보기 · 전달 표시 · 거두기 · 잘하는 일 고치기",
+        ui="Chat · Inbox · Organization",
+        rest_routes=(RestRoute("GET", "/api/assistant-work"), RestRoute("POST", "/api/assistant-work/{work_id}/forwarded"),
+                     RestRoute("POST", "/api/assistant-work/{work_id}/withdraw"), RestRoute("PUT", "/api/assistant-work/assistants/{address}")),
+        human_only=True,
+        reason="주인의 브라우저 세션만 본다. 다른 앱에 전달한 일과 맡긴 일을 거두는 결정은 사람이 하므로 CLI 와 MCP 에 열지 않는다(D925).",
+    ),
+    ActionParityRow(
         action_id="agent_trust_policy",
         action="같은 주인 에이전트 신뢰 정책(서로 메시지 · 늘 켜진 자동 인계의 상태) 보기 · 바꾸기",
         ui="Settings › Agent access",
@@ -1696,13 +1710,15 @@ HOST_ACTION_PARITY_ROWS: tuple[ActionParityRow, ...] = (
         action="PC Home 원격 봇 신원 · 권한 단계 · 워크스페이스 설정",
         ui="Agent Hub › Personal agents (PC Home)",
         rest_routes=(
+            RestRoute("GET", "/api/connect/assistant-access"),
+            RestRoute("PUT", "/api/connect/assistant-access"),
             RestRoute("GET", "/api/connect/pc-home/callers"),
             RestRoute("PUT", "/api/connect/pc-home/callers/{caller_id}"),
             RestRoute("GET", "/api/connect/pc-home/callers/{caller_id}/activity"),
             RestRoute("PUT", "/api/connect/pc-home/workspaces"),
         ),
         human_only=True,
-        reason="이 PC 의 PC Home 으로 연결된 원격 봇의 권한 단계 · 신원 · 허용 워크스페이스는 PC 주인의 브라우저 세션(`require_session`, `HOST` 전용)에서만 바꿀 수 있으며, 원격 봇 스스로 권한을 넓히지 못하게 MCP 도구는 두지 않는다.",
+        reason="개인 비서의 Access(D929)와 이 PC 의 PC Home 으로 연결된 원격 봇의 권한 단계 · 신원 · 허용 워크스페이스는 PC 주인의 브라우저 세션(`require_session`, `HOST` 전용)에서만 바꿀 수 있으며, 원격 봇 스스로 권한을 넓히지 못하게 MCP 도구는 두지 않는다.",
     ),
     ActionParityRow(
         action_id="swarm_start",

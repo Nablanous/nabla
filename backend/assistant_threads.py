@@ -32,7 +32,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, TypeVar
 
-from backend import (atomic_io, audit, channel_calls, chat_engine, chat_engine_leads, chat_engine_teams, chat_engines, chat_operate, connection_reach, engine_threads,
+from backend import (assistant_work, atomic_io, audit, channel_calls, chat_engine, chat_engine_leads, chat_engine_teams, chat_engines, chat_operate, connection_reach, engine_threads,
                      filelock, network_mail, pa_confirmation, pa_questions, pc_home, read_scope, redact, roster, safepath, storage, task_conditions, tasks, text_clean)
 from backend.chat_engine import EngineError
 from backend.chat_engine_leads import team_agent_id
@@ -116,6 +116,7 @@ class Caller:
     bot: Optional[Mapping[str, str]] = None
     charges: tuple[project_rule.Charge, ...] = ()
     charge: Optional[project_rule.Charge] = None
+    work_scope: Optional[str] = None
 
     @property
     def key(self) -> str:
@@ -164,17 +165,17 @@ def local_caller(conn: dict[str, Any], bot: Optional[Mapping[str, str]] = None) 
 
 
 @read_scope.scoped
-def remote_caller(conn: dict[str, Any], who: Mapping[str, Any]) -> Caller:
+def remote_caller(conn: dict[str, Any], who: Mapping[str, Any], *, work_scope: Optional[str] = None) -> Caller:
     """PC Home 으로 온 봇(`pc_home_forward._speaker`) - 허락은 이 PC 의 PC Home 연결에 주인이 그 봇에 정한 범위를 얹은 것이고, 물을지는 이 PC 의 등록부가 말한다."""
     from backend import pc_home_callers
 
     if not _on(conn):
         raise tasks.Forbidden(NOT_ENABLED_THERE)
     policy = {"id": who["id"], "kind": "personal", "personal_assistant": True, "created_at": conn.get("created_at"),
-              **{key: who.get(key) for key in ("permission_tier", "full_access_expires_at", "full_access_scope")}}
+              **{key: who.get(key) for key in ("permission_tier", "full_access_expires_at", "full_access_scope", "assistant_access")}}
     return project_rule.in_charge(Caller(
-        id=who["id"], name=_label(who.get("name"), who["id"]), conn=pc_home_callers.scoped_pc_connection(conn, who), policy=policy, remote=True,
-        every_team=connection_reach.is_open(conn) and who.get("allowed_agents") is None, bot=who.get("bot")))
+        id=who["id"], name=_label(who.get("name"), who["id"]), conn=pc_home_callers.scoped_pc_connection(conn, who), policy=policy, remote=True, work_scope=work_scope,
+        every_team=(connection_reach.is_open(conn) or bool(pa_confirmation.assistant_access(who))) and who.get("allowed_agents") is None, bot=who.get("bot")))
 
 
 def _is_team(agent_id: str) -> bool:
@@ -194,7 +195,11 @@ def _allowed(caller: Caller) -> list[str]:
 def _for(caller: Caller, folder: Optional[str], *, own: bool, alone: bool) -> Caller:
     """이 폴더(이 PC 의 경로)의 일을 할 때의 호출자 - 맡은 프로젝트면 그 규칙(`project_managers.rule`)을 얹는다. `own` 은 이 비서가 여는(연) 스레드인가, `alone` 은 주인의 폴더를 건드리지 않는
     일(계획만이거나 제 worktree)인가다."""
-    return project_rule.under(caller, _place(folder), own=own, alone=alone) if caller.charges and folder else caller
+    if not caller.charges or not folder:
+        return caller
+    scoped = project_rule.under(caller, _place(folder), own=own, alone=alone)
+    # 명시한 Access 는 먼저 묻기도 그대로 지킨다. 프로젝트 담당자에게 준 예외로 바꾸지 않는다.
+    return replace(scoped, policy=caller.policy) if pa_confirmation.assistant_access(caller.policy) else scoped
 
 
 # ── 기록 ──────────────────────────────────────────────────────────────────────
@@ -509,6 +514,7 @@ class Plan:
     worktree: bool
     model: Optional[str]
     effort: Optional[str]
+    modes: tuple[str, str]
 
 
 def _targets(agent_ids: list[str]) -> dict[str, tuple[Optional[engine_threads.Target], Optional[dict[str, str]]]]:
@@ -535,7 +541,16 @@ def _plan(caller: Caller, want: Mapping[str, Any], folder: Optional[str]) -> Pla
     target, refusal = _targets([agent_id])[agent_id]
     if target is None:
         raise tasks.StartRefused(503, SIGN_IN_PENDING) if _unchecked(refusal) else tasks.Conflict(refusal["message"])
-    if target.ceiling is not None and engine_threads.above(engine_threads.modes_for(permission), (target.ceiling, "default")):
+    modes = engine_threads.modes_for(permission)
+    if permission == "edits" and pa_confirmation.assistant_access(caller.policy):
+        # 기본 에이전트는 명령마다 멈추지 않는다. 저장한 에이전트와 팀 리더의 상한, 명시한 계획 전용 요청은 그대로다.
+        if target.kind == "basic":
+            modes = engine_threads.modes_for("full")
+        elif target.ceiling == "approval-required":
+            modes = engine_threads.modes_for("plan")
+        elif target.ceiling:
+            modes = (target.ceiling, "default")
+    if target.ceiling is not None and engine_threads.above(modes, (target.ceiling, "default")):
         raise tasks.Forbidden(f"{target.name} may not edit files. Use permission plan")
     model, effort = want["model"], want["effort"]
     if target.kind == "basic":
@@ -550,7 +565,7 @@ def _plan(caller: Caller, want: Mapping[str, Any], folder: Optional[str]) -> Pla
         if want["worktree"]:
             raise tasks.Invalid(NOT_GIT)
         worktree = False
-    return Plan(target=target, folder=folder, model=model, effort=effort, worktree=worktree)
+    return Plan(target=target, folder=folder, model=model, effort=effort, worktree=worktree, modes=modes)
 
 
 def _in_git(folder: str) -> bool:
@@ -625,7 +640,8 @@ def start(caller: Caller, body: Any) -> dict[str, Any]:
             raise tasks.Invalid(f"{key} must be a short text that is not empty")
     team = body.get("team_id")
     want = {"agent_id": body.get("agent_id") or (team if team.startswith(READY) else team_agent_id(team)), "workspace": tasks.parse_workspace_ref(body.get("workspace")),
-            "permission": body.get("permission") or chat_operate.DEFAULT_PERMISSION, "worktree": body.get("worktree"),
+            "permission": body.get("permission") or ("edits" if pa_confirmation.assistant_access(caller.policy) else chat_operate.DEFAULT_PERMISSION),
+            "worktree": body.get("worktree"),
             "model": body.get("model"), "effort": body.get("effort"),
             "title": text_clean.one_line(body.get("title") or text.splitlines()[0], TITLE_CHARS) or engine_threads.DEFAULT_TITLE}
     thread_id = engine_threads.derived_uuid(f"assistant:{caller.key}:{caller.since}:{request_id}:thread")
@@ -647,17 +663,18 @@ def start(caller: Caller, body: Any) -> dict[str, Any]:
     _room(caller)
     model, titled = plan.model or verdict["model"], bool(body.get("title"))
     execution = pa_confirmation.format_execution({"agent": team or want["agent_id"], "model": model, "effort": plan.effort})
+    access = _permission({"runtimeMode": plan.modes[0], "interactionMode": plan.modes[1]})
     answer = pa_confirmation.enforce_pa_gate(
-        caller.policy, tool="thread_start", args_for_hash={**want, "message": text, "worktree": plan.worktree}, execution=execution,
+        caller.policy, tool="thread_start", args_for_hash={**want, "message": text, "worktree": plan.worktree, "modes": list(plan.modes)}, execution=execution,
         confirmation_id=body.get("confirmation_id"), agent_id=want["agent_id"], workspace_ref=want["workspace"], request_id=request_id,
         question=pa_questions.thread(want["title"] if titled else None, text, _who(_is_team(want["agent_id"]), plan.target.name, execution),
                                      want["workspace"],
-                                     "worktree" if want["permission"] == "edits" and plan.worktree else want["permission"]))
+                                     "worktree" if access == "edits" and plan.worktree else access))
     # `asked` 는 비서가 적은 그대로다 - 제 모델이 없는 에이전트에 엔진이 고른 모델을 비서가 고른 것으로 다시 재지 않는다(`_hand_over`)
-    opened = {**want, "request_id": request_id, "agent_name": plan.target.name, "folder": plan.folder, "worktree": plan.worktree,
+    opened = {**want, "modes": list(plan.modes), "request_id": request_id, "agent_name": plan.target.name, "folder": plan.folder, "worktree": plan.worktree,
               "model": model, "effort": plan.effort, "asked": {"model": want["model"], "effort": want["effort"]}, "titled": titled}
     created = _submit(caller, thread_id, request_id, act="start", digest=digest, text=text, opened=opened, answered=answer["mode"],
-                      confirmed=_yes(caller, verdict["instanceId"], model, plan.effort, engine_threads.modes_for(want["permission"])))
+                      confirmed=_yes(caller, verdict["instanceId"], model, plan.effort, plan.modes))
     return {**get(caller, thread_id), "created": created}
 
 
@@ -691,6 +708,8 @@ def _who(team: bool, name: str, execution: Mapping[str, Any]) -> str | pa_questi
 def send(caller: Caller, thread_id: Any, body: Any) -> dict[str, Any]:
     """`thread_send` — 스레드에 말 하나. 쉬는 스레드는 차례를 시작하고 도는 스레드는 지금 차례에서 읽거나 다음 차례로 기다린다."""
     body = chat_operate._only(body, ("request_id", "message", "confirmation_id", "human_confirmed"), ("request_id", "message"))
+    if assistant_work.addressed(thread_id):
+        return assistant_work.reply(caller, thread_id, body["message"], chat_operate._request_id(body["request_id"]))
     if channel_calls.addressed(thread_id):
         return channel_calls.reply(caller.key, thread_id, message=body["message"], request_id=chat_operate._request_id(body["request_id"]), bot=(caller.bot or {}).get("id"))
     thread_id = _thread_id(thread_id)
@@ -743,6 +762,8 @@ def edits(caller: Caller) -> bool:
 
 def _outside(caller: Caller, seat: Seat) -> bool:
     """스레드의 접근이 연결의 상한보다 넓은가."""
+    if edits(caller) and pa_confirmation.assistant_access(caller.policy):
+        return False
     return engine_threads.above(seat.modes, engine_threads.modes_for(_limit(caller)))
 
 
@@ -855,7 +876,9 @@ def _hand_over(caller: Caller, thread_id: str, entry: Mapping[str, Any], ask: Ma
         if ((plan.model or want["model"], plan.effort) != (want["model"], want["effort"])
                 or not (agreed or _unasked(caller, "thread_start", want["agent_id"], want["workspace"]))):
             raise tasks.Conflict(CHANGED)
-        modes = engine_threads.modes_for(want["permission"])
+        modes = plan.modes
+        if list(modes) != want.get("modes", list(engine_threads.modes_for(want["permission"]))):
+            raise tasks.Conflict(CHANGED)
         place = {"path": plan.folder, "strategy": "worktree" if plan.worktree else "root"} if plan.folder else {"scratch": True}
         made = engine_threads.person_thread(
             thread_id=thread_id, command=_command(thread_id, "create", want["request_id"]), message_id=None, target=plan.target,
@@ -1012,6 +1035,8 @@ def open_rows(caller: Caller, charge: Optional[project_rule.Charge] = None) -> t
 
 def get(caller: Caller, thread_id: Any, *, after: Optional[int] = None) -> dict[str, Any]:
     """`thread_get` — 상태, 이 호출자의 요청, 마지막 차례들의 답. `after` 를 주면 그 자리 다음의 대화도 싣는다(0 은 처음부터)."""
+    if assistant_work.addressed(thread_id):
+        return assistant_work.read(caller, thread_id)
     if channel_calls.addressed(thread_id):
         return channel_calls.read(caller.key, thread_id)
     thread_id = _thread_id(thread_id)
@@ -1045,14 +1070,31 @@ def stop(caller: Caller, thread_id: Any) -> dict[str, Any]:
         seat = _find(caller, thread_id, entry)
         if not seat.own and not withdrawn:
             raise tasks.Forbidden(NOT_YOURS)
-        running = seat.row.get("activeRunId")
-        if seat.own and running:
-            started = {ask.get("run") for ask in entry["asks"].values() if ask.get("delivery") != "steered"}
-            if running not in started:
-                raise tasks.Conflict(NOT_YOUR_TURN)
-            engine_threads.stop_thread(thread_id, command=_command(thread_id, "stop", uuid.uuid4().hex), reason=f"Stopped by {caller.name}")
-            _note(caller, "assistant_thread_stopped", "A connection stopped its turn in a coding thread", thread_id)
+        if seat.own:
+            _stop_own_turn(caller, thread_id, entry, seat.row.get("activeRunId"))
     return _view(caller, thread_id)
+
+
+def _stop_own_turn(caller: Caller, thread_id: str, entry: Optional[Mapping[str, Any]], running: Any) -> None:
+    """도는 차례가 이 호출자의 말로 시작했을 때만 멈춘다. 확인한 차례를 엔진에 함께 말하므로, 그사이 사람의 차례가 시작했으면 엔진이 거절하고 누구의
+    차례인지 한 번 더 본다."""
+    for last in (False, True):
+        if not running:
+            return
+        started = {ask.get("run") for ask in (entry or {"asks": {}})["asks"].values() if ask.get("delivery") != "steered"}
+        if running not in started:
+            raise tasks.Conflict(NOT_YOUR_TURN)
+        try:
+            engine_threads.stop_thread(thread_id, run_id=running, command=_command(thread_id, "stop", uuid.uuid4().hex),
+                                       reason=f"Stopped by {caller.name}")
+        except EngineError as exc:
+            if last or exc.code != "thread_not_interruptible":
+                raise
+            entry = sync(caller, thread_id)
+            running = _find(caller, thread_id, entry).row.get("activeRunId")
+            continue
+        _note(caller, "assistant_thread_stopped", "A connection stopped its turn in a coding thread", thread_id)
+        return
 
 
 def _withdraw(caller: Caller, thread_id: str, entry: Optional[Mapping[str, Any]]) -> bool:
@@ -1080,6 +1122,8 @@ def serve(caller: Caller, op: str, args: Mapping[str, Any], *, recheck: Optional
         return send(caller, thread_id, args.get("body"))
     if op == "thread_archive":
         return archive(caller, thread_id, archived=args.get("archived") is not False)
+    if op == "thread_stop":
+        return stop(caller, thread_id)
     if op.startswith("project_"):
         from backend.project_managers import desk
 
@@ -1123,7 +1167,7 @@ async def get_waiting(load: Callable[[], Caller], thread_id: Any, *, after: Opti
         before = _pulse(caller, _thread_id(thread_id)) if pulse else None        # 읽기보다 먼저 - 그 사이의 변화를 놓치지 않는다
         return before, _reach(caller), get(caller, thread_id, after=after)
 
-    if channel_calls.addressed(thread_id):                       # 채널에는 기다릴 차례가 없다
+    if channel_calls.addressed(thread_id) or assistant_work.addressed(thread_id):
         view = await asyncio.to_thread(call, lambda: get(load(), thread_id))
         await still_there()
         return view

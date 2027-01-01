@@ -226,11 +226,13 @@ def test_the_system_browser_opens_only_from_the_web_tab_menu_and_the_sign_in_bri
     assert calls == [
         ("agent-signin.js", "await openExternal(target)"),
         ("app-signin.js", "await openExternal(target)"),
+        ("billing-link.js", "await openExternal(target)"),
         ("browser/tabs.js", "shell.openExternal(url).catch(() => {})"),
         ("main.js", "...(MAC ? { openPage: releasePage(id, (url) => shell.openExternal(url)) } : {}),"),
         ("main.js", "openExternal: (url) => shell.openExternal(url), log })"),
         ("main.js", "openExternal: (url) => shell.openExternal(url), log })"),
         ("main.js", "createUpgradeLinkBridge({ ipcMain, isAppSender, openExternal: (url) => shell.openExternal(url), log })"),
+        ("main.js", "createBillingLinkBridge({ ipcMain, isAppSender, openExternal: (url) => shell.openExternal(url), log })"),
         ("main.js", "createAgentSignInBridge({ ipcMain, isAppSender, openExternal: (url) => shell.openExternal(url), log })"),
         ("main.js", "createAppSignInBridge({ ipcMain, isAppSender, getAppOrigin: () => appOrigin, openExternal: (url) => shell.openExternal(url), log })"),
         ("plan-signin.js", "await openExternal(target)"),
@@ -253,6 +255,14 @@ def test_the_system_browser_opens_only_from_the_web_tab_menu_and_the_sign_in_bri
     assert "require(" not in upgrade and "UPGRADE_URL" not in upgrade.split("log.warn(", 1)[1].split("\n", 1)[0], \
         "순수 모듈이고 로그에 주소를 싣지 않는다"
     assert MAIN.count("createUpgradeLinkBridge(") == 1 and "require('./upgrade-link')" in MAIN
+    billing = (SRC / "billing-link.js").read_text(encoding="utf-8")
+    billing_bridge = billing.split("function createBillingLinkBridge(", 1)[1]
+    assert "claude: 'https://claude.ai/settings/billing'" in billing
+    assert "if (!isAppSender(event)) throw new Error('not allowed')" in billing_bridge
+    assert billing_bridge.index("const target = billingUrl(payload.vendor)") < billing_bridge.index("if (!target) return { ok: false, error: 'vendor' }") \
+        < billing_bridge.index("await openExternal(target)")
+    assert "require(" not in billing and "target" not in billing.split("log.warn(", 1)[1].split("\n", 1)[0]
+    assert MAIN.count("createBillingLinkBridge(") == 1 and "require('./billing-link')" in MAIN
     plan = (SRC / "plan-signin.js").read_text(encoding="utf-8")
     plan_bridge = plan.split("function createPlanSignInBridge(", 1)[1]
     assert "if (!isAppSender(event)) throw new Error('not allowed')" in plan_bridge

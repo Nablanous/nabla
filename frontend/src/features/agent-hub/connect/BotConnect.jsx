@@ -7,13 +7,16 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../../api.js'
 import ActivityIndicator from '../../../components/ActivityIndicator.jsx'
 import StateWord from '../../../components/StateWord.jsx'
+import { assistantCheckState } from '../../../lib/assistantChecks.js'
 import { errorText } from '../../../lib/errorText.js'
 import { fmtClock, relTime } from '../../../lib/format.js'
+import { lastAnswer } from '../../../lib/lastAnswers.js'
 import { intervalWhileVisible } from '../../../lib/visiblePoll.js'
 import { IconCheck, IconCopy } from '../../../components/icons.jsx'
 import McpOAuthConnect from '../../../components/mcp/McpOAuthConnect.jsx'
 import { isConfiguredMcpUrl, quickAppForBot, resolveMcpUrl } from '../../../components/mcp/mcpApps.js'
-import { connectPhase, contactWord } from '../personalServices.js'
+import { ConnectCheckStep } from '../PersonalChecks.jsx'
+import { checkDataOf, connectPhase, contactWord } from '../personalServices.js'
 import { ConnectLogo, ConnectModal, CopyField } from './ConnectParts.jsx'
 import { botIdFrom, botIdProblem, connectionClash } from './connectModel.js'
 
@@ -24,10 +27,11 @@ function BotLogo({ row, size = 28 }) {
 
 export { BotLogo }
 
-/** 봇 하나의 OAuth 연결 - 주 단추 하나 · 그 봇에서 할 일 두세 줄 · 첫 호출 확인 · 손으로 복사하는 칸(접힘) */
-export function BotOAuth({ row, remote, contactAt = null, onCheck = null }) {
+/** 봇 하나의 OAuth 연결 - 주 단추 하나 · 그 봇에서 할 일 두세 줄 · 첫 호출과 정기 확인 · 손으로 복사하는 칸(접힘) */
+export function BotOAuth({ row, remote, contactAt = null, check = null, onCheck = null }) {
   const configured = isConfiguredMcpUrl(remote)
   const custom = row.id === 'other'
+  const isNamedService = !custom && !String(row.id).startsWith('conn:')
   const [started, setStarted] = useState(false)
   const pollingRef = useRef(false)
   const checkRef = useRef(onCheck)
@@ -38,14 +42,28 @@ export function BotOAuth({ row, remote, contactAt = null, onCheck = null }) {
     lastContactAt: contactAt,
     started,
   })
+  // ConnectSettings 가 이미 읽어 둔 연결 · PC Home 호출자 답에서 정기 확인 칸을 읽는다(추가 요청 없음)
+  const cached = check ? null : lastAnswer('connections')
+  const cachedLive = cached ? {
+    checks: cached.body?.checks && typeof cached.body.checks === 'object' ? cached.body.checks : null,
+    pcHomeCallers: Array.isArray(cached.callers) ? cached.callers : [],
+  } : null
+  const rawCheck = check || (cachedLive ? checkDataOf({
+    row: row.connection ? { connection: row.connection } : null,
+    service: isNamedService ? { id: row.id, connection: row.connection } : null,
+    live: cachedLive,
+    matchService: isNamedService,
+  }) : null)
+  const checkState = assistantCheckState(rawCheck ? { ...rawCheck, lastContactAt: rawCheck.lastContactAt || contactAt } : null)
+  const shouldPoll = phase === 'waiting' || (phase === 'connected' && checkState.needsSetup)
   useEffect(() => {
-    if (phase !== 'waiting' || !checkRef.current) return undefined
+    if (!shouldPoll || !checkRef.current) return undefined
     return intervalWhileVisible(() => {
       if (pollingRef.current) return
       pollingRef.current = true
       Promise.resolve(checkRef.current()).catch(() => {}).finally(() => { pollingRef.current = false })
     }, 3000)
-  }, [phase, row.id])
+  }, [shouldPoll, row.id])
   return (
     <div className="space-y-3">
       {phase === 'waiting' && (
@@ -54,9 +72,12 @@ export function BotOAuth({ row, remote, contactAt = null, onCheck = null }) {
         </div>
       )}
       {phase === 'connected' && (
-        <div className="rounded-md border border-line bg-panel2 px-3 py-2 flex items-center justify-between gap-2" data-testid="bot-verified" role="status">
-          <StateWord tone="ok" className="text-xs">Connected</StateWord>
-          <span className="text-xs text-mut" title={fmtClock(contactAt)}>{contactWord(contactAt)}</span>
+        <div className="rounded-md border border-line bg-panel2 px-3 py-2 space-y-2" data-testid="bot-verified" role="status">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <StateWord tone="ok" className="text-xs">Connected</StateWord>
+            <span className="text-xs text-mut" title={fmtClock(contactAt)}>{contactWord(contactAt)}</span>
+          </div>
+          <ConnectCheckStep check={checkState} serviceId={row.id} testIdPrefix="bot-check" />
         </div>
       )}
       {/* 덧말은 이 PC 가 게이트웨이일 때만이다 - 호스팅 주소의 Google 로그인은 단계가 말한다(PersonalConnect 와 같은 규칙) */}

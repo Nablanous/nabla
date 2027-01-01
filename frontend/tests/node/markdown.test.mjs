@@ -51,6 +51,23 @@ async function open(t, chunk, text = TEXT) {
   return page
 }
 
+test('emphasis closes before Korean particles without changing English or code', async (t) => {
+  const page = await open(t, {}, [
+    '**"네가 해"**라고만 하세요', '**“네가 해”**라고만', '**저장(Save)**을 누르세요',
+    '**끝났습니다.**라고 나옵니다', '**`코드`**를 봅니다', '**[링크](https://a.b)**를', '*"기울임"*은',
+    '**Save.**then', '```\n**저장(Save)**을\n```',
+  ].join('\n\n'))
+  await page.locator('pre').waitFor()
+  assert.deepEqual(await page.locator('strong').allTextContents(), [
+    '"네가 해"', '“네가 해”', '저장(Save)', '끝났습니다.', '코드', '링크',
+  ])
+  assert.equal(await page.locator('strong code').textContent(), '코드')
+  assert.equal(await page.locator('strong a').getAttribute('href'), 'https://a.b')
+  assert.equal(await page.locator('em').textContent(), '"기울임"')
+  assert.equal(await page.locator('p').last().textContent(), '**Save.**then')
+  assert.equal(await page.locator('pre').textContent(), '**저장(Save)**을\n')
+})
+
 describe('Markdown math while KaTeX loads', () => {
   test('a placeholder stands where the formula goes until KaTeX arrives', async (t) => {
     let release = null

@@ -21,3 +21,14 @@ export function newsText(report) {
   if (lead === title) return { title, body: body.slice(first.length).trim() }
   return { title: nameOnly(report) || lead.startsWith(title.replace(/…$/, '')) ? '' : title, body }
 }
+
+/** 연 보고가 최근 목록에서 빠졌으면 서버의 _newest_first 와 같은 순서로 앞선 보고만 고른다. */
+export function earlierReports(reports, report) {
+  const index = reports.findIndex((row) => row.id === report.id)
+  if (index >= 0) return reports.slice(index + 1)
+  const received = report.received_at || ''
+  return reports.filter((row) => {
+    const at = row.received_at || ''
+    return at < received || (at === received && row.id < report.id)
+  })
+}

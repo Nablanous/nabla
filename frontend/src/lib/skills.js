@@ -109,3 +109,23 @@ export const isToolFile = (skill) => String(skill?.name || '').startsWith('studi
 
 /** 스킬 목록 — 도구의 파일을 뺀 도서관. 아직 읽지 못했으면 null 그대로다. */
 export const onlySkills = (skills) => skills && skills.filter((skill) => !isToolFile(skill))
+
+// backend/frontmatter.py 의 MAX_HEAD_LINES 와 같다 — 첫 줄 `---` 뒤 64줄 안에 닫는 `---` 가 있어야 머리다
+const MAX_HEAD_LINES = 64
+
+/** 세 절이 없는 스킬 상세의 본문(Markdown) — 파일 머리가 있을 때만 첫 머리 하나를 빼고, 본문이 비면 '' 을 돌려준다.
+ *  `no_head` 까닭이 있으면 첫 `---` 도 본문의 가로줄이므로 그대로 둔다. 편집기와 서버 응답은 원문 전체를 그대로 쓴다. */
+export function skillBody(skill) {
+  const raw = typeof skill?.content === 'string' ? skill.content : ''
+  const text = raw.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n')
+  if (!text.trim()) return ''
+  if ((skill?.reasons || []).includes('no_head')) return text.replace(/^(?:[ \t]*\n)+/, '').trimEnd()
+  const lines = text.split('\n')
+  if (lines[0] === '---') {
+    const limit = Math.min(lines.length, MAX_HEAD_LINES + 2)
+    for (let i = 1; i < limit; i++) {
+      if (lines[i] === '---') return lines.slice(i + 1).join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd()
+    }
+  }
+  return text.replace(/^(?:[ \t]*\n)+/, '').trimEnd()
+}

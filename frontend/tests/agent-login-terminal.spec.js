@@ -25,12 +25,28 @@ async function openHub(page, loginOpts = {}) {
   world.release = async (loggedIn, pick = () => true) => {
     const chosen = world.held.filter((h, i) => pick(h, i))
     world.held = world.held.filter((h) => !chosen.includes(h))
-    for (const { route, id } of chosen) await route.fulfill({ json: statusBody(id, loggedIn && id === 'signed-out') }).catch(() => {})
+    for (const h of chosen) {
+      if (h.bulk) {
+        const statuses = Object.fromEntries(h.ids.map((id) => [id, statusBody(id, loggedIn && id === 'signed-out')]))
+        await h.route.fulfill({ json: { statuses, missing: [], failed: [] } }).catch(() => {})
+      } else {
+        await h.route.fulfill({ json: statusBody(h.id, loggedIn && h.id === 'signed-out') }).catch(() => {})
+      }
+    }
     return chosen.length
   }
   // 카드의 `Open browser` 가 여는 주소를 센다 - 시험은 실제 창을 띄우지 않는다
   await page.addInitScript(() => { window.__opened = []; window.open = (...args) => { window.__opened.push(args); return null } })
   await stubAgentsTab(page, { roster: ROSTER })
+  await page.route('**/api/registry/roster/statuses*', (r) => {
+    const url = new URL(r.request().url())
+    const ids = (url.searchParams.get('ids') || '').split(',').filter(Boolean)
+    for (const id of ids) world.reads.push({ id, fresh: null })
+    if (world.hold && world.hold(null)) { world.held.push({ route: r, bulk: true, ids, id: ids[0], fresh: null }); return undefined }
+    const said = typeof world.plainSays === 'boolean' ? world.plainSays : world.signedIn
+    const statuses = Object.fromEntries(ids.map((id) => [id, statusBody(id, id === 'signed-out' && said)]))
+    return r.fulfill({ json: { statuses, missing: [], failed: [] } })
+  })
   await page.route('**/api/registry/roster/*/status*', (r) => {
     const url = new URL(r.request().url())
     const id = url.pathname.split('/').at(-2)
@@ -211,6 +227,7 @@ for (const order of ['before', 'after']) {
     for (const [loggedIn, fresh] of answers) {
       const answered = page.waitForResponse((response) => {
         const url = new URL(response.url())
+        if (fresh === '0' && url.pathname.endsWith('/registry/roster/statuses')) return true
         return url.pathname.endsWith('/signed-out/status') && (url.searchParams.get('fresh') === '1' ? '1' : '0') === fresh
       })
       expect(await world.release(loggedIn, (h) => (h.fresh === '1' ? '1' : '0') === fresh)).toBeGreaterThan(0)

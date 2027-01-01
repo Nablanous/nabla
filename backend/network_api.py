@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
-from backend import channel_calls, network_mail, tasks
+from backend import api_auth, assistant_work, channel_calls, network_mail, tasks
 
 POLL_SECONDS = 0.5           # 기다리는 동안 자격 · 연결을 다시 재는 틱
 READ_FLOOR_SECONDS = 2.0     # 깨움 없이도 메일함을 다시 읽는 바닥 주기(D741) - 같은 프로세스의 새 메일은 `network_mail.ring` 이 곧바로 깨운다
@@ -182,3 +182,35 @@ async def chat_network_thread(sid: str, with_addr: Optional[str] = Query(None, a
         return await asyncio.to_thread(network_mail.thread, sid, with_addr)
     except tasks.TaskError as exc:
         raise _http(exc) from None
+
+
+# 맡긴 일의 본문과 사람이 누르는 단추(D925). 계정 세션, 연결 열쇠, API 토큰에는 열지 않는다.
+def _owner_work(action: Any, *args: Any):
+    try:
+        return action(*args)
+    except tasks.TaskError as exc:
+        raise _http(exc) from None
+
+
+@router.get("/assistant-work")
+def assistant_work_list(request: Request, thread_id: Optional[str] = None, assistant: Optional[str] = None):
+    api_auth.require_session(request)
+    return _owner_work(assistant_work.overview, thread_id, assistant)
+
+
+@router.post("/assistant-work/{work_id}/forwarded")
+def assistant_work_forwarded(request: Request, work_id: str):
+    api_auth.require_session(request)
+    return _owner_work(assistant_work.mark, work_id, "forwarded")
+
+
+@router.post("/assistant-work/{work_id}/withdraw")
+def assistant_work_withdraw(request: Request, work_id: str):
+    api_auth.require_session(request)
+    return _owner_work(assistant_work.mark, work_id, "withdrawn")
+
+
+@router.put("/assistant-work/assistants/{address}")
+def assistant_work_strengths(request: Request, address: str, body: Any = Body(None)):
+    api_auth.require_session(request)
+    return _owner_work(assistant_work.describe, address, body)

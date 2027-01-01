@@ -1,8 +1,7 @@
 """채팅 엔진과 외부 MCP 연결이 Nabla Routine 을 만들고 고칠 때 함께 쓰는 정규화 · 저장 길.
 
 실제 검증과 원자적 파일 쓰기는 `backend.automations.authoring` 한 곳만 쓴다.
-- 새로 만든 Routine 은 언제나 `enabled=False` 로 `registry/automations/<id>.json` 에 저장되어 Routines 탭에 곧바로 보이고,
-  켜기(`PUT /api/automations/routines/{ident}/enabled`)는 사람의 문(`require_human`)을 그대로 유지한다.
+- 새 Access 를 고른 개인 비서의 일반 Routine 만 시작 전에 확인하고 켠다. 그 밖의 제안은 꺼진 채로 저장한다(D929).
 - 고치기는 기존 `origin` 을 그대로 두고, 넘긴 칸만 부분 병합한다. Chat 의 `turnOff` 는 바로 끈다. 하는 일을 바꾼 것도 꺼진다 -
   웹도 없는 읽기 전용 보고서만 켜 둔 채다. 시간 제한을 늘리면 그 보고서도 꺼진다(D823, `authoring.outgrows_consent`).
 - 이 모듈은 FastAPI 와 MCP 전송을 모른다.
@@ -67,9 +66,9 @@ _MULTI_DASH = re.compile(r"-{2,}")
 _CREATE_FIELDS = frozenset({
     "id", "name", "description", "task", "cron", "everyMinutes", "every_minutes", "onceAt", "once_at", "triggerKind", "trigger_kind",
     "timezone", "missed", "agentId", "agent_id", "teamId", "team_id", "squadId", "squad_id", "mode", "projectId", "project_id",
-    "notify", "network", "limits", "runsIn", "runs_in", "webhook", *chat_runs.FIELDS,
+    "notify", "network", "condition", "limits", "runsIn", "runs_in", "webhook", *chat_runs.FIELDS,
 })
-_UPDATE_FIELDS = _CREATE_FIELDS - {"id"}
+_UPDATE_FIELDS = (_CREATE_FIELDS - {"id"}) | {"remove_condition"}
 _LIMIT_KEY_MAP = {
     "dailyRuns": "daily_runs",
     "daily_runs": "daily_runs",
@@ -335,7 +334,7 @@ def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str
         raise RoutineAuthoringError(
             422,
             "invalid_request",
-            "Agent-created routines are always saved paused; the user turns them on in Nabla Routines.",
+            "Omit enabled. Nabla follows the access chosen by your user.",
         )
     unknown = sorted(set(payload) - _CREATE_FIELDS)
     if unknown:
@@ -388,6 +387,8 @@ def build_create_proposal(payload: dict[str, Any], *, caller_agent: Optional[str
         doc["description"] = payload["description"]
     if payload.get("notify") is not None:
         doc["notify"] = _normalize_notify(payload["notify"])
+    if "condition" in payload:
+        doc["condition"] = payload["condition"]
     if payload.get("network") is not None:
         doc["network"] = payload["network"]
     if payload.get("limits") is not None:
@@ -472,6 +473,14 @@ def build_update_proposal(current: dict[str, Any], patch: dict[str, Any], *, for
 
     if "notify" in patch and patch["notify"] is not None:
         doc["notify"] = _normalize_notify(patch["notify"])
+    if "remove_condition" in patch and type(patch["remove_condition"]) is not bool:
+        raise RoutineAuthoringError(422, "invalid_request", "Use true or false for remove_condition")
+    if patch.get("remove_condition"):
+        if "condition" in patch:
+            raise RoutineAuthoringError(422, "invalid_request", "Remove or replace the condition separately")
+        doc.pop("condition", None)
+    if "condition" in patch:
+        doc["condition"] = patch["condition"]
     if "network" in patch and patch["network"] is not None:
         doc["network"] = patch["network"]
     limits = _normalize_limits(patch["limits"]) if patch.get("limits") is not None else {}
@@ -496,8 +505,9 @@ def create_routine(
     by: str,
     caller_agent: Optional[str] = None,
     now: Optional[datetime] = None,
+    before_start: Optional[Callable[[dict[str, Any]], bool]] = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """제안을 검증하고 꺼진 채(`enabled=False`) 저장한다 → (저장된 정의, 경고 목록)."""
+    """제안을 검증하고, 시작할 때만 확인을 거쳐 저장한다 → (저장된 정의, 경고 목록)."""
     now = now or authoring.clock()
     proposal = build_create_proposal(payload, caller_agent=caller_agent)
     doc, errors, warnings = authoring.validate(proposal, now=now)
@@ -509,7 +519,8 @@ def create_routine(
                 hint = "Eligible agents: " + ", ".join(agents[:12])
         raise RoutineAuthoringError(422, "invalid_request", " ".join(errors), hint=hint)
     try:
-        saved = authoring.create(doc, origin=origin, by=by, now=now)
+        start = before_start is not None and before_start(doc)
+        saved = authoring.create(doc, origin=origin, by=by, now=now, start=start)
     except ValueError as exc:
         msg = str(exc)
         status = 409 if "already exists" in msg else 422
@@ -642,6 +653,8 @@ def state_summary(st: dict[str, Any]) -> tuple[Optional[str], Optional[str], Opt
     completion = st.get("completion") if isinstance(st.get("completion"), dict) else {}
     if isinstance(st.get("active"), str) and st["active"]:
         status: Any = "running"
+    elif (st.get("decision") or {}).get("status") == "waiting":
+        status = "waiting"
     elif isinstance(st.get("blocked"), str) and st["blocked"]:
         status = "blocked"
     else:
@@ -704,6 +717,7 @@ def format_detail(
         "task": redact(task.get("template"), authoring.TASK_MAX),
         "notify": str(notify.get("when") or "changed"),
         "network": row.get("network") is True,
+        **({"condition": row["condition"]} if row.get("condition") else {}),
         "limits": limit if camel else {key: value for key, value in limit.items() if value is not None},
         "last_status": last_status,
         "last_run_at": last_run_at,

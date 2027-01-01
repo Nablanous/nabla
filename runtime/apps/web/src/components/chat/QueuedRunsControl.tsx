@@ -27,7 +27,16 @@ import {
   XIcon,
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
-import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { useAssetUrls } from "../../assets/assetUrls";
@@ -45,6 +54,7 @@ import { cn } from "~/lib/utils";
 import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { TimestampFormat } from "@nabla-engine/contracts/settings";
+import { ComposerBanner } from "./ComposerBanner";
 import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
@@ -78,6 +88,22 @@ function queuedImageResources(projection: ThreadQueueProjection | undefined) {
   );
 }
 
+function QueuedRow({
+  pending,
+  editing,
+  ...props
+}: ComponentPropsWithoutRef<"li"> & { readonly pending: boolean; readonly editing: boolean }) {
+  const row = useRef<HTMLLIElement>(null);
+  const wasPending = useRef(false);
+  // oxlint-disable-next-line engine/no-unreasoned-state-sync -- The list's scroll position lives in the DOM.
+  useLayoutEffect(() => {
+    // The timestamp can wrap the controls onto another line when Saving disappears.
+    if (pending || wasPending.current || editing) row.current?.scrollIntoView({ block: "nearest" });
+    wasPending.current = pending;
+  }, [pending, editing]);
+  return <li {...props} ref={row} />;
+}
+
 export function QueuedRunsControl({
   ref,
   ...props
@@ -91,7 +117,7 @@ export function QueuedRunsControl({
     Pick<ChatMessage, "id" | "inputIntent" | "text" | "attachments">
   >;
   readonly editingRunId: RunId | null;
-  /** Set while something else holds the composer, such as an open question. */
+  /** Set while something else holds the composer, such as an open question or another edit. */
   readonly editBlockedReason: string | null;
   readonly onEditQueuedRun: (request: EditQueuedRunRequest) => void;
   readonly onCancelEdit: () => void;
@@ -145,9 +171,11 @@ export function QueuedRunsControl({
   const optimisticQueued = props.optimisticMessages.filter(
     (message) => message.inputIntent === "queued_turn" && !acknowledgedMessageIds.has(message.id),
   );
+  const savingMessageIds = new Set(optimisticQueued.map((message) => message.id));
   const items = [
     ...queued.map(({ run, text, attachments, context, message }, serverIndex) => ({
-      key: run.id,
+      // A saved message keeps its row. Its run can arrive first, while the Saving row still shows.
+      key: insideNabla && !savingMessageIds.has(run.userMessageId) ? run.userMessageId : run.id,
       message,
       runId: run.id,
       messageId: run.userMessageId,
@@ -270,6 +298,155 @@ export function QueuedRunsControl({
   const collapsible = items.length > QUEUE_VISIBLE_ROWS;
   const visibleItems = collapsible && !showAll ? items.slice(0, QUEUE_VISIBLE_ROWS - 1) : items;
 
+  const queueList = (
+    <ol
+      className={
+        insideNabla ? "flex flex-col divide-y divide-border/70" : "flex flex-col items-end gap-3"
+      }
+      id={queueListId}
+    >
+      {visibleItems.map((item, position) => {
+        const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
+          ? ""
+          : assistantCitationsToPlainText(
+              replaceComposerContextReferences(shownText(item), (reference) => reference.label),
+            ).trim();
+        const isEditing = item.runId !== null && item.runId === props.editingRunId;
+        // The server decides on the agent's text, and a goal command can stop the turn.
+        const movesCommandFirst = isCommandMovedFirst(
+          item.freshContext,
+          item.message?.text ?? item.text,
+          item.attachments,
+        );
+        return (
+          <QueuedRow
+            key={item.key}
+            pending={insideNabla && item.pending}
+            editing={insideNabla && isEditing}
+            aria-label={`Queued message ${position + 1} of ${items.length}, not sent`}
+            aria-posinset={position + 1}
+            aria-setsize={items.length}
+            aria-current={isEditing ? "true" : undefined}
+            className={
+              insideNabla
+                ? "group/queued flex w-full flex-wrap items-start justify-end gap-2 px-3.5 py-2"
+                : "group/queued flex w-full flex-col items-end gap-1"
+            }
+          >
+            <QueuedMessage
+              docked={insideNabla}
+              environmentId={props.environmentId}
+              message={item.message}
+              previewText={previewText}
+              thumbnails={item.thumbnails}
+              isEditing={isEditing}
+              timestampFormat={props.timestampFormat}
+              onOpenThread={props.onOpenThread}
+              onImageExpand={props.onImageExpand}
+            >
+              {canSendRun(item.freshContext) && !isEditing ? (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger render={<span className="flex shrink-0" />}>
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={item.runId === null || busyRunId !== null}
+                        onClick={() => {
+                          if (item.runId !== null) {
+                            void sendQueuedMessage(item.runId);
+                          }
+                        }}
+                      >
+                        <ArrowUpIcon />
+                        Send now
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      {`${workflow?.canSendNow ? "Start a turn with this message" : movesCommandFirst ? "Move this command to the front of the queue" : workflow?.promoteSkipsCompaction ? "Skip compaction and send this message" : "Send into the current turn"}${item.serverIndex === 0 && props.steerShortcutLabel && (workflow?.canSendNow || !movesCommandFirst) ? ` (${props.steerShortcutLabel})` : ""}`}
+                    </TooltipPopup>
+                  </Tooltip>
+                </>
+              ) : null}
+              {item.pending ? (
+                <span className="flex items-center gap-1 px-1">
+                  <Clock3Icon aria-hidden className="size-3" />
+                  Saving
+                </span>
+              ) : null}
+              {isEditing ? (
+                <>
+                  <span className="px-1 text-foreground">Editing in the composer</span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label="Cancel editing queued message"
+                    onClick={props.onCancelEdit}
+                  >
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Tooltip>
+                    {/* The span keeps the tooltip, and its reason, on a disabled button. */}
+                    <TooltipTrigger render={<span className="flex shrink-0" />}>
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label="Edit queued message"
+                        disabled={
+                          item.runId === null ||
+                          !item.editable ||
+                          busyRunId !== null ||
+                          props.editBlockedReason !== null
+                        }
+                        onClick={() => {
+                          if (item.runId !== null && item.messageId !== null) {
+                            props.onEditQueuedRun({
+                              runId: item.runId,
+                              messageId: item.messageId,
+                              text: item.text,
+                              attachments: item.attachments,
+                            });
+                          }
+                        }}
+                      >
+                        <PencilIcon />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      {props.editBlockedReason ??
+                        `Edit in the composer${item.serverIndex === queued.length - 1 && props.editShortcutLabel ? ` (${props.editShortcutLabel})` : ""}`}
+                    </TooltipPopup>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label="Remove queued message"
+                          disabled={item.runId === null || busyRunId !== null}
+                          onClick={() => {
+                            if (item.runId !== null) void remove(item.runId);
+                          }}
+                        />
+                      }
+                    >
+                      <XIcon />
+                    </TooltipTrigger>
+                    <TooltipPopup>Remove from queue</TooltipPopup>
+                  </Tooltip>
+                </>
+              )}
+            </QueuedMessage>
+          </QueuedRow>
+        );
+      })}
+    </ol>
+  );
+
   const section = (
     <section
       aria-label={
@@ -289,150 +466,7 @@ export function QueuedRunsControl({
       <span className="sr-only" aria-live="polite">
         {items.length} queued
       </span>
-      <ol
-        className={
-          insideNabla ? "flex flex-col divide-y divide-border/70" : "flex flex-col items-end gap-3"
-        }
-        id={queueListId}
-      >
-        {visibleItems.map((item, position) => {
-          const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
-            ? ""
-            : assistantCitationsToPlainText(
-                replaceComposerContextReferences(shownText(item), (reference) => reference.label),
-              ).trim();
-          const isEditing = item.runId !== null && item.runId === props.editingRunId;
-          // The server decides on the agent's text, and a goal command can stop the turn.
-          const movesCommandFirst = isCommandMovedFirst(
-            item.freshContext,
-            item.message?.text ?? item.text,
-            item.attachments,
-          );
-          return (
-            <li
-              key={item.key}
-              aria-label={`Queued message ${position + 1} of ${items.length}, not sent`}
-              aria-posinset={position + 1}
-              aria-setsize={items.length}
-              aria-current={isEditing ? "true" : undefined}
-              className={
-                insideNabla
-                  ? "group/queued flex w-full items-start justify-between gap-2 px-3.5 py-2"
-                  : "group/queued flex w-full flex-col items-end gap-1"
-              }
-            >
-              <QueuedMessage
-                docked={insideNabla}
-                environmentId={props.environmentId}
-                message={item.message}
-                previewText={previewText}
-                thumbnails={item.thumbnails}
-                isEditing={isEditing}
-                timestampFormat={props.timestampFormat}
-                onOpenThread={props.onOpenThread}
-                onImageExpand={props.onImageExpand}
-              >
-                {canSendRun(item.freshContext) && !isEditing ? (
-                  <>
-                    <Tooltip>
-                      <TooltipTrigger render={<span className="flex shrink-0" />}>
-                        <Button
-                          size="xs"
-                          variant="ghost-muted"
-                          disabled={item.runId === null || busyRunId !== null}
-                          onClick={() => {
-                            if (item.runId !== null) {
-                              void sendQueuedMessage(item.runId);
-                            }
-                          }}
-                        >
-                          <ArrowUpIcon />
-                          Send now
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {`${workflow?.canSendNow ? "Start a turn with this message" : movesCommandFirst ? "Move this command to the front of the queue" : workflow?.promoteSkipsCompaction ? "Skip compaction and send this message" : "Send into the current turn"}${item.serverIndex === 0 && props.steerShortcutLabel && (workflow?.canSendNow || !movesCommandFirst) ? ` (${props.steerShortcutLabel})` : ""}`}
-                      </TooltipPopup>
-                    </Tooltip>
-                  </>
-                ) : null}
-                {item.pending ? (
-                  <span className="flex items-center gap-1 px-1">
-                    <Clock3Icon aria-hidden className="size-3" />
-                    Saving
-                  </span>
-                ) : null}
-                {isEditing ? (
-                  <>
-                    <span className="px-1 text-foreground">Editing in the composer</span>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      aria-label="Cancel editing queued message"
-                      onClick={props.onCancelEdit}
-                    >
-                      Cancel
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <Tooltip>
-                      {/* The span keeps the tooltip, and its reason, on a disabled button. */}
-                      <TooltipTrigger render={<span className="flex shrink-0" />}>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label="Edit queued message"
-                          disabled={
-                            item.runId === null ||
-                            !item.editable ||
-                            busyRunId !== null ||
-                            props.editBlockedReason !== null
-                          }
-                          onClick={() => {
-                            if (item.runId !== null && item.messageId !== null) {
-                              props.onEditQueuedRun({
-                                runId: item.runId,
-                                messageId: item.messageId,
-                                text: item.text,
-                                attachments: item.attachments,
-                              });
-                            }
-                          }}
-                        >
-                          <PencilIcon />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {props.editBlockedReason ??
-                          `Edit in the composer${item.serverIndex === queued.length - 1 && props.editShortcutLabel ? ` (${props.editShortcutLabel})` : ""}`}
-                      </TooltipPopup>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label="Remove queued message"
-                            disabled={item.runId === null || busyRunId !== null}
-                            onClick={() => {
-                              if (item.runId !== null) void remove(item.runId);
-                            }}
-                          />
-                        }
-                      >
-                        <XIcon />
-                      </TooltipTrigger>
-                      <TooltipPopup>Remove from queue</TooltipPopup>
-                    </Tooltip>
-                  </>
-                )}
-              </QueuedMessage>
-            </li>
-          );
-        })}
-      </ol>
+      {insideNabla ? <ComposerBanner.Scroll>{queueList}</ComposerBanner.Scroll> : queueList}
       {collapsible ? (
         <div
           className={cn(
@@ -602,7 +636,7 @@ function QueuedMessage(props: {
   if (props.docked) {
     return (
       <>
-        <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm leading-snug">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm leading-snug @max-md/composer-surface:flex-auto">
           {attribution === "nabla-engine" ? (
             <p className="text-2xs text-muted-foreground">Sent by Nabla</p>
           ) : null}
@@ -634,7 +668,7 @@ function QueuedMessage(props: {
             </div>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground @max-md/composer-surface:max-w-full">
           {metadataLinks}
           {props.children}
         </div>

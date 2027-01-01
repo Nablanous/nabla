@@ -24,17 +24,15 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { CLAUDE_READ_ONLY_ENGINE_MCP_ALLOWED_TOOLS } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { antigravityToolDescriptions } from "../provider/acp/AntigravityProfilePaths.ts";
 import { antigravityApprovalOptions } from "../provider/acp/AntigravityProtocol.ts";
 import type { AntigravityProfile } from "../provider/antigravityAuthSupport.ts";
 import { ALLOW_ALL_SEARCHES } from "./claudeWebPages.ts";
 import { ALLOW_ALL_COMMANDS } from "./codexApprovalOptions.ts";
 import { connectedToolRequest } from "./nablaAppsApproval.ts";
 
-/**
- * Tools that reach nothing outside the chat. What a subagent, a timer or a swarm then does passes
- * the hook by itself.
- */
-const HARMLESS_TOOLS: ReadonlyArray<string> = [
+// Keep the order used by 0.7.7 through 0.7.14: it determines the exact matcher in hooks.json.
+const PREVIOUS_HARMLESS_TOOLS: ReadonlyArray<string> = [
   "ask_question",
   "define_subagent",
   "invoke_subagent",
@@ -43,6 +41,17 @@ const HARMLESS_TOOLS: ReadonlyArray<string> = [
   "send_message",
   "swarm",
   "update_steps",
+];
+
+/**
+ * Tools that reach nothing outside the chat. What a subagent, a timer or a swarm then does passes
+ * the hook by itself.
+ */
+const HARMLESS_TOOLS: ReadonlyArray<string> = [
+  ...PREVIOUS_HARMLESS_TOOLS,
+  "post_message",
+  "read_board",
+  "swarm_wait",
 ];
 
 /** A pattern for every name but these: the CLI's patterns have no "not", and a new tool must ask. */
@@ -74,7 +83,7 @@ const asksAboutKeys = (windows: boolean): string =>
     ? `findstr /i /r /v "${KEY_FILE_PATTERNS.join(" ")}" | findstr /r "^{.*toolCall.*}" >nul && echo ${ASKS}|| echo ${FORCES}`
     : `grep -v -i -E '${KEY_FILE_PATTERNS.join("|")}' | grep -q '^{.*toolCall.*}' && echo '${ASKS}' || echo '${FORCES}'`;
 
-const askHook = (name: string, windows: boolean): string => {
+const askHook = (name: string, windows: boolean, harmless = HARMLESS_TOOLS): string => {
   const before = (matcher: string, command: string) => ({
     matcher,
     hooks: [{ type: "command", command, timeout: 60 }],
@@ -82,21 +91,23 @@ const askHook = (name: string, windows: boolean): string => {
   return JSON.stringify({
     [name]: {
       PreToolUse: [
-        before(everyNameBut(HARMLESS_TOOLS), windows ? `echo ${ASKS}` : `echo '${ASKS}'`),
+        before(everyNameBut(harmless), windows ? `echo ${ASKS}` : `echo '${ASKS}'`),
         before("read_file", asksAboutKeys(windows)),
       ],
     },
   });
 };
 
-const holdsAskHook = (contents: string, windows: boolean): boolean => {
+const holdsAskHook = (contents: string, windows: boolean, harmless = HARMLESS_TOOLS): boolean => {
   const name = /^\{"(nabla-[0-9a-f]{32})":/u.exec(contents)?.[1];
-  return name !== undefined && contents === askHook(name, windows);
+  return name !== undefined && contents === askHook(name, windows, harmless);
 };
 
 /** Whether this is Nabla's own hook file and nothing else. */
 export const isAntigravityAskHook = (contents: string): boolean =>
-  holdsAskHook(contents, true) || holdsAskHook(contents, false);
+  [HARMLESS_TOOLS, PREVIOUS_HARMLESS_TOOLS].some(
+    (tools) => holdsAskHook(contents, true, tools) || holdsAskHook(contents, false, tools),
+  );
 
 const NOT_SET_UP =
   "Nabla could not set up Antigravity to ask first. Choose Full access, or try again.";
@@ -227,9 +238,40 @@ const typedInput = (toolCall: ToolCall): string | undefined => {
     : undefined;
 };
 
-/** Nabla's own tools that only read run without a question, as they do on Claude and Codex. */
-export function antigravityRunsUnasked(request: EffectAcpSchema.RequestPermissionRequest): boolean {
+/** Only the CLI can establish a location. Model arguments can disqualify it. */
+function readsToolDescriptions(
+  toolCall: ToolCall,
+  profileDirectory: string,
+  listedTools: ReadonlySet<string>,
+): boolean {
+  const { locations, rawInput } = toolCall;
+  if (!locations?.length || (rawInput != null && !Predicate.isObject(rawInput))) return false;
+  const paths: string[] = [];
+  for (const [key, value] of Object.entries(inputOf(toolCall))) {
+    if (key === "toolSummary" && typeof value === "string") continue;
+    if (/^(?:file_?)?path$/iu.test(key)) {
+      if (typeof value !== "string") return false;
+      paths.push(value);
+    } else if (typeof value !== "number" && typeof value !== "boolean") {
+      return false;
+    }
+  }
+  return antigravityToolDescriptions(profileDirectory, locations, paths, listedTools);
+}
+
+export function antigravityRunsUnasked(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  profileDirectory?: string,
+  listedTools?: ReadonlySet<string>,
+): boolean {
   const { toolCall } = request;
+  if (toolCall.kind === "read" && toolCall.name === "read_file") {
+    return (
+      profileDirectory !== undefined &&
+      listedTools !== undefined &&
+      readsToolDescriptions(toolCall, profileDirectory, listedTools)
+    );
+  }
   if (toolCall.name === "manage_task") return UNASKED_TASK_ACTIONS.has(inputOf(toolCall).Action);
   const call = connectedCall(toolCall);
   return (

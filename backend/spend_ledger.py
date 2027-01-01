@@ -44,12 +44,15 @@ MILLI = 1000
 POLICY_SCHEMA = "nabla.spend_policy/1"
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": POLICY_SCHEMA, "daily_cap_usd": 5.0, "reapprove_growth_percent": 20, "approval_ttl_hours": 24,
-    "nebula_session_budget_usd": 0.5, "day_boundary": "local",
+    "nebula_session_budget_usd": 0.5, "day_boundary": "local", "decision_daily_cap_usd": 0.0,
 }
 #: 정책 값의 범위 — 이 밖의 값은 저장 전에 거절하고, 읽을 때는 그 칸만 기본값으로 읽는다(깨진 파일이 상한을 키우지 않는다)
 LIMITS = {"daily_cap_usd": (0.0, 1000.0), "reapprove_growth_percent": (0, 500), "approval_ttl_hours": (1, 168),
           "nebula_session_budget_usd": (0.0, 2.0)}
 BOUNDARIES = ("local", "utc")
+# 일반 비용 설정의 limits 는 옛 화면도 읽는다. Decision 의 별도 칸만 같은 달러 범위로 검증한다.
+DECISION_CAP = "decision_daily_cap_usd"
+DECISION_BUDGET = "decision_daily"
 LOCK_TIMEOUT = 30.0
 #: 승인의 집(예약이 걸린 날)을 찾을 때 시작일을 모르면 거슬러 올라갈 날 수
 SCAN_DAYS = 8
@@ -142,6 +145,10 @@ def _in_range(name: str, value: Any) -> bool:
     return lo <= value <= hi
 
 
+def _valid_decision_limit(amount: Any) -> bool:
+    return _in_range("daily_cap_usd", amount) and usd_of(milli_floor(amount)) == amount
+
+
 def load_policy() -> dict[str, Any]:
     """`config/spend_policy.json` — 없거나 깨지면 기본값이고, 칸 하나가 틀리면 그 칸만 기본값이다(깨진 파일이 상한을 키우지 않는다)."""
     out = dict(DEFAULT_POLICY)
@@ -156,6 +163,8 @@ def load_policy() -> dict[str, Any]:
             out[name] = raw[name] if name == "daily_cap_usd" or name == "nebula_session_budget_usd" else int(raw[name])
     if raw.get("day_boundary") in BOUNDARIES:
         out["day_boundary"] = raw["day_boundary"]
+    if _valid_decision_limit(raw.get(DECISION_CAP)):
+        out[DECISION_CAP] = raw[DECISION_CAP]
     return out
 
 
@@ -167,10 +176,15 @@ def validate_policy_update(body: Any, current: dict[str, Any]) -> dict[str, Any]
     """`PUT /api/spend/policy` 의 본문 → 저장할 정책. 아는 칸만, 범위 안에서만(아니면 ValueError). 빠진 칸은 지금 값을 잇는다."""
     if not isinstance(body, dict) or not body:
         raise ValueError("Send a JSON object with the policy fields to change")
-    unknown = set(body) - set(LIMITS) - {"day_boundary"}
+    unknown = set(body) - set(LIMITS) - {"day_boundary", DECISION_CAP}
     if unknown:
         raise ValueError("Unknown policy field: " + ", ".join(sorted(unknown)))
     out = dict(current)
+    if DECISION_CAP in body:
+        amount = body[DECISION_CAP]
+        if not _valid_decision_limit(amount):
+            raise ValueError("Set a daily limit from $0 to $1000 in steps of $0.001.")
+        out[DECISION_CAP] = amount
     for name in LIMITS:
         if name in body:
             if not _in_range(name, body[name]):
@@ -223,6 +237,8 @@ class DayState:
     approvals: dict[str, _Appr] = field(default_factory=dict)
     requests: dict[str, _Req] = field(default_factory=dict)
     closed_pairs: set[str] = field(default_factory=set)
+    decision_spent: int = 0
+    decision_reserved: int = 0
 
     def appr(self, approval_id: str) -> _Appr:
         return self.approvals.setdefault(approval_id, _Appr())
@@ -276,6 +292,8 @@ def _apply(st: DayState, line: dict[str, Any]) -> None:
         if a.hung:
             a.R = max(0, a.R - amount)
         st.P += amount
+        if aid == DECISION_BUDGET:
+            st.decision_reserved += amount
     elif kind == "request.settle":
         ref = str(line.get("request_ref") or "")
         if not ref:
@@ -286,16 +304,24 @@ def _apply(st: DayState, line: dict[str, Any]) -> None:
             r = st.requests[ref] = _Req(aid, 0, "")
         elif r.settled:                                   # 같은 요청의 정산이 또 오면 마지막 줄이 이긴다 — 앞 효과를 되돌린다
             st.S -= r.c
+            if aid == DECISION_BUDGET:
+                st.decision_spent -= r.c
             if a.hung:
                 a.R = max(0, a.R - r.returned) + r.take
         else:
             st.P -= r.b
+            if aid == DECISION_BUDGET:
+                st.decision_reserved -= r.b
         c, returned = amount, _int(line.get("returned_usd_milli"))
         r.settled, r.c, r.returned = True, c, returned
         r.unknown, r.released = bool(line.get("unknown")), bool(line.get("released"))
         r.finish = str(line.get("finish") or "")[:40]
         r.usage = line.get("usage") if isinstance(line.get("usage"), dict) else {}
         st.S += c
+        if aid == DECISION_BUDGET:
+            st.decision_spent += c
+            if r.finish == "bound_exceeded":
+                st.closed_pairs.add(r.pair)
         if a.hung:
             a.R += returned
         if c > r.b and not r.unknown and not r.released:  # 벤더가 상한을 어겼다 — 넘은 몫은 승인의 남은 몫에서 먼저 덜고, 그 짝을 그날 닫는다
@@ -617,6 +643,27 @@ def settle_approval(approval_id: str, *, final_milli: int, measured_milli: int, 
 
 
 # ── 요청 층 ─────────────────────────────────────────────────────────────
+def reserve_decision(usd_milli: int, request_ref: str, pair_key: str) -> dict[str, Any]:
+    """사람이 정한 하루 한도 안에서 한 요청만 잡는다. 다른 승인에 묶인 몫까지 뺀 T 를 본다."""
+    def judge(policy):
+        limit = milli_floor(policy[DECISION_CAP])
+        if not limit:
+            return {"code": "decision_limit_required"}
+        day = day_of(now(), policy["day_boundary"])
+        ds = load_day(day)
+        if pair_key in ds.closed_pairs or usd_milli <= 0:
+            return {"code": "cost_bound_unavailable"}
+        if ds.decision_spent + ds.decision_reserved + usd_milli > limit:
+            return {"code": "decision_daily_limit_reached"}
+        if ds.T() + usd_milli > cap_milli(policy):
+            return {"code": "daily_cap_reached"}
+        _append(day, "request.reserve", approval_id=DECISION_BUDGET, request_ref=request_ref,
+                usd_milli=usd_milli, pair=pair_key)
+        return {"day": day}
+
+    return _together(judge)
+
+
 def request_reserve(approval_id: str, usd_milli: int, request_ref: str, pair_key: str, *,
                     since: Optional[str] = None, deadline: Optional[datetime] = None) -> dict[str, Any]:
     """요청 하나의 예약 — 보내기 전에 부른다. 둘을 잰다: (1) `b <= R_a` (2) `S(d) + P(d) + b <= C`(지금의 상한, 이 잠금 안에서 읽은 것).
@@ -765,6 +812,8 @@ def today_summary() -> dict[str, Any]:
         day = day_of(now(), policy["day_boundary"])
         ds = load_day(day)
         cap = cap_milli(policy)
-        return {"day": day, "cap_usd_milli": cap, "spent_usd_milli": ds.S, "reserved_usd_milli": ds.T() - ds.S,
+        decisions = {"limit_usd": policy[DECISION_CAP], "spent_usd": usd_of(ds.decision_spent),
+                     "reserved_usd": usd_of(ds.decision_reserved)}
+        return {"day": day, "decisions": decisions, "cap_usd_milli": cap, "spent_usd_milli": ds.S, "reserved_usd_milli": ds.T() - ds.S,
                 "remaining_usd_milli": max(0, cap - ds.T()), "cap_usd": usd_of(cap), "spent_usd": usd_of(ds.S),
                 "reserved_usd": usd_of(ds.T() - ds.S), "remaining_usd": usd_of(max(0, cap - ds.T()))}

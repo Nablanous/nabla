@@ -56,7 +56,8 @@ def effort_vocabulary() -> list[str]:
     카탈로그가 새 단계(Codex 의 persistent)를 더한 날 화면 · REST 는 받고 MCP 만 거절한다. 그 모델이 받는 단계인지는 게이트(`effort_problem`)가 따로 잰다."""
     from backend import model_catalog
 
-    return list(model_catalog.load(use_user=False).efforts)
+    # 사용자 끝점은 `efforts` 를 바꾸지 않는다 - 기본 캐시 열쇠를 같이 써 1칸 카탈로그 캐시가 뒤집히지 않게 한다(D927)
+    return list(model_catalog.load().efforts)
 
 
 # ── 강도 목록의 기준(채팅 픽커와 실행 게이트가 같이 쓴다) ─────────────────

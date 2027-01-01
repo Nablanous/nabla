@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
+  AuthFilesystemWriteScope,
   AuthStandardClientScopes,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -23,6 +24,8 @@ import {
   VcsProcessSpawnError,
   MessageId,
   ProjectId,
+  ProjectWriteFileError,
+  ProjectWriteFileInput,
   ThreadId,
   TurnItemId,
   ProviderDriverKind,
@@ -44,6 +47,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerProvider,
 } from "@nabla-engine/contracts";
+import { fileContentRevision } from "@nabla-engine/shared/fileContentRevision";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@nabla-engine/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@nabla-engine/provider-core/server/driver";
@@ -57,6 +61,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Headers, HttpRouter, HttpServer } from "effect/http";
@@ -72,6 +77,7 @@ import * as Statement from "effect/sql/Statement";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./assets/AssetSigner.ts";
+import * as NablaAccountRoom from "./nabla/NablaAccountRoom.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as AcpRegistryRuntimeCoordinator from "@nabla-engine/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
@@ -146,6 +152,7 @@ import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
+import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
@@ -1797,6 +1804,168 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
   ),
 );
 
+it.effect(
+  "pushes closed account state live over subscribeServerConfig and clears it when reopened",
+  () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const provider: ServerProvider = {
+        instanceId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2027-01-01T00:00:00.000Z",
+        models: [
+          { slug: "claude-opus-5-6", name: "Claude Opus 5.6", isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+      };
+      let closedState: NablaAccountRoom.Closed | undefined;
+      const roomChanges = yield* Queue.unbounded<void>();
+      const pulled = yield* Queue.unbounded<void>();
+      const responses = yield* Queue.unbounded<unknown>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ExternalLauncher.ExternalLauncher)({
+          resolveAvailableEditors: () => Effect.succeed([]),
+          resolveFileManagerRevealKind: () => Effect.undefined,
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([provider]),
+          streamChanges: Stream.never,
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([]),
+          getInstance: () => Effect.undefined,
+        }),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({
+          current: Effect.succeed([]),
+          streamChanges: Stream.make([]),
+          refresh: Effect.void,
+        }),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+          resolveTargets: () => Effect.succeed([]),
+        }),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({
+          resolve: () => Effect.succeed([]),
+          resolveAvailable: () => Effect.succeed([]),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          scratchRoot: Effect.succeedNone,
+          subscribeScratchRootChanges: Effect.succeed(Stream.empty),
+          namedProjectsRoot: process.cwd(),
+        }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("closed-test"),
+            label: "Closed test",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.0",
+            capabilities: { repositoryIdentity: false },
+          }),
+        }),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          getDescriptor: () =>
+            Effect.succeed({
+              policy: "loopback-browser",
+              bootstrapMethods: [],
+              sessionMethods: ["browser-session-cookie"],
+              sessionCookieName: "closed-test-session",
+            }),
+        }),
+      );
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
+                  discard: true,
+                })
+              : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("closed-test"),
+              subject: "closed-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(
+            Layer.provide(services),
+            Layer.provide(
+              Layer.succeed(NablaAccountRoom.NablaAccountRoom, {
+                turnEnded: () => Effect.void,
+                closedFor: Effect.sync(() => () => closedState),
+                changes: Stream.fromQueue(roomChanges).pipe(
+                  Stream.tap(() => Queue.offer(pulled, undefined)),
+                ),
+              }),
+            ),
+          ),
+        ),
+      );
+      const requestId = RpcMessage.RequestId("config-closed");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: { providerStatusDeltas: true },
+        headers: Headers.empty,
+      });
+      const snapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
+      assert.isUndefined(snapshot.config.providers[0]?.closed);
+      yield* server.write(0, { _tag: "Ack", requestId });
+
+      closedState = { why: "refused", until: null, because: "plan" };
+      yield* Queue.offer(roomChanges, undefined);
+      yield* Queue.take(pulled);
+      yield* TestClock.adjust("1 second");
+      const closedUpdate = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (closedUpdate.type !== "providerStatusDeltas") {
+        return yield* Effect.die("Expected provider status delta");
+      }
+      assert.deepEqual(closedUpdate.payload.providers[0]?.closed, {
+        why: "refused",
+        until: null,
+        because: "plan",
+      });
+      yield* server.write(0, { _tag: "Ack", requestId });
+
+      closedState = undefined;
+      yield* Queue.offer(roomChanges, undefined);
+      yield* Queue.take(pulled);
+      yield* TestClock.adjust("1 second");
+      const reopenedUpdate = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (reopenedUpdate.type !== "providerStatusDeltas") {
+        return yield* Effect.die("Expected provider status delta");
+      }
+      assert.isUndefined(reopenedUpdate.payload.providers[0]?.closed);
+      yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
+);
+
 it.effect("a missing thread worktree gets its project's skills in the cwd snapshot", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1958,6 +2127,89 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
       ["finalize"],
       "the thread's removed worktree should list the project's skills",
     );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
+it.effect("projects.writeFile reports changed_on_disk to a stale RPC client", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const relativePath = "notes.md";
+    const file = path.join(cwd, relativePath);
+    yield* fs.writeFileString(file, "agent edit");
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      WorkspaceFileSystem.layer.pipe(
+        Layer.provide(WorkspacePaths.layer),
+        Layer.provide(
+          Layer.mock(KnownWorkspaces.KnownWorkspaces)({ assertContains: () => Effect.void }),
+        ),
+        Layer.provide(Layer.mock(WorkspaceEntries.WorkspaceEntries)({})),
+      ),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const writeRpcs = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.projectsWriteFile
+        > => tag !== WS_METHODS.projectsWriteFile,
+      ),
+    );
+    const client = yield* RpcTest.makeClient(writeRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("save-test"),
+            subject: "save-test",
+            method: "browser-session-cookie",
+            scopes: [AuthFilesystemWriteScope],
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer([AuthFilesystemWriteScope])),
+        ),
+      ),
+    );
+
+    // RpcTest skips serialization, so exercise the request and error codecs here too.
+    const input = yield* Schema.decodeEffect(ProjectWriteFileInput)({
+      cwd,
+      relativePath,
+      contents: "typed",
+      ifRevisions: [fileContentRevision("original")],
+    });
+    const error = yield* Effect.flip(client[WS_METHODS.projectsWriteFile](input));
+    assert.instanceOf(error, ProjectWriteFileError);
+    const decoded = yield* Schema.decodeEffect(ProjectWriteFileError)(
+      yield* Schema.encodeEffect(ProjectWriteFileError)(error),
+    );
+    assert.equal(decoded.failure, "changed_on_disk");
+    assert.equal(decoded.relativePath, relativePath);
+    assert.equal(yield* fs.readFileString(file), "agent edit");
   }).pipe(
     Effect.provide(
       Layer.mergeAll(

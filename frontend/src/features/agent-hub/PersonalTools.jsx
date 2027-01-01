@@ -14,7 +14,7 @@ import { capabilitiesOf, enableAsk, switched } from './personalCapabilities.js'
 import { useSave } from './useSave.js'
 
 /** `all` 은 이 PC 의 연결 문서 전부다(짝을 고른다) */
-export default function PersonalTools({ name, connection, all = [], isCloud = false, access = null, onChanged, onClose }) {
+export default function PersonalTools({ name, connection, all = [], isCloud = false, access = null, onChanged, onClose, facts = false }) {
   const { busy, error, save } = useSave(onChanged)
   const { askConfirm, askEl } = useAsk()
   const { rows: agents } = useLivePersonalAgents()
@@ -46,17 +46,16 @@ export default function PersonalTools({ name, connection, all = [], isCloud = fa
     }
   })
 
-  return (
-    <Modal onClose={onClose} label="Tools" size="sm" padded portal className="flex max-h-[85vh] flex-col" boxTestId="personal-tools">
-      <ModalHeader title="Tools" onClose={onClose} />
+  const contents = (
+    <>
       {error && <p role="alert" className="mb-3 text-sm text-err"><PrivateInline text={error} /></p>}
       <div className="settings-group min-h-0 overflow-y-auto">
-        {capabilitiesOf(connection, isCloud, access).map((cap) => (
+        {(!facts || isCloud) && capabilitiesOf(connection, isCloud, access).map((cap) => (
           <div key={cap.key} className="settings-row" data-testid={`personal-cap-${cap.key}`}>
             <span className="settings-row-title min-w-0" title={cap.state.desc}>{cap.label}</span>
             <span className="flex shrink-0 items-center gap-2">
               {cap.state.label && <StateWord tone={cap.state.tone}>{cap.state.label}</StateWord>}
-              <Switch checked={connection.can?.[cap.key] === true} disabled={!!busy} aria-label={`${cap.label} for ${name}`} testId={`personal-cap-toggle-${cap.key}`} onChange={() => toggle(cap)} />
+              {!facts && <Switch checked={connection.can?.[cap.key] === true} disabled={!!busy} aria-label={`${cap.label} for ${name}`} testId={`personal-cap-toggle-${cap.key}`} onChange={() => toggle(cap)} />}
             </span>
           </div>
         ))}
@@ -80,6 +79,13 @@ export default function PersonalTools({ name, connection, all = [], isCloud = fa
         )}
       </div>
       {askEl}
+    </>
+  )
+  if (facts) return contents
+  return (
+    <Modal onClose={onClose} label="Tools" size="sm" padded portal className="flex max-h-[85vh] flex-col" boxTestId="personal-tools">
+      <ModalHeader title="Tools" onClose={onClose} />
+      {contents}
     </Modal>
   )
 }

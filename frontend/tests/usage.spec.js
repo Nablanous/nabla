@@ -419,3 +419,65 @@ test('a usage account path typed with an email is hidden when Advanced or the ta
   await expect.poll(() => puts.at(-1)).toEqual({ accounts: [{ id: 'acct-1', vendor: 'codex', path: PATH, label: 'Work' }] })
   expect(await leaks()).toBe(false)
 })
+
+test('Usage tab and sidebar dialog distinguish Plan inactive, Access refused, and Limit reached with Open billing', async ({ page }) => {
+  const asOf = new Date().toISOString()
+  const resets = at(3 * HOUR + 30_000)
+  const blockedSnapshot = {
+    as_of: asOf,
+    providers: { claude: { status: 'error', failure_kind: 'plan-inactive', windows: [] } },
+    local: { by_model: {}, by_agent: {}, days: [] },
+    agents: [
+      { id: 'claude', name: 'Claude Code', provider_id: 'claude', account_id: 'claude', quota: { known: false, fresh: false, windows: [] } },
+      { id: 'claude-work', name: 'Claude Code · Work', provider_id: 'claude', account_id: 'claude:work', quota: { known: true, fresh: true, windows: [] } },
+      { id: 'codex', name: 'Codex', provider_id: 'codex', account_id: 'codex', quota: { known: false, fresh: false, windows: [] } },
+      { id: 'kimi', name: 'Kimi', provider_id: 'kimi', account_id: 'kimi', quota: { known: false, fresh: false, windows: [] } },
+    ],
+    accounts: [
+      { id: 'claude', vendor: 'claude', label: null, default: true, email: 'first@example.test', plan: 'Max',
+        status: 'error', failure_kind: 'plan-inactive', error: 'HTTP 403', windows: [] },
+      { id: 'claude:work', vendor: 'claude', label: 'Work', default: false, email: 'work@example.test', plan: 'Pro',
+        status: 'ok', as_of: asOf, windows: [{ id: 'session', label: 'Session (5h)', percent: 34, resets_at: resets, severity: 'normal' }] },
+      { id: 'codex', vendor: 'codex', label: null, default: true, email: null, plan: 'Pro',
+        status: 'error', failure_kind: 'refused', error: 'HTTP 403', windows: [] },
+      { id: 'kimi', vendor: 'kimi', label: null, default: true, email: null, plan: null,
+        status: 'no_data', windows: [], closed: { why: 'limit', until: resets } },
+    ],
+  }
+  await openUsage(page, blockedSnapshot)
+
+  // plan-inactive Claude: Plan inactive + 안내 + Open billing(정확한 주소) + Retry, Login expired 나 Sign in 없음
+  const first = page.getByTestId('usage-account-claude')
+  await expect(first).toContainText('Plan inactive')
+  await expect(first).toContainText('The plan may have ended, or a payment is past due. Signing in again does not change this')
+  await expect(first).not.toContainText('Login expired')
+  await expect(first).not.toContainText('Sign in to this account again')
+  await expect(first.getByTestId('account-billing-claude')).toHaveText('Open billing')
+  await expect(first.getByTestId('account-billing-claude')).toHaveAttribute('href', 'https://claude.ai/settings/billing')
+  await expect(first.getByTestId('account-retry-claude')).toBeVisible()
+  await expect(first.getByRole('button', { name: /Sign in/ })).toHaveCount(0)
+
+  // 둘째 Claude(정상)
+  const work = page.getByTestId('usage-account-claude:work')
+  await expect(work).toContainText('34% used')
+
+  // refused (결제 주소 없는 벤더는 Open billing 없음)
+  const codex = page.getByTestId('usage-account-codex')
+  await expect(codex).toContainText('Access refused')
+  await expect(codex).toContainText('The provider turned this account away. Check its plan, or sign in again')
+  await expect(codex.getByTestId('account-billing-codex')).toHaveCount(0)
+
+  // closed limit
+  const kimi = page.getByTestId('usage-account-kimi')
+  await expect(kimi).toContainText('Limit reached')
+  await expect(kimi).toContainText('Resets in 3h')
+
+  // 사이드바 사용량 창에도 같은 낱말이 선다
+  await page.getByTestId('sidebar-usage-trigger').click()
+  const dialog = page.getByTestId('usage-popover')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByTestId('usage-popover-row-claude')).toContainText('Plan inactive')
+  await expect(dialog.getByTestId('usage-popover-row-claude:work')).toContainText('34% used')
+  await expect(dialog.getByTestId('usage-popover-row-codex')).toContainText('Access refused')
+  await expect(dialog.getByTestId('usage-popover-row-kimi')).toContainText('Limit reached')
+})

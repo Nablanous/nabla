@@ -1,4 +1,5 @@
 import { test, expect } from './nablaTest.js'
+import { stubStatuses } from './agentsTab.js'
 import { CATALOG, conn, openAgentApps, stubApps } from './apps-fixtures.js'
 import { stubConnect } from './apps-connect-fixtures.js'
 import { stubNative, stubTerminal } from './apps-native-fixtures.js'
@@ -21,8 +22,8 @@ const button = (at, name) => at.getByRole('button', { name, exact: true })
 const choice = (page, name) => page.getByRole('menuitem', { name, exact: true })
 const agentRow = (page, name) => settings(page).getByRole('listitem').filter({ hasText: name })
 const openFor = (page, at) => page.evaluate(async (target) => (await import('/src/lib/openConnectApps.js')).openConnectApps(target), at)
-const stubInstalled = (page, id, installed) => page.route(`**/api/registry/roster/${id}/status*`,
-  (route) => route.fulfill({ json: { installed, logged_in: installed || null } }))
+const stubInstalled = (page, id, installed) => stubStatuses(page,
+  (one) => (id === '*' || one === id ? { installed, logged_in: installed || null } : undefined))
 const stubDirectory = (page, ...apps) => page.route('**/api/apps/directory', (route) => route.fulfill({ json: { apps } }))
 
 // 이 PC 에 무엇이 깔려 있든 같은 화면이 선다. Settings 는 깔리지 않은 에이전트를 빼고 앱을 적는다

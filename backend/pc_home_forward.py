@@ -5,7 +5,7 @@
 - 게이트웨이의 Ed25519 공개키로 본문 전체 서명을 검증하고, `audience` · `person` · `tenant` · 시각 창(앞뒤 60초, D826) · 재전송 `nonce` 를 잠금 안에서 검사한다.
 - 대화 시작 · 전송은 `chat_operate` 의 물음과 비용 문(`COST_DOOR`)을 그대로 지난다. 비서가 제 대화에서 사람의 답을 이미 받은 요청(`pre_confirmed`)과 주인이 묻지 말라고 고른 비서의 요청은
   곧바로 돌고(D763), 그 밖의 것은 이 PC 의 승인을 기다린다(`pending_approval`, D551).
-- 에이전트 생성(`agent_create`)은 사람이 Agent Hub 에서 만드는 것과 같은 에이전트를 **꺼진 상태(`enabled: False`)** 로만 저장해 주인이 Agent Hub 에서 켜기 전에는 실행되지 않는다.
+- 에이전트 생성은 그 비서의 Access 를 따른다. 옛 연결의 기본은 꺼짐이며 켜서 만들 때는 구독과 편집 상한을 확인한다(D929).
 - 같은 PC Home 아래의 서로 다른 OAuth 자리(예: Claude Duet 과 Cursor)는 `caller.id` 접두로 `start_request` 가 격리되어 서로의 대화를 읽거나 조작하지 못한다.
 - 기억을 읽는 세 길(`memory_search` · `memory_read` · `memory_core`)은 `_Reader`(D771)가 거른다. 주인의 기억과 이 비서가 연 대화까지이고, 회사 기억 · 에이전트의 사적인 기억 ·
   다른 비서의 대화는 이 PC 밖으로 나가지 않는다.
@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import hashlib
 import hmac
@@ -27,7 +28,31 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from backend import assistant_threads, assistants, atomic_io, bot_pictures, channel_calls, chat_engine, chat_operate, connect_protocol as cp, connection_capabilities, connection_reach, engine_delegation as ed, engine_grants, filelock, pa_confirmation, pc_home, pc_home_callers, pc_home_self, roster, tasks
+from backend import (
+    assistant_setup,
+    assistant_threads,
+    assistants,
+    atomic_io,
+    audit,
+    bot_pictures,
+    channel_calls,
+    chat_engine,
+    chat_operate,
+    connect_protocol as cp,
+    connection_capabilities,
+    connection_reach,
+    engine_delegation as ed,
+    engine_grants,
+    filelock,
+    pa_confirmation,
+    pa_questions,
+    pc_home,
+    pc_home_callers,
+    pc_home_self,
+    roster,
+    storage,
+    tasks,
+)
 
 DEFAULT_LOCAL_CONNECTION = connection_reach.HOME
 MAX_CACHED_WRITES = 256
@@ -35,6 +60,7 @@ MAX_LONG_REQUEST_IDS = 2048
 MAX_PC_DISABLED_STUDIO_AGENTS = 16
 MAX_WAIT_SECS = 10.0
 _REQ_ID_RE = re.compile(r"[A-Za-z0-9_:-]{1,128}\Z")
+_COMPUTER_NAME: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("nabla_pc_home_computer_name", default=None)
 
 
 def _caller_prefix(caller_id: str) -> str:
@@ -534,59 +560,185 @@ def _same_display_name(a: Any, b: str) -> bool:
     return bool(na) and na.casefold() == nb.casefold()
 
 
-def _create_pc_execution_agent(conn: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+def _caller_policy(conn: Mapping[str, Any], caller_id: str, eff_caller: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    return {
+        "id": caller_id,
+        "kind": "personal",
+        "personal_assistant": True,
+        "created_at": conn.get("created_at"),
+        **{key: (eff_caller or {}).get(key) for key in ("permission_tier", "full_access_expires_at", "full_access_scope", "assistant_access")},
+    }
+
+
+def _create_pc_execution_agent(
+    conn: dict[str, Any],
+    args: dict[str, Any],
+    *,
+    caller: Optional[Mapping[str, Any]] = None,
+    eff_caller: Optional[Mapping[str, Any]] = None,
+    computer_name: Optional[str] = None,
+    turn_on_op: bool = False,
+) -> dict[str, Any]:
     raw_name = args.get("name")
     if not isinstance(raw_name, str) or not raw_name.strip():
         raise tasks.Invalid("name is required")
     wanted = raw_name.strip()
+    turn_on = bool(args.get("turn_on")) or turn_on_op
+    can_edit = bool(args.get("can_edit"))
+    if can_edit and not turn_on:
+        raise tasks.Invalid("can_edit can only be true when turn_on is true")
+
+    def _existing_row(doc: dict[str, Any], scoped_conn: dict[str, Any]) -> dict[str, Any]:
+        aid = str(doc["id"])
+        allowed = set(connection_reach.allow(scoped_conn).get("agents") or ())
+        enabled = doc.get("enabled", True) is not False
+        engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+        return {
+            "ok": True,
+            "created": False,
+            "state": "existing",
+            "agent": {
+                "name": doc.get("name") or aid,
+                "agent_id": aid,
+                "connection": None,
+                "kind": "execution",
+                "service": str(engine.get("model_id") or "other"),
+                "main": False,
+                "you": False,
+                "location": "pc",
+                "enabled": enabled,
+                "can_message": False,
+                "can_invoke": bool(enabled and aid in allowed and bool((conn.get("can") or {}).get("chat_operate"))),
+            },
+            "note": "An agent with this name already exists on your owner's computer. Nothing changed",
+        }
+
+    if not turn_on:
+        try:
+            base_dir = pc_home._dir()
+            with filelock.exclusive(base_dir / "lock", timeout=5):
+                roster_docs = pc_home.list_roster_checked()
+                for doc in roster_docs:
+                    if doc.get("id") == wanted or _same_display_name(doc.get("name"), wanted):
+                        return _existing_row(doc, conn)
+                disabled_custom_count = sum(
+                    1 for doc in roster_docs
+                    if _is_studio_custom(doc) and doc.get("enabled", True) is False
+                )
+                if disabled_custom_count >= MAX_PC_DISABLED_STUDIO_AGENTS:
+                    raise tasks.Conflict(
+                        "Your owner's computer already has 16 agents waiting to be turned on. "
+                        "Ask your owner to turn them on or remove them in Agent Hub first"
+                    )
+                try:
+                    aid, chosen_model = chat_engine.save_for_review({**args, "name": wanted})
+                except chat_engine.EngineError as exc:
+                    raise {409: tasks.Conflict, 503: pc_home.HomeUnavailable}.get(exc.status, tasks.Invalid)(exc.message) from None
+        except pc_home.HomeUnavailable:
+            raise
+        except TimeoutError:
+            raise pc_home.HomeUnavailable("Your owner's computer is busy updating its agent roster. Try again in a moment") from None
+        except OSError as exc:
+            raise pc_home.HomeUnavailable("Your owner's computer could not update its agent roster. Try again in a moment") from exc
+        return {
+            "ok": True,
+            "created": True,
+            "state": "created",
+            "agent": {
+                "name": wanted,
+                "agent_id": aid,
+                "connection": None,
+                "kind": "execution",
+                "service": chosen_model,
+                "main": False,
+                "you": False,
+                "location": "pc",
+                "enabled": False,
+                "can_message": False,
+                "can_invoke": False,
+            },
+            "note": "Created on your owner's computer, turned off. Ask your owner to turn it on in Agent Hub before invoking it",
+        }
+
+    # turn_on=True: 시작 전에 묻기(D763) · can_edit 검사 · 구독 기반 전용 · 생성 상한 · 켜진 채 저장(D926)
+    caller_id = str((caller or {}).get("id") or conn["id"])
+    caller_name = str((eff_caller or {}).get("name") or (caller or {}).get("name") or caller_id)
+    scoped = pc_home_callers.scoped_pc_connection(conn, eff_caller)
+    for doc in pc_home.list_roster_checked():
+        if doc.get("id") == wanted or _same_display_name(doc.get("name"), wanted):
+            return _existing_row(doc, scoped)
+    if can_edit and (scoped.get("allow") or {}).get("max_permission") not in ("edits", "full"):
+        raise tasks.Forbidden(
+            "This assistant is not allowed to edit files (max_permission must allow edits), so it cannot create an agent with can_edit true"
+        )
+    try:
+        base_info = chat_engine.describe_base_for(args.get("base_agent"), args.get("model_id"), args.get("submodel"), subscription_only=True)
+    except chat_engine.EngineError as exc:
+        raise {409: tasks.Conflict, 503: pc_home.HomeUnavailable}.get(exc.status, tasks.Invalid)(exc.message) from None
+    assistant_setup.check_creation_quota(caller_id)
+
+    role_line = str(args.get("description") or pc_home_self.AGENT_ROLE)
+    question = pa_questions.create_agent(wanted, role_line, base_info["runs_on"], can_edit=can_edit, computer=computer_name)
+    args_for_hash = {
+        "name": wanted,
+        "description": str(args.get("description") or ""),
+        "persona": str(args.get("persona") or ""),
+        "base_agent": base_info["base_id"],
+        "model_id": base_info["model_id"],
+        "submodel": str(args.get("submodel") or ""),
+        "turn_on": True,
+        "can_edit": can_edit,
+    }
+    execution = pa_confirmation.format_execution({"agent": base_info["base_id"], "model": base_info["model"]})
+    try:
+        pa_confirmation.enforce_pa_gate(
+            _caller_policy(conn, caller_id, eff_caller),
+            tool="agent_create",
+            args_for_hash=args_for_hash,
+            execution=execution,
+            confirmation_id=args.get("confirmation_id"),
+            request_id=args.get("request_id"),
+            agent_id=base_info["base_id"],
+            question=question,
+        )
+    except pa_confirmation.ConfirmationRequired as exc:
+        return {"ok": True, **exc.response}
+
+    made_by = assistant_setup.creator_info(caller_id, caller_name)
     try:
         base_dir = pc_home._dir()
-        with filelock.exclusive(base_dir / "lock", timeout=5):
-            roster_docs = pc_home.list_roster_checked()
-            for doc in roster_docs:
+        with filelock.exclusive(base_dir / "lock", timeout=5), assistant_setup.creating():
+            for doc in pc_home.list_roster_checked():
                 if doc.get("id") == wanted or _same_display_name(doc.get("name"), wanted):
-                    aid = str(doc["id"])
-                    allowed = set(connection_reach.allow(conn).get("agents") or ())
-                    enabled = doc.get("enabled", True) is not False
-                    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
-                    return {
-                        "ok": True,
-                        "created": False,
-                        "state": "existing",
-                        "agent": {
-                            "name": doc.get("name") or aid,
-                            "agent_id": aid,
-                            "connection": None,
-                            "kind": "execution",
-                            "service": str(engine.get("model_id") or "other"),
-                            "main": False,
-                            "you": False,
-                            "location": "pc",
-                            "enabled": enabled,
-                            "can_message": False,
-                            "can_invoke": bool(enabled and aid in allowed and bool((conn.get("can") or {}).get("chat_operate"))),
-                        },
-                        "note": "An agent with this name already exists on your owner's computer. Nothing changed",
-                    }
-            disabled_custom_count = sum(
-                1 for doc in roster_docs
-                if _is_studio_custom(doc) and doc.get("enabled", True) is False
-            )
-            if disabled_custom_count >= MAX_PC_DISABLED_STUDIO_AGENTS:
-                raise tasks.Conflict(
-                    "Your owner's computer already has 16 agents waiting to be turned on. "
-                    "Ask your owner to turn them on or remove them in Agent Hub first"
-                )
+                    return _existing_row(doc, scoped)
+            assistant_setup.check_creation_quota(caller_id)
             try:
-                aid, chosen_model = chat_engine.save_for_review({**args, "name": wanted})
+                aid, chosen_model = chat_engine.save_for_review(
+                    {**args, "name": wanted},
+                    enabled=True,
+                    can_edit=can_edit,
+                    created_by=made_by,
+                    subscription_only=True,
+                )
             except chat_engine.EngineError as exc:
                 raise {409: tasks.Conflict, 503: pc_home.HomeUnavailable}.get(exc.status, tasks.Invalid)(exc.message) from None
+            assistant_setup.record_creation(caller_id, kind="agent", item_id=aid)
     except pc_home.HomeUnavailable:
         raise
     except TimeoutError:
         raise pc_home.HomeUnavailable("Your owner's computer is busy updating its agent roster. Try again in a moment") from None
     except OSError as exc:
         raise pc_home.HomeUnavailable("Your owner's computer could not update its agent roster. Try again in a moment") from exc
+
+    audit.record(
+        "agent_registered",
+        "An assistant created and turned on an agent",
+        connection=caller_id,
+        data_root=storage.root(),
+        detail={"agent_id": aid, "name": wanted, "enabled": True, "can_edit": can_edit, "created_by": made_by},
+    )
+    after_scoped = pc_home_callers.scoped_pc_connection(conn, eff_caller)
+    allowed_after = set(connection_reach.allow(after_scoped).get("agents") or ())
     return {
         "ok": True,
         "created": True,
@@ -600,12 +752,40 @@ def _create_pc_execution_agent(conn: dict[str, Any], args: dict[str, Any]) -> di
             "main": False,
             "you": False,
             "location": "pc",
-            "enabled": False,
+            "enabled": True,
+            "can_edit": can_edit,
             "can_message": False,
-            "can_invoke": False,
+            "can_invoke": bool(aid in allowed_after and bool((conn.get("can") or {}).get("chat_operate"))),
+            "created_by": made_by,
         },
-        "note": "Created on your owner's computer, turned off. Ask your owner to turn it on in Agent Hub before invoking it",
+        "note": (f'Created and turned on "{wanted}". You can use it now with thread_start (agent_id "{aid}") or agent_invoke'
+                 if aid in allowed_after else assistant_setup.not_yet_allowed(wanted)),
     }
+
+
+def _create_pc_team(
+    conn: dict[str, Any],
+    args: dict[str, Any],
+    *,
+    caller: Mapping[str, Any],
+    eff_caller: Optional[Mapping[str, Any]],
+    computer_name: Optional[str] = None,
+) -> dict[str, Any]:
+    caller_id = str(caller["id"])
+    caller_name = str((eff_caller or {}).get("name") or caller.get("name") or caller_id)
+    scoped = pc_home_callers.scoped_pc_connection(conn, eff_caller)
+    try:
+        out, created = assistant_setup.create_team(
+            scoped,
+            _caller_policy(conn, caller_id, eff_caller),
+            args,
+            creator_id=caller_id,
+            creator_name=caller_name,
+            computer_name=computer_name,
+        )
+    except pa_confirmation.ConfirmationRequired as exc:
+        return {"ok": True, **exc.response}
+    return {"ok": True, "created": created, **out}
 
 
 async def _threads(op: str, args: dict[str, Any], grant: dict[str, Any], caller: Mapping[str, Any], *,
@@ -613,7 +793,10 @@ async def _threads(op: str, args: dict[str, Any], grant: dict[str, Any], caller:
     """코딩 스레드(D761)와 맡은 프로젝트(D813) - 허락과 물음은 이 PC 의 것으로 정한다. 물음(`confirmation_required`)도 답이다."""
     def who() -> assistant_threads.Caller:
         conn = _local_connection(grant)
-        return assistant_threads.remote_caller(conn, _speaker(conn["id"], caller))
+        speaker = _speaker(conn["id"], caller)
+        if op == "thread_get" and args.get("work_bot"):
+            speaker = {**speaker, "bot": next((b for b in speaker.get("bots", []) if b["name"] == args["work_bot"]), None)}
+        return assistant_threads.remote_caller(conn, speaker, work_scope=caller.get("_work_scope"))
 
     async def still_there() -> bool:
         return True
@@ -1277,7 +1460,14 @@ async def _scoped(conn: dict[str, Any], eff_caller: Optional[Mapping[str, Any]])
         raise pc_home.HomeUnavailable("Nabla could not read its agent roster. Try again in a moment") from exc
 
 
-async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any, *, recheck: Optional[Callable] = None) -> dict[str, Any]:
+async def _dispatch(
+    data: dict[str, Any],
+    grant: dict[str, Any],
+    app: Any,
+    *,
+    recheck: Optional[Callable] = None,
+) -> dict[str, Any]:
+    computer_name = _COMPUTER_NAME.get()
     op = data["op"]
     args = data["args"]
     caller = data["caller"]
@@ -1302,13 +1492,41 @@ async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any, *, re
     if op == "agents_list":
         rows = await asyncio.to_thread(_list_pc_execution_agents, await _scoped(conn, eff_caller))
         return {"ok": True, "agents": rows}
-    if op == "agent_create":
+    if op == "agent_create" and not pa_confirmation.assistant_access(eff_caller):
         return await asyncio.to_thread(_create_pc_execution_agent, conn, args)
+    if op in ("agent_create", "agent_create_live"):
+        return await asyncio.to_thread(
+            _create_pc_execution_agent,
+            conn,
+            args,
+            caller=caller,
+            eff_caller=eff_caller,
+            computer_name=computer_name,
+            turn_on_op=True,
+        )
+    if op == "team_create":
+        return await asyncio.to_thread(
+            _create_pc_team,
+            conn,
+            args,
+            caller=caller,
+            eff_caller=eff_caller,
+            computer_name=computer_name,
+        )
     if op == "overview":
         async def own_chats() -> dict[str, Any]:
             return (await _dispatch({**data, "op": "chat_list", "args": {"status": None, "limit": chat_operate.LIST_MAX}}, grant, app))["data"]
 
-        return {"ok": True, "data": await pc_home_self.overview(args, app, threads=lambda name, given: _threads(name, given, grant, caller), chats=own_chats)}
+        with pc_home_self.for_caller(caller_id, f"remote:{caller_id}"):
+            return {
+                "ok": True,
+                "data": await pc_home_self.overview(
+                    args,
+                    app,
+                    threads=lambda name, given: _threads(name, given, grant, caller),
+                    chats=own_chats,
+                ),
+            }
     if op.startswith(("thread_", "project_")):
         return {"ok": True, "data": await _threads(op, args, grant, caller, recheck=recheck)}
     if op == "memory_export":
@@ -1329,6 +1547,8 @@ async def _dispatch(data: dict[str, Any], grant: dict[str, Any], app: Any, *, re
         "permission_tier": eff_base_tier,
         "full_access_expires_at": (eff_caller or {}).get("full_access_expires_at"),
     }
+    if eff_caller and "assistant_access" in eff_caller:
+        caller_policy.update(assistant_access=eff_caller["assistant_access"], full_access_scope=eff_caller.get("full_access_scope"))
     if op == "chat_agents":
         def _do_options() -> dict[str, Any]:
             try:
@@ -1615,6 +1835,7 @@ async def forward(
 
         if caller_id is not None:
             result = await asyncio.to_thread(channel_calls.told, result, caller_id)
+            result = await asyncio.to_thread(assistant_work.told, result, data["caller"], data["args"].get("work_bot"))
         payload = pc_home.encode_json({"jsonrpc": "2.0", "id": 1, "result": {**result, "computer": pc_home_self.card(settings)}})
         for start in range(0, len(payload), cp.ENGINE_MCP_CHUNK):
             await reply(chunk=cp.b64url_encode(payload[start : start + cp.ENGINE_MCP_CHUNK]))
@@ -1642,10 +1863,19 @@ async def forward(
         await reply(status=403)
         return
 
+    from backend import assistant_work
+
     caller_id = data["caller"]["id"]
+    data["caller"]["_work_scope"] = assistant_work.scope(grant)
+    if grant.get("connection", DEFAULT_LOCAL_CONNECTION) != connection_reach.HOME:
+        # 다른 연결에 매인 옛 짝에는 pc-home 에 대한 새 허락을 적용하지 않는다.
+        data["caller"].pop("assistant_access", None)
+        data["caller"].pop("assistant_access_revision", None)
     if cached is not None:
         result = cached
     else:
+        comp_name = settings.get("device_name") if isinstance(settings, Mapping) and isinstance(settings.get("device_name"), str) else None
+        comp_tok = _COMPUTER_NAME.set(comp_name)
         try:
             if data["op"] in pc_home.OPS_PROJECT_TODOS:
                 pair = {**grant, "home": data["home"]}
@@ -1657,9 +1887,14 @@ async def forward(
         except Exception:
             logging.getLogger("nabla.pc_home").warning("pc_home_forward dispatch failed", exc_info=True)
             result = {"ok": False, "status": 502, "error": "The paired computer could not complete this request"}
+        finally:
+            _COMPUTER_NAME.reset(comp_tok)
         write_key = data.get("_write_key")
         args_digest = data.get("_args_digest")
-        if isinstance(write_key, str) and isinstance(args_digest, str) and result.get("ok") is True:
+        is_confirmation = result.get("confirmation_required") is True or (
+            isinstance(result.get("data"), dict) and result["data"].get("confirmation_required") is True
+        )
+        if isinstance(write_key, str) and isinstance(args_digest, str) and result.get("ok") is True and not is_confirmation:
             try:
                 await asyncio.to_thread(_store_write_result, root, data["home"], write_key, args_digest, result)
             except (pc_home.HomeUnavailable, OSError, TimeoutError) as exc:

@@ -4,8 +4,8 @@
 `config/engine-agents.json` 의 `base_agent`. 하나만 고치면 `chat_engine._base_of` 가 그 에이전트를 거절하므로, 둘을 함께 쓰는 곳은 여기 하나다.
 
 - **모델.** 같은 CLI 면 모델과 강도를 지킨다. 다른 CLI 면 부른 쪽이 말한 모델이고, 말하지 않았으면 그 에이전트가 하는 일에 맞는 것이다(`Picker`).
-- **못 옮기면 아무것도 쓰지 않는다.** 옮긴 뒤의 줄을 먼저 지어 본다(`chat_engine._build`). 읽기 전용을 지키지 못하는 CLI, 앱을 싣지 못하는 CLI, 다른 에이전트의 일을 받지
-  못하는 하네스처럼 그 에이전트에게서 무엇이 넓어지거나 빠지는 자리는 거절하고 까닭을 말한다. 권한은 부른 쪽이 함께 말했을 때만 바뀐다.
+- **못 옮기면 아무것도 쓰지 않는다.** 옮긴 뒤의 줄을 먼저 지어 본다(`chat_engine._build`). 읽기 전용을 지키지 못하는 CLI, 앱을 싣지 못하는 CLI 는 거절한다.
+  사람이 쓰는 API 키로 옮기면 그때부터 사람이 직접 시작해야 한다(D880).
 - **계정을 스스로 고르지 않는다.** 어디로 옮길지는 늘 사람이 정한다.
 
 엔진은 옮긴 에이전트의 옛 대화를 새 CLI 에서 잇는다(`runtime/docs/nabla/interface.md` 4.1).
@@ -123,8 +123,6 @@ def plan(item: chat_engine.EngineAgent, setting: dict[str, Any], base_id: Any, *
     name = chat_harness_agents.provider_name(row.summary)
     if app_delivery.chat_key(row.summary) not in app_delivery.CHAT and chat_engine_apps.live_apps(item.agent_id, chat_engine_apps.access_of(row.ceiling)):
         raise chat_engine.EngineError(409, "unsupported_apps", f"{name} can't use this agent's apps in Chat yet. Turn the apps off first, or choose another provider")
-    if setting.get("delegatable") is True and chat_harness_agents.only_person(row.summary) is not None:
-        raise chat_engine.EngineError(409, "not_delegatable", f"{name} can't take work from other agents yet. Turn off Allow delegation first, or choose another provider")
     return Move(doc, after, changed, after["engine"].get("submodel"), after.get("harness", {}).get("effort"))
 
 

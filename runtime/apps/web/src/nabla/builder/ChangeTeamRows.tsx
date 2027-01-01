@@ -7,8 +7,7 @@ import { Button } from "../../components/ui/button";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { cardText, reviewText } from "../inlineCard/inlineCard.logic";
 import { useInlineCardCopy } from "../inlineCard/inlineCardCopy";
-import { useNablaAgentsSnapshot } from "../nablaAgents";
-import { closedMembers, labelsIn, outcomeText, toggled } from "./buildCard.logic";
+import { labelsIn, outcomeText, toggled } from "./buildCard.logic";
 import type { AgentChangePlan, AgentChangeRow } from "./builderHost";
 import { saveTeam } from "./capabilityActions";
 import { BuildTexts, PickRow } from "./parts";
@@ -39,7 +38,6 @@ export function useChangeTeams(
   plan: AgentChangePlan,
   environmentId: EnvironmentId,
 ) {
-  const { agents } = useNablaAgentsSnapshot(environmentId);
   const { teams = [], changes } = plan;
   const { reply, builder } = card;
   const teamsOnly = changes.length === 0 && teams.length > 0;
@@ -69,7 +67,6 @@ export function useChangeTeams(
       key,
       hidden,
       saved,
-      closed: closedMembers(team, agents),
       picked: !hidden && picked.has(id),
       error: hidden ? hiddenReason : saved ? undefined : reply === null ? failure?.message : reason,
       failure,
@@ -128,7 +125,7 @@ export function useChangeTeams(
     };
     let pending = false;
     for (const row of rows) {
-      const { team, key, closed } = row;
+      const { team, key } = row;
       const { id } = team;
       const forgotten = !teamsOnly && action === "skip" && !failed && !row.hidden;
       if (ids.includes(id) || (forgotten && (await builder?.matchesStructure?.(team)))) {
@@ -150,9 +147,8 @@ export function useChangeTeams(
         continue;
       }
       try {
-        const closedIds = closed.map(({ agentId }) => agentId);
         remember(id);
-        await card.once(key, () => saveTeam(builder, team, closedIds));
+        await card.once(key, () => saveTeam(builder, team));
         ids.push(id);
         card.review(key, { failure: null });
         completed.push(created(id));
@@ -198,13 +194,12 @@ export function ChangeTeamRows(props: {
   const [expanded, expand] = useState<ReadonlySet<string>>(
     () => new Set(teamsOnly ? teams.rows.slice(0, 1).map(({ team }) => team.id) : []),
   );
-  return teams.rows.map(({ team, closed, picked, saved, error, hidden, failure }) => {
+  return teams.rows.map(({ team, picked, saved, error, hidden, failure }) => {
     const { id, lead, members } = team;
     const name = cardText(team.name, id);
     const leader = lookOf(lead);
     const open = expanded.has(id);
     const selected = teams.made === null ? picked && !failure : saved;
-    const names = closed.map(({ name }) => name);
     return (
       <li key={id} className={selected || error ? "py-1.5" : "py-1.5 opacity-65"}>
         <PickRow
@@ -234,12 +229,6 @@ export function ChangeTeamRows(props: {
             </span>
           )}
         </PickRow>
-        {!hidden && !saved && teams.made === null && closed.length > 0 && (
-          <p className="px-2 text-xs wrap-anywhere">
-            {copy.opensNext(names)}
-            {names.length > 1 && ` · ${names.join(", ")}`}
-          </p>
-        )}
         {error && (
           <div className="flex items-center justify-between gap-2 px-2 text-xs text-destructive">
             <span className="wrap-anywhere">{cardText(error, "Couldn't create team")}</span>

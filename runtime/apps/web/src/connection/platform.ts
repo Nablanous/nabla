@@ -4,6 +4,7 @@ import {
   Persistence,
 } from "@nabla-engine/client-runtime/platform";
 import {
+  attachPrimaryDescriptor,
   BearerConnectionCredential,
   BearerConnectionProfile,
   BearerConnectionRegistration,
@@ -16,6 +17,7 @@ import {
   type PlatformConnectionRegistration,
   PrimaryConnectionRegistration,
   PrimaryConnectionTarget,
+  readPrimaryDescriptor,
   sshTargetKey,
   Wakeups,
 } from "@nabla-engine/client-runtime/connection";
@@ -80,13 +82,29 @@ export const primaryHeldAtom = Atom.make(isNativeRuntime()).pipe(
   Atom.keepAlive,
   Atom.withLabel("nabla:primary-held"),
 );
+/** True while primary descriptor discovery waits for Nabla's engine readiness gate. */
+export const primaryDiscoveryHeldAtom = Atom.make(isNativeRuntime()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nabla:primary-discovery-held"),
+);
+const primaryDiscoveryListeners = new Set<() => void>();
 let releasePrimaryConnection = () => {};
 const primaryConnectionAllowed = new Promise<void>((resolve) => {
   releasePrimaryConnection = resolve;
 });
 
+/** Nabla: lets primary environment discovery run in parallel with sign-in while keeping WS held. */
+export function allowPrimaryDiscovery(): void {
+  const wasHeld = appAtomRegistry.get(primaryDiscoveryHeldAtom);
+  appAtomRegistry.set(primaryDiscoveryHeldAtom, false);
+  if (wasHeld) {
+    for (const listener of primaryDiscoveryListeners) listener();
+  }
+}
+
 /** Nabla: the engine answers, so the primary connection may start. Later calls change nothing. */
 export function allowPrimaryConnection(): void {
+  appAtomRegistry.set(primaryDiscoveryHeldAtom, false);
   appAtomRegistry.set(primaryHeldAtom, false);
   releasePrimaryConnection();
 }
@@ -478,14 +496,14 @@ const loadPrimaryConnectionRegistration = Effect.fn(
     Effect.provide(PrimaryEnvironmentHttpLayer.layer),
     Effect.mapError(mapRemoteEnvironmentError),
   );
-  return new PrimaryConnectionRegistration({
-    target: new PrimaryConnectionTarget({
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      httpBaseUrl: resolved.target.httpBaseUrl,
-      wsBaseUrl: resolved.target.wsBaseUrl,
-    }),
+  const target = new PrimaryConnectionTarget({
+    environmentId: descriptor.environmentId,
+    label: descriptor.label,
+    httpBaseUrl: resolved.target.httpBaseUrl,
+    wsBaseUrl: resolved.target.wsBaseUrl,
   });
+  attachPrimaryDescriptor(target, descriptor);
+  return new PrimaryConnectionRegistration({ target });
 });
 
 const loadSecondaryConnectionRegistration = Effect.fn(
@@ -607,6 +625,15 @@ function confirmedPrimaryRegistration(
   const kept = rememberPrimary(resolved.target, { environmentId, label });
   if (known === null) return answered;
   if (known.registration.target.environmentId === environmentId) {
+    if (
+      known.registration.target._tag === "PrimaryConnectionTarget" &&
+      answered.registration.target._tag === "PrimaryConnectionTarget"
+    ) {
+      const descriptor = readPrimaryDescriptor(answered.registration.target);
+      if (descriptor !== undefined) {
+        attachPrimaryDescriptor(known.registration.target, descriptor);
+      }
+    }
     return { signature: known.signature, registration: known.registration };
   }
   // Without the new record the page would come back to the old engine and start over forever.
@@ -759,7 +786,10 @@ const layerPlatformConnectionSource = Layer.effect(
             : cached === undefined
               ? rememberedPrimaryRegistration(primaryTarget, signature)
               : null;
-        if (known !== null && (known.remembered !== true || appAtomRegistry.get(primaryHeldAtom))) {
+        if (
+          known !== null &&
+          (known.remembered !== true || appAtomRegistry.get(primaryDiscoveryHeldAtom))
+        ) {
           next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, known);
           registrations.push(known.registration);
         } else {
@@ -885,8 +915,22 @@ const layerPlatformConnectionSource = Layer.effect(
       return registrations as ReadonlyArray<PlatformConnectionRegistration>;
     }).pipe(Effect.provide(FetchHttpClient.layer));
 
+    const discoveryWakeups = Stream.callback<void>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const listener = () => Queue.offerUnsafe(queue, undefined);
+          primaryDiscoveryListeners.add(listener);
+          return listener;
+        }),
+        (listener) =>
+          Effect.sync(() => {
+            primaryDiscoveryListeners.delete(listener);
+          }),
+      ).pipe(Effect.asVoid),
+    );
+
     return PlatformConnectionSource.PlatformConnectionSource.of({
-      registrations: Stream.tick(PLATFORM_POLL_INTERVAL).pipe(
+      registrations: Stream.merge(Stream.tick(PLATFORM_POLL_INTERVAL), discoveryWakeups).pipe(
         Stream.mapEffect(() => buildPlatformRegistrations),
       ),
     });

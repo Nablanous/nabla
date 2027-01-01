@@ -418,13 +418,19 @@ const WORKING_LEVELS: ReadonlyMap<string, string> = new Map([
   ["persistent", "Keeps working through long-running tasks on its own"],
 ]);
 
-function capabilityModelOption(descriptor: ProviderOptionDescriptor): OrchestratorMcpModelOption {
+function capabilityModelOption(
+  descriptor: ProviderOptionDescriptor,
+  explainedLevels: Set<string>,
+  specialist: boolean,
+): OrchestratorMcpModelOption {
   const defaultValue = getProviderOptionCurrentValue(descriptor);
   const descriptions: Record<string, string> = {};
   if (descriptor.type === "select" && descriptor.id === "reasoningEffort") {
     for (const { id } of descriptor.options) {
       const words = WORKING_LEVELS.get(id);
-      if (words !== undefined) descriptions[id] = words;
+      if (words === undefined || (specialist && explainedLevels.has(id))) continue;
+      descriptions[id] = words;
+      explainedLevels.add(id);
     }
   }
   return {
@@ -2408,6 +2414,12 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      const threadId = yield* NablaDelegation.scheduledTaskCreation(
+        parent,
+        bindToCurrentThread,
+      ).pipe(
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+      );
       // Never end on a lone high surrogate, which renders as a broken character.
       const derivedTitle = (input.prompt.split("\n")[0]?.trim() ?? "")
         .slice(0, 80)
@@ -2419,7 +2431,7 @@ const make = Effect.gen(function* () {
         enabled: input.enabled ?? true,
         schedule: input.schedule,
         projectId,
-        threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
+        threadId,
         threadMode: input.freshSession
           ? "fresh_session"
           : bindToCurrentThread
@@ -2456,6 +2468,8 @@ const make = Effect.gen(function* () {
       function* (scope, input) {
         const { parent } = yield* loadCaller(scope, []);
         const projectId = input.projectId ?? parent?.thread.projectId;
+        // The reason can quote an unexpected error, so only an agent in a thread reads it.
+        const showsReason = parent !== undefined && scope.client === undefined;
         const { tasks } = yield* scheduledTasks
           .list()
           .pipe(
@@ -2470,7 +2484,12 @@ const make = Effect.gen(function* () {
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
-            .map((task) => scheduledTaskSummary(task, false)),
+            .map((task) => ({
+              ...scheduledTaskSummary(task, false),
+              ...(showsReason && task.lastRunStatus === "failed" && task.lastRunError !== null
+                ? { lastRunError: task.lastRunError }
+                : {}),
+            })),
         };
       },
     ),
@@ -2736,6 +2755,8 @@ const make = Effect.gen(function* () {
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const targets = yield* NablaDelegation.delegationTargets(providers);
       const closedConstraints = yield* NablaDelegation.closedConstraints(providers);
+      // WORKING_LEVELS fixes the wording for each id. Only count levels actually listed.
+      const explainedLevels = new Set<string>();
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -2750,7 +2771,8 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: targets.map(({ provider, own }) => {
+        providers: targets.map(({ provider, own, description }) => {
+          const about = description?.trim().replace(/\s+/g, " ");
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
             parent === undefined ||
@@ -2787,6 +2809,7 @@ const make = Effect.gen(function* () {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
+            ...(about ? { about } : {}),
             models: listed.map((model) => {
               const options = NablaDelegation.optionsForAgents(provider, model, own);
               return {
@@ -2794,7 +2817,13 @@ const make = Effect.gen(function* () {
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()
                   ? {}
                   : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+                ...(options.length === 0
+                  ? {}
+                  : {
+                      options: options.map((option) =>
+                        capabilityModelOption(option, explainedLevels, description !== undefined),
+                      ),
+                    }),
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),

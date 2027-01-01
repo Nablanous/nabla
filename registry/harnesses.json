@@ -103,7 +103,7 @@
         "{prompt}"
       ],
       "measured": true,
-      "docs_url": "https://www.antigravity.google/docs/cli/install/",
+      "docs_url": "https://antigravity.google/docs/getting-started/#setup",
       "login": "agy login --no-browser",
       "source": "official",
       "measured_on": "2026-09-07",
@@ -541,7 +541,7 @@
         "{prompt}"
       ],
       "measured": true,
-      "docs_url": "https://cursor.com/docs/cli/installation",
+      "docs_url": "https://docs.grok.com/build/whats-new",
       "source": "official",
       "measured_on": "2026-10-11",
       "login": "cursor-agent login",
@@ -1292,7 +1292,7 @@
       "env": null,
       "headless": null,
       "measured": false,
-      "docs_url": "https://docs.trae.cn/cli_get-started-with-trae-cli-2",
+      "docs_url": "https://docs.trae.cn/cli_get-started-with-trae-cli",
       "source": "official",
       "chat": {
         "models": "none",

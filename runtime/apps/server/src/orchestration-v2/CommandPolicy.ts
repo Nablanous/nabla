@@ -221,6 +221,11 @@ function resolveDeliveryIntent(
 
   const activeRun = projection.runs.findLast(isActiveRun);
   if (activeRun === undefined) return { type: "start_immediately" };
+  // Nabla: what a turn beside the conversation takes in never reaches the conversation's session,
+  // and the composer asks to steer by default. A steer that names the turn has no intent.
+  if (activeRun.besideConversation === true && deliveryIntent !== "restart") {
+    return { type: "queue_after_active" };
+  }
   if (deliveryIntent === "steer") {
     return { type: "steer_active", targetRunId: activeRun.id };
   }

@@ -9,10 +9,9 @@ import type {
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 
+import { laterPart } from "~/nabla/laterPart";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { DeviceSetup } from "../device/DeviceSetup";
-import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -27,6 +26,14 @@ import { Dialog } from "../ui/dialog";
 import { WizardPopup } from "../ui/wizard";
 import { findRevertCheckpoint } from "../../session-logic";
 import { registerThreadOverlay } from "./threadOverlayRetention";
+
+// Nabla: a dialog's body loads when it opens (D927).
+const DeviceSetup = laterPart(() =>
+  import("../device/DeviceSetup").then((module) => module.DeviceSetup),
+);
+const PullRequestThreadDialog = laterPart(() =>
+  import("../PullRequestThreadDialog").then((module) => module.PullRequestThreadDialog),
+);
 
 /**
  * Open state for overlays the chat view hosts. It lives in atoms rather than
@@ -119,7 +126,7 @@ export function DeviceSetupDialogHost(props: {
       }}
     >
       <WizardPopup>
-        {threadRef ? (
+        {open && threadRef ? (
           <DeviceSetup
             environmentId={threadRef.environmentId}
             state={props.state}

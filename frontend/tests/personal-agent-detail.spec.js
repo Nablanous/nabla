@@ -3,10 +3,34 @@
 // 줄은 project-manager.spec.js 가, 최근에 한 일 가운데 에이전트끼리의 메시지는 trusted-agents.spec.js 가, 앱 연결 요청은 apps-personal.spec.js 가 잰다.
 // Remove 는 확인 창을 거쳐 등록을 지우고 연결을 철회한다(`DELETE /api/personal-agents/{id}`, 등록이 없는 연결은 `POST /api/connections/{id}/revoke`). 클라우드 서비스(고정 MCP)에는 Remove 가 없다.
 // 개요 · 연결 · 등록 쓰기는 agentsTab.js 의 스텁이다 - 실제 연결 · 열쇠 · 에이전트는 건드리지 않는다.
+import { openInbox, quietBotChats } from './frame.js'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
-import { openAgents, stubAgentsTab } from './agentsTab.js'
-import { CONNECTIONS, JASON, ROSTER as HARNESSES, STATUSES, stubTeams } from './agentHubFixtures.js'
+import { openAdvanced, openAgents, stubAgentsTab } from './agentsTab.js'
+import { CONNECTIONS, JASON, RESEARCH_TEAM, ROSTER as HARNESSES, STATUSES, specialized, stubTeams } from './agentHubFixtures.js'
 import { caller, stubManagers } from './managerFixture.js'
+
+const SHOTS = process.env.NABLA_ASSISTANT_CHECKS_SHOTS || ''
+const agoMs = (ms) => new Date(Date.now() - ms - 30_000).toISOString()
+const MINUTE = 60_000
+const HOUR = 3_600_000
+const DAY = 86_400_000
+
+async function snapPair(page, baseName) {
+  if (!SHOTS) return
+  mkdirSync(SHOTS, { recursive: true })
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; return document.fonts.ready })
+  await page.screenshot({ path: join(SHOTS, `${baseName}-1280-light.png`), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+  await page.screenshot({ path: join(SHOTS, baseName + '-1280-dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; return document.fonts.ready })
+  await page.screenshot({ path: join(SHOTS, `${baseName}-390-dark.png`), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  await page.setViewportSize({ width: 1400, height: 1000 })
+}
 
 const ROSTER = HARNESSES.map((agent) => ({ ...agent, agent_class: 'base' }))
 const JASON_ROW = { ...JASON, registered: true, runtime_agent: 'codex' }               // 표본의 런타임은 로스터 표본에 있는 Codex 다(실제 Jason 은 Hermes 위에서 돈다)
@@ -52,8 +76,9 @@ test('the page is a face, one state word and one group of settings, and says not
   await expect(detail.locator('[data-logo="hermes"]')).toHaveCount(1)
   await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText('Connected')
   await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last contact 3h ago')
-  await expect(detail.locator('.settings-row-title')).toHaveText(['Before starting work', 'Edit files', 'Tools'])
-  await expect(detail.getByTestId('personal-agent-tools')).toContainText('2 on')
+  await expect(detail.locator('.settings-row-title')).toHaveText(['Access'])
+  for (const id of ['personal-agent-tools', 'personal-can-edit', 'personal-allow-all']) await expect(detail.getByTestId(id)).toHaveCount(0)
+  await snapPair(page, 'access-setting')
   for (const gone of ['personal-agent-status-line', 'personal-agent-projects', 'personal-agent-limits', 'personal-agent-apps-requests', 'personal-agent-recent']) await expect(detail.getByTestId(gone), gone).toHaveCount(0)
   for (const gone of ['Chat', 'Test', 'Login']) await expect(detail.getByRole('button', { name: gone, exact: true }), gone).toHaveCount(0)      // Nabla 가 이 에이전트를 실행하지 않는다
   for (const raw of ['hermes-jason', 'chat_start', 'nabla mcp']) await expect(detail).not.toContainText(raw)
@@ -80,70 +105,130 @@ test('the facts of the connection stand behind the menu, and Runs on opens the a
   await expect(page.getByTestId('agent-detail-header').getByRole('heading', { name: 'Codex', level: 1 })).toBeVisible()
 })
 
-test('an assistant asks first until you turn that off, and you can pick when it asks again', async ({ page }) => {
+async function accessApi(page, calls, pending = []) {
   const saved = []
-  const calls = await openHub(page, { connections: { connections: [jason()] } })
-  await page.route((url) => url.pathname === '/api/connections/hermes-jason/permission-tier', (route) => {
+  await page.route('**/api/connect/assistant-access', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { pending } })
     const body = route.request().postDataJSON()
     saved.push(body)
-    const until = body.full_access_hours ? new Date(Date.now() + body.full_access_hours * 3_600_000).toISOString() : null
-    calls.connections.connections['hermes-jason'] = { ...jason(), permission_tier: body.permission_tier, full_access_expires_at: until,   // 화면은 저장한 뒤 연결을 다시 읽는다
-      ...(body.permission_tier === 'full_access' ? { full_access_scope: { work: 'all' } } : {}) }
-    return route.fulfill({ json: calls.connections.connections['hermes-jason'] })
+    if (body.target) {
+      const id = body.target.split(':')[1]
+      const full = body.access === 'full'
+      calls.connections.connections[id] = { ...jason(), assistant_access: body.access, permission_tier: full ? 'full_access' : 'supervised_strict',
+        full_access_expires_at: body.hours ? new Date(Date.now() + body.hours * 3_600_000).toISOString() : null,
+        full_access_scope: full ? { work: 'all' } : null, allow: { ...jason().allow, max_permission: 'edits' } }
+    }
+    pending = []
+    return route.fulfill({ json: { pending } })
   })
+  return saved
+}
+
+test('an assistant asks first until you turn that off, and you can pick when it asks again', async ({ page }) => {
+  const calls = await openHub(page, { connections: { connections: [jason({ assistant_access: 'ask' })] } })
+  const saved = await accessApi(page, calls)
   const start = (await openDetail(page)).getByTestId('personal-start')
   const ask = page.getByTestId('ask-box')
-  await expect(start.locator('option')).toHaveText(['Ask first', "Don't ask", "Don't ask for 24 hours", "Don't ask for 7 days"])
+  await expect(start.locator('option')).toHaveText(['Ask first', 'Full access', "Full access for 24 hours", "Full access for 7 days"])
   await expect(start.locator('option:checked')).toHaveText('Ask first')
 
-  await start.selectOption({ label: "Don't ask" })
-  await expect(ask).toContainText('Let Jason start work without asking?')
+  await start.selectOption({ label: 'Full access' })
+  await expect(ask).toContainText('Give Jason full access?')
+  await expect(ask).toContainText('run commands on this PC')
+  await expect(ask).toContainText('If you signed in with 0.7.14, sign in again from that app to create teams or stop threads.')
+  await expect(ask).not.toContainText('future tools')
+  await snapPair(page, 'access-confirm')
   await ask.getByRole('button', { name: 'Cancel' }).click()
   await expect(start.locator('option:checked')).toHaveText('Ask first')
   expect(saved).toEqual([])
-  await start.selectOption({ label: "Don't ask" })
-  await ask.getByRole('button', { name: "Don't ask" }).click()
-  await expect(start.locator('option:checked')).toHaveText("Don't ask")
-  await start.selectOption({ label: "Don't ask for 24 hours" })                         // 이미 묻지 않는 연결의 기한만 바꾸는 것은 묻지 않는다
-  await expect(start.locator('option:checked')).toHaveText(/^Don't ask until /)
+  await start.selectOption({ label: 'Full access' })
+  await ask.getByRole('button', { name: 'Give full access' }).click()
+  await expect(start.locator('option:checked')).toHaveText('Full access')
+  await start.selectOption({ label: "Full access for 24 hours" })                         // 이미 묻지 않는 연결의 기한만 바꾸는 것은 묻지 않는다
+  await expect(start.locator('option:checked')).toHaveText(/^Full access until /)
   await start.selectOption({ label: 'Ask first' })                                     // 다시 묻게 하는 것은 확인이 없다
   await expect(start.locator('option:checked')).toHaveText('Ask first')
-  expect(saved).toEqual([{ permission_tier: 'full_access', full_access_hours: null }, { permission_tier: 'full_access', full_access_hours: 24 },
-    { permission_tier: 'supervised_strict', full_access_hours: null }])
+  expect(saved).toEqual([{ target: 'local:hermes-jason', access: 'full', hours: null }, { target: 'local:hermes-jason', access: 'full', hours: 24 },
+    { target: 'local:hermes-jason', access: 'ask', hours: null }])
+})
+
+test('a limited assistant can choose Ask first directly without enabling full access', async ({ page }) => {
+  const calls = await openHub(page, { connections: { connections: [jason()] } })
+  const saved = await accessApi(page, calls)
+  const start = (await openDetail(page)).getByTestId('personal-start')
+  await expect(start.locator('option:checked')).toHaveText('Ask first (limited)')
+  const dialog = page.getByTestId('ask-box')
+  await start.selectOption('ask')
+  await expect(dialog).toContainText('folder, agent and plan-only limits')
+  await expect(dialog).toContainText('run commands on this PC')
+  await expect(dialog).toContainText('all your agents, teams and projects')
+  await expect(dialog).toContainText('available tools')
+  await snapPair(page, 'access-ask')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(start).toHaveValue('legacy')
+  expect(saved).toEqual([])
+  await start.selectOption('ask')
+  await dialog.getByRole('button', { name: 'Use Ask first' }).click()
+  await expect(start).toHaveValue('ask')
+  expect(saved).toEqual([{ target: 'local:hermes-jason', access: 'ask', hours: null }])
 })
 
 test('a choice from before the update covers chats only and says so until you choose again', async ({ page }) => {
   const old = jason({ permission_tier: 'full_access' })
   const calls = await openHub(page, { connections: { connections: [old] } })
-  await page.route((url) => url.pathname === '/api/connections/hermes-jason/permission-tier', (route) => {
-    calls.connections.connections[old.id] = { ...old, full_access_scope: { work: 'all' } }
-    return route.fulfill({ json: calls.connections.connections[old.id] })
-  })
+  await accessApi(page, calls)
   const start = (await openDetail(page)).getByTestId('personal-start')
-  await expect(start.locator('option:checked')).toHaveText("Don't ask in chats")
-  await start.selectOption({ label: "Don't ask" })
-  await page.getByTestId('ask-box').getByRole('button', { name: "Don't ask" }).click()
-  await expect(start.locator('option:checked')).toHaveText("Don't ask")
-  await expect(start.locator('option')).toHaveText(['Ask first', "Don't ask", "Don't ask for 24 hours", "Don't ask for 7 days"])
+  await expect(start.locator('option:checked')).toHaveText("Don't ask in chats (limited)")
+  await start.selectOption({ label: 'Full access' })
+  await page.getByTestId('ask-box').getByRole('button', { name: 'Give full access' }).click()
+  await expect(start.locator('option:checked')).toHaveText('Full access')
+  await expect(start.locator('option')).toHaveText(['Ask first', 'Full access', "Full access for 24 hours", "Full access for 7 days"])
 })
 
-test('it uses every agent, team and project, so there is nothing to pick but whether it may edit files', async ({ page }) => {
+test('one access choice covers agents, teams, projects and edits', async ({ page }) => {
   const calls = await openHub(page, { connections: { connections: [jason()] } })
-  const edit = (await openDetail(page)).getByRole('switch', { name: 'Edit files' })
-  await expect(edit).toHaveAttribute('aria-checked', 'false')
-  await edit.click()
-  await expect(edit).toHaveAttribute('aria-checked', 'true')
-  expect(calls.connections.puts.map((put) => [put.id, put.body.allow])).toEqual([['hermes-jason', { ...jason().allow, max_permission: 'edits' }]])
+  const saved = await accessApi(page, calls)
+  const detail = await openDetail(page)
+  await expect(detail.getByRole('switch', { name: 'Edit files' })).toHaveCount(0)
+  await detail.getByTestId('personal-start').selectOption('full')
+  await page.getByRole('button', { name: 'Give full access' }).click()
+  await expect(detail.getByTestId('personal-start')).toHaveValue('full')
+  expect(saved).toEqual([{ target: 'local:hermes-jason', access: 'full', hours: null }])
+  expect(calls.connections.puts).toEqual([])
 })
 
-test('an agent limited before the update says how far it reaches, and one click opens everything', async ({ page }) => {
+test('a limited assistant and the others on the same list can be changed once in Agent Hub', async ({ page }) => {
   const narrow = { agents: ['codex'], teams: [], workspace_roots: [{ name: 'web-app', path: 'C:/src/web-app' }], max_permission: 'plan' }
+  const pending = ['local:hermes-jason', 'remote:other']
+  const saved = await accessApi(page, null, pending)
   const calls = await openHub(page, { connections: { connections: [jason({ allow: narrow })], limits: { 'hermes-jason': { projects: [1, 5], agents: [1, 9], teams: [0, 1] } } } })
-  const detail = await openDetail(page)
-  await expect(detail.getByTestId('personal-agent-limits')).toContainText('1 of 5 projects · 1 of 9 agents · 0 of 1 team')
-  await detail.getByTestId('personal-allow-all').click()
-  await expect(detail.getByTestId('personal-agent-limits')).toHaveCount(0)
-  expect(calls.connections.puts.map((put) => put.body.allow)).toEqual([{ ...narrow, all: true }])       // 다른 칸은 그대로다
+  const offer = page.getByTestId('assistant-access-offer')
+  await expect(offer).toContainText('all 2 connected assistants')
+  await expect(offer).toContainText('edit files')
+  await offer.scrollIntoViewIfNeeded()
+  await snapPair(page, 'access-hub')
+  await offer.getByRole('button', { name: 'Give full access' }).click()
+  await expect(offer).toHaveCount(0)
+  expect(saved).toEqual([{ pending, access: 'full' }])
+  expect(calls.connections.puts).toEqual([])
+})
+
+test('Needs you asks once and keeping existing access dismisses it in both places', async ({ page }) => {
+  const pending = ['local:hermes-jason', 'remote:other']
+  await quietBotChats(page)
+  const saved = await accessApi(page, null, pending)
+  await openHub(page, { connections: { connections: [jason()] } })
+  await openInbox(page)
+  const offer = page.getByTestId('assistant-access-offer').filter({ visible: true })
+  await expect(offer).toContainText('If you signed in with 0.7.14, sign in again from that app to create teams or stop threads.')
+  await expect(offer).not.toContainText('future tools')
+  await snapPair(page, 'access-needs-you')
+  await offer.getByRole('button', { name: 'Keep current access' }).click()
+  await expect(offer).toHaveCount(0)
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+  await expect(page.getByTestId('personal-agent-card').first()).toBeVisible()
+  await expect(page.getByTestId('assistant-access-offer')).toHaveCount(0)
+  expect(saved).toEqual([{ pending, access: 'keep' }])
 })
 
 test('a remote app has the same two choices, saved for that app alone, and a save that fails says so', async ({ page }) => {
@@ -156,19 +241,24 @@ test('a remote app has the same two choices, saved for that app alone, and a sav
   const detail = detailOf(page)
   await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last contact 20m ago')
   await expect(detail.getByTestId('personal-agent-account-label')).toHaveText('Work')
-  await expect(detail.locator('.settings-row-title')).toHaveText(['Before starting work', 'Edit files', 'Access'])          // 도구는 앱마다 켜지 않는다
-  const edit = detail.getByRole('switch', { name: 'Edit files' })
-  await expect(edit).toHaveAttribute('aria-checked', 'true')                            // 제 값이 없으면 앱들이 함께 지나는 연결의 값이다
-  await edit.click()
-  await expect(edit).toHaveAttribute('aria-checked', 'false')
-  await detail.getByTestId('personal-allow-all').click()
-  await expect(detail.getByTestId('personal-agent-limits')).toHaveCount(0)
-  expect(state.asked.callers).toEqual([{ id: 'usr-grok', max_permission: 'plan' }, { id: 'usr-grok', allow_all: true }])
-
-  await page.route('**/api/connect/pc-home/callers/*', (route) => route.fulfill({ status: 500, json: { detail: 'Disk is full' } }))
-  await edit.click()
+  await expect(detail.locator('.settings-row-title')).toHaveText(['Access'])
+  const start = detail.getByTestId('personal-start')
+  const saved = []
+  await page.route('**/api/connect/assistant-access', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { pending: [] } })
+    saved.push(route.request().postDataJSON())
+    Object.assign(state.callers[0], { assistant_access: 'full', permission_tier: 'full_access', full_access_scope: { work: 'all' } })
+    return route.fulfill({ json: { pending: [] } })
+  })
+  await start.selectOption('full')
+  await page.getByTestId('ask-box').getByRole('button', { name: 'Give full access' }).click()
+  await expect(start).toHaveValue('full')
+  expect(saved).toEqual([{ target: 'remote:usr-grok', access: 'full', hours: null }])
+  expect(state.asked.callers).toEqual([])
+  await page.route('**/api/connect/assistant-access', (route) => route.fulfill({ status: 500, json: { detail: 'Disk is full' } }))
+  await start.selectOption('ask')
   await expect(detail.getByTestId('personal-agent-settings-error')).toContainText("Couldn't save the change")
-  await expect(edit).toHaveAttribute('aria-checked', 'false')
+  await expect(start).toHaveValue('full')
 })
 
 test('folders added by hand can only be taken away, and a name and account change without reconnecting', async ({ page }) => {
@@ -215,8 +305,8 @@ for (const [id, access, label] of [
     const contact = detail.getByTestId('personal-agent-contact')
     if (id === 'grok-bot') await expect(contact).toHaveCount(0)
     else await expect(contact).toHaveText('Last contact 3h ago')
-    await detail.getByTestId('personal-agent-tools').click()
-    const messages = page.getByTestId('personal-tools').getByTestId('personal-cap-messages')
+    const messages = (await openInfo(page)).getByTestId('personal-cap-messages')
+    await expect(messages.getByRole('switch')).toHaveCount(0)
     const verified = messages.getByText('Messages', { exact: true })                    // 확인된 원격 도구의 낱말은 줄 이름의 툴팁이다
     await expect(messages).toHaveText(`Messages${label}`)                               // 다 되는 연결에는 스위치뿐이다 - 덧붙는 말이 없다
     if (id === 'dot') {
@@ -229,8 +319,8 @@ for (const [id, access, label] of [
   })
 }
 
-test('a tool that reaches far asks before it is turned on, and turning it off does not', async ({ page }) => {
-  const calls = await openHub(page, { connections: { connections: [jason()] } })
+test('an app outside personal assistant access still asks before enabling terminals', async ({ page }) => {
+  const calls = await openHub(page, { connections: { connections: [jason({ personal_assistant: false })] } })
   const detail = await openDetail(page)
   await detail.getByTestId('personal-agent-tools').click()
   const tools = page.getByTestId('personal-tools')
@@ -318,4 +408,189 @@ test('the fixed MCP services have no Remove - their card opens the bot window, n
   await expect(detailOf(page)).toHaveCount(0)
   await expect(page.getByText('Remove personal agent…')).toHaveCount(0)
   await expect(page.getByTestId('personal-connect').getByRole('button', { name: /remove|revoke/i })).toHaveCount(0)
+})
+
+test('regular checks show cadence and last check time, one check shows last check, and older servers hide the group', async ({ page }) => {
+  await openHub(page, { personal: [] })
+  const regular = caller('usr-grok', 'Grok Bot', 'grok-bot', {
+    last_seen_at: agoMs(12 * MINUTE), last_check_at: agoMs(12 * MINUTE), checks_every_seconds: 10800,
+  })
+  const once = caller('usr-duet', 'Duet', 'claude-duet', {
+    last_seen_at: agoMs(12 * MINUTE), last_check_at: agoMs(12 * MINUTE), checks_every_seconds: null,
+  })
+  const older = caller('usr-muse', 'Legacy Muse', 'muse', { last_seen_at: agoMs(20 * MINUTE) })
+  await stubManagers(page, { projects: [], callers: [regular, once, older] })
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+
+  // 정상 정기 확인: 카드에는 경고가 없고 상세 머리 바로 아래에 주기와 마지막 확인 시각이 선다
+  await expect(cardOf(page, 'usr-grok').getByTestId('personal-agent-state')).toHaveText('Last contact 12m ago')
+  await cardOf(page, 'usr-grok').click()
+  let detail = detailOf(page)
+  const checks = detail.getByTestId('personal-agent-checks')
+  await expect(checks).toHaveAttribute('data-check-state', 'regular')
+  await expect(checks).toContainText('Checks Nabla')
+  await expect(checks.getByTestId('personal-checks-summary')).toHaveText('Every 3 hours')
+  await expect(checks.getByTestId('personal-checks-last')).toHaveText('last 12m ago')
+  await expect(checks.getByTestId('personal-checks-say')).toHaveCount(0)
+  await expect(checks.getByTestId('personal-checks-note')).toHaveCount(0)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  await snapPair(page, 'detail-regular')
+
+  // 한 번만 확인한 비서: Last check 12m ago
+  await detail.getByTestId('personal-agent-back').click()
+  await cardOf(page, 'usr-duet').click()
+  detail = detailOf(page)
+  await expect(detail.getByTestId('personal-agent-checks')).toHaveAttribute('data-check-state', 'one')
+  await expect(detail.getByTestId('personal-checks-summary')).toHaveText('Last check 12m ago')
+  await expect(detail.getByTestId('personal-checks-say')).toHaveCount(0)
+
+  // 옛 서버(정기 확인 칸 없음): 새 묶음이 서지 않는다
+  await detail.getByTestId('personal-agent-back').click()
+  await cardOf(page, 'usr-muse').click()
+  await expect(detailOf(page).getByTestId('personal-agent-checks')).toHaveCount(0)
+})
+
+test('no regular check yet shows the sentence and quiet app fact without warning on the card, and never-called hides it', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openHub(page, { personal: [] })
+  const callers = [
+    caller('usr-grok', 'Grok Bot Workspace Coordinator Assistant', 'grok-bot', { last_seen_at: agoMs(12 * MINUTE), last_check_at: null, checks_every_seconds: null }),
+    caller('usr-dot', 'Dots', 'chatgpt', { last_seen_at: agoMs(12 * MINUTE), last_check_at: null, checks_every_seconds: null }),
+    caller('usr-gemini', 'Gemini', 'gemini', { last_seen_at: agoMs(12 * MINUTE), last_check_at: null, checks_every_seconds: null }),
+    caller('usr-duet', 'Duet', 'claude-duet', { last_seen_at: agoMs(12 * MINUTE), last_check_at: null, checks_every_seconds: null }),
+    caller('usr-silent', 'Silent Muse', 'muse', { last_seen_at: null, last_check_at: null, checks_every_seconds: null }),
+  ]
+  await stubManagers(page, { projects: [], callers })
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+
+  // 정기 확인이 아직 없어도 카드에서는 경고가 아니다
+  const grokState = cardOf(page, 'usr-grok').getByTestId('personal-agent-state')
+  await expect(grokState).toHaveText('Last contact 12m ago')
+  await expect(grokState).not.toHaveAttribute('data-look', /attention|err/)
+
+  await cardOf(page, 'usr-grok').click()
+  let detail = detailOf(page)
+  const checks = detail.getByTestId('personal-agent-checks')
+  await expect(checks).toHaveAttribute('data-check-state', 'never')
+  await expect(checks.getByTestId('personal-checks-summary')).toHaveText('No regular check yet')
+  await expect(checks.getByTestId('personal-checks-say')).toHaveText('Say “Open Nabla and set up your regular check”')
+  await expect(checks.getByTestId('personal-checks-note')).toHaveText("In Grok, set Nabla's tools to Always allow")
+  await checks.getByTestId('personal-checks-copy').click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Open Nabla and set up your regular check')
+
+  // 390px 에서도 잘리지 않고 긴 이름이 줄바꿈된다
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  const titleBox = await detail.getByRole('heading', { level: 1 }).boundingBox()
+  expect(titleBox.height).toBeGreaterThan(28)
+  await snapPair(page, 'detail-without')
+
+  // dot · gemini · claude-duet 의 앱별 짧은 사실 확인
+  for (const [id, note] of [
+    ['usr-dot', 'ChatGPT may not run Nabla inside a scheduled task'],
+    ['usr-gemini', 'Gemini asks you before each change'],
+    ['usr-duet', null],
+  ]) {
+    await detail.getByTestId('personal-agent-back').click()
+    await cardOf(page, id).click()
+    detail = detailOf(page)
+    await expect(detail.getByTestId('personal-checks-summary')).toHaveText('No regular check yet')
+    if (note) await expect(detail.getByTestId('personal-checks-note')).toHaveText(note)
+    else await expect(detail.getByTestId('personal-checks-note')).toHaveCount(0)
+  }
+
+  // 한 번도 Nabla 를 부른 적 없는 비서는 묶음이 서지 않는다
+  await detail.getByTestId('personal-agent-back').click()
+  await cardOf(page, 'usr-silent').click()
+  await expect(detailOf(page).getByTestId('personal-agent-checks')).toHaveCount(0)
+})
+
+test('stopped regular checks warn on both the card and detail with the setup sentence', async ({ page }) => {
+  await openHub(page, { personal: [] })
+  const callers = [
+    caller('usr-dot', 'Dots', 'chatgpt', { last_seen_at: agoMs(3 * DAY), last_check_at: agoMs(3 * DAY), checks_every_seconds: null }),
+    caller('usr-grok', 'Grok Bot', 'grok-bot', { last_seen_at: agoMs(10 * HOUR), last_check_at: agoMs(10 * HOUR), checks_every_seconds: 10800 }),
+  ]
+  await stubManagers(page, { projects: [], callers })
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+
+  for (const id of ['usr-dot', 'usr-grok']) {
+    const state = cardOf(page, id).getByTestId('personal-agent-state')
+    await expect(state).toHaveText('Checks stopped')
+    await expect(state).toHaveAttribute('data-look', 'attention')
+  }
+
+  await cardOf(page, 'usr-dot').click()
+  const detail = detailOf(page)
+  await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText('Checks stopped')
+  await expect(detail.getByTestId('personal-agent-detail-status')).toHaveAttribute('data-look', 'attention')
+  await expect(detail.getByTestId('personal-agent-detail-status')).toHaveAttribute('data-on', 'true')
+  const checks = detail.getByTestId('personal-agent-checks')
+  await expect(checks).toHaveAttribute('data-check-state', 'stopped')
+  await expect(checks.getByTestId('personal-checks-summary')).toHaveText('Last check 3d ago')
+  await expect(checks.getByTestId('personal-checks-summary')).toHaveAttribute('data-tone', 'warn')
+  await expect(checks.getByTestId('personal-checks-say')).toHaveText('Say “Open Nabla and set up your regular check”')
+  await expect(checks.getByTestId('personal-checks-note')).toHaveText('ChatGPT may not run Nabla inside a scheduled task')
+})
+
+test('an assistant-made specialized agent and team show Made by on their detail page, never on the card', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 1000 })
+  const madeAgent = specialized('pr-watcher', 'PR watcher', 'claude', 'claude-opus-4-8', {
+    provenance: { source: 'form', origin: 'Agent Hub', made_as: 'custom', created_by: { connection: 'duet-seat', name: 'Claude Duet 1' } },
+  })
+  const humanAgent = specialized('human-reviewer', 'Human reviewer', 'codex', 'gpt-5.6-codex')
+  const madeTeam = {
+    ...RESEARCH_TEAM,
+    meta: { ...RESEARCH_TEAM.meta, id: 'review-squad', name: 'Review squad', created_by: { connection: 'grok-seat', name: 'Grok Bot' } },
+  }
+  const humanTeam = { ...RESEARCH_TEAM, meta: { ...RESEARCH_TEAM.meta, id: 'human-team', name: 'Human team' } }
+
+  await stubAgentsTab(page, {
+    roster: [...ROSTER, madeAgent, humanAgent],
+    statuses: { ...STATUSES, 'pr-watcher': STATUSES.codex, 'human-reviewer': STATUSES.codex },
+    personalAgents: [],
+    connections: {},
+  })
+  await stubTeams(page, [madeTeam, humanTeam])
+  await page.route('**/api/structures/review-squad', (r) => r.fulfill({ json: madeTeam }))
+  await page.route('**/api/structures/human-team', (r) => r.fulfill({ json: humanTeam }))
+  await page.route('**/api/structures/*/review', (r) => r.fulfill({ status: 404, json: { detail: 'none' } }))
+  await page.route('**/api/runs?*', (r) => r.fulfill({ json: { total: 0, runs: [] } }))
+  await openAgents(page)
+
+  // 카드에는 Made by 가 없다
+  const agentCard = page.locator('[data-hub-item="agent:pr-watcher"]')
+  await expect(agentCard).toBeVisible()
+  await expect(agentCard).not.toContainText('Made by')
+  await expect(agentCard).not.toContainText('Claude Duet 1')
+  const teamCard = page.locator('[data-team-id="review-squad"]')
+  await expect(teamCard).toBeVisible()
+  await expect(teamCard).not.toContainText('Made by')
+  await expect(teamCard).not.toContainText('Grok Bot')
+
+  // 특화 에이전트 상세 머리와 Technical details 에 Made by 가 선다
+  await agentCard.click()
+  await expect(page.getByTestId('agent-detail-made-by')).toHaveText('Made by Claude Duet 1')
+  const technical = await openAdvanced(page, 'agent-technical-details')
+  await expect(technical.getByTestId('agent-made-by')).toContainText('Claude Duet 1')
+  await page.getByTestId('agent-detail-back').click()
+
+  // 사람이 만든 에이전트에는 없다
+  await page.locator('[data-hub-item="agent:human-reviewer"]').click()
+  await expect(page.getByTestId('agent-detail-made-by')).toHaveCount(0)
+  await page.getByTestId('agent-detail-back').click()
+
+  // 비서가 만든 팀 상세에는 Made by 가 선다
+  await teamCard.click()
+  await expect(page.getByTestId('team-detail-made-by')).toHaveText('Made by Grok Bot')
+  await page.getByTestId('team-detail-back').click()
+
+  // 사람이 만든 팀에는 없다
+  await page.locator('[data-team-id="human-team"]').click()
+  await expect(page.getByTestId('team-detail-made-by')).toHaveCount(0)
 })

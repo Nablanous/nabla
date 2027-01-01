@@ -103,14 +103,16 @@ def test_only_personal_connections_are_listed_and_the_row_is_exactly_the_allowli
     [row] = response.json()["personal_agents"]
     assert tuple(row) == reports.OVERVIEW_FIELDS                       # 칸의 이름과 순서가 계약이다 - 늘리려면 이 시험과 화면을 같이 고친다
     assert row == {"id": "grok-bot-ops", "name": "Grok Bot", "service": "grok-bot", "connection": A, "status": "active",
-                   "max_permission": "plan", "last_report_at": None, "last_contact_at": None, "registered": True, "runtime_agent": None}
+                   "max_permission": "plan", "last_report_at": None, "last_contact_at": None, "last_check_at": None,
+                   "checks_every_seconds": None, "registered": True, "runtime_agent": None}
 
 
 def test_a_connection_without_a_personal_agent_still_lists_with_its_id_as_the_name(hub, client):
     connection("lonely", service="chatgpt")                           # `connections add` 만 하고 `personal add` 는 아직이다
     assert rows_by_connection(client)["lonely"] == {"id": "lonely", "name": "lonely", "service": "chatgpt", "connection": "lonely",
                                                     "status": "active", "max_permission": "plan", "last_report_at": None,
-                                                    "last_contact_at": None, "registered": False, "runtime_agent": None}
+                                                    "last_contact_at": None, "last_check_at": None, "checks_every_seconds": None,
+                                                    "registered": False, "runtime_agent": None}
 
 
 def test_the_agent_service_wins_over_the_connection_service_and_the_cap_is_the_connections(hub, client):
@@ -322,7 +324,8 @@ def test_hand_edited_files_fall_back_instead_of_failing(hub, client):
     atomic_io.write_json(reports.agent_path("grok-bot-ops"), person)
     assert rows_by_connection(client)[A] == {"id": "grok-bot-ops", "name": A, "service": "other", "connection": A,
                                              "status": "reporting_off", "max_permission": None, "last_report_at": None,
-                                             "last_contact_at": None, "registered": True, "runtime_agent": None}
+                                             "last_contact_at": None, "last_check_at": None, "checks_every_seconds": None,
+                                             "registered": True, "runtime_agent": None}
 
 
 def test_the_plain_listing_that_the_bridge_reads_is_unchanged(hub, client):

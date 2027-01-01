@@ -1664,6 +1664,53 @@ describe("Nabla sidebar restoration (DE2)", () => {
     expectTwoLines(routine.element());
   });
 
+  it("says a name once where a chat is titled like its agent, in both lists", async () => {
+    const lead = { ...REVIEWER_AGENT, name: "Launch crew Lead", profile_icon: "review" };
+    const team = { ...TEAM_AGENT, leadName: lead.name };
+    const routine = makeThreadFixture({
+      environmentId: ENVIRONMENT,
+      projectId: PROJECT.id,
+      id: ThreadId.make("routine"),
+      title: team.name,
+      settledOverride: "active",
+      providerInstanceId: team.instanceId,
+      modelSelection: { instanceId: team.instanceId, model: "gpt-5.4" },
+    });
+    const website = { ...routine, id: ThreadId.make("website"), title: "Website" };
+    const { stack, screen } = await mountSidebar({
+      insideNabla: true,
+      agents: [lead, team],
+      threads: [routine, website],
+    });
+    await using _ = stack;
+    const expectOnce = () => {
+      const row = screen.getByRole("button", { name: new RegExp(`^${team.name},`) }).element();
+      expect(row.querySelector("[data-nabla-row-agent]")?.textContent).toBe(lead.name);
+      expect(row.querySelector("[data-nabla-row-title], [data-nabla-row-meta]")).toBeNull();
+      expect(rect(row).height).toBe(44);
+      const other = screen.getByRole("button", { name: /^Website,/ }).element();
+      expect(other.querySelector("[data-nabla-row-title]")?.textContent).toBe("Website");
+      expect(other.querySelector("[data-nabla-row-meta]")).toBeNull();
+      expect(rect(other).height).toBe(52);
+    };
+    await expect.element(screen.getByRole("button", { name: /^Website,/ })).toBeVisible();
+    expectOnce();
+    await act(() =>
+      setNablaOrgs({
+        organizations: [{ id: "studio", name: "Studio" }],
+        threads: [routine.id, website.id].map((threadId) => ({
+          threadId,
+          orgId: "studio",
+          projectName: "Launch",
+        })),
+        sessions: [],
+      }),
+    );
+    await userEvent.click(screen.getByTestId("nabla-org-region-toggle"));
+    await expect.element(screen.getByRole("button", { name: /^Website,/ })).toBeVisible();
+    expectOnce();
+  });
+
   it("draws a team's thread on another computer as that computer does, and names the computer", async () => {
     const desk = EnvironmentId.make("desk");
     const lead = { ...REVIEWER_AGENT, name: "Desk lead", profile_icon: "review" };

@@ -33,12 +33,14 @@ Select the permission in the message box.
 | --- | --- |
 | **Supervised** | The agent asks before it runs a command or changes a file. |
 | **Auto-accept edits** | It changes files in the project without asking and asks before other actions. |
-| **Auto** | Agents that support it approve routine actions themselves. Others still ask. |
-| **Full access** | It runs commands and changes files without asking. |
+| **Auto** | Agents that support it review actions automatically. You decide when Claude Code asks for approval. If no one can answer, Claude skips that action, continues the work and tells you why. |
+| **Full access** | It can run commands and change files without asking. |
 
 An agent you added yourself decides when to ask, so in the first two it may still read files or go online without a question.
 
 New threads start with **Full access**. To change that, open **Settings › New threads**. An agent you made can have a lower limit of its own, and Chat never goes above it.
+
+In **Full access**, Claude Code can still ask for approval when a rule or hook requires it. If its own safety check stops a Bash or PowerShell command, Nabla sends the warning back to Claude without waiting for you. Claude can simplify an unclear command that deletes nothing. If it would delete anything, Claude is told to skip that part and tell you what it needed to delete and why. Approval requests from other tools still come to you.
 
 When an agent needs your permission, the thread says **Needs you** in the list. Open it and select **Allow once**, **Always allow** or **Deny**. For a web page the middle choice is **Always allow web pages**, and for a web search it is **Always allow web searches**. It covers every page, or every search, for as long as the agent keeps working in that thread. For a command of an agent on Codex or Antigravity it is **Allow all commands in this chat**, and the agent asks again when you change the chat's access. The same request waits in the [Inbox](inbox.md).
 

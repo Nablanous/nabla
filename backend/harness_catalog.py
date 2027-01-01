@@ -96,9 +96,14 @@ def load() -> dict[str, Any]:
     return doc
 
 
+def _dir_key() -> tuple[str, str]:
+    """요청 범위 안에서 카탈로그 · 실측 폴더 문자열 열쇠를 한 번만 짓는다(D927)."""
+    return read_scope.once("harness_catalog.dir_key", lambda: (str(catalog_path()), str(_measurement_dir())))
+
+
 def rows() -> list[dict[str, Any]]:
     return read_scope.once(
-        ("harness_catalog.rows", str(catalog_path()), str(_measurement_dir())),
+        ("harness_catalog.rows", *_dir_key()),
         lambda: _with_measurements([r for r in _load_cached()["harnesses"] if isinstance(r, dict) and r.get("id")]),
     )
 
@@ -462,21 +467,28 @@ def row_for(agent_id: Optional[str], command: Optional[str]) -> Optional[dict[st
     (`roster.harness_row` · `roster_api._harness_row`)·manifest 검증(`roster.validate_agent`)이 전부 이걸 부른다 —
     같은 계산을 여러 자리에 두면 화면과 실행이 다른 행을 잡는다(D106).
     """
-    if agent_id:
-        row = get(agent_id)
-        if row is not None:
-            return row
-        doc = roster.agent_in_scope(agent_id)
-        engine = doc.get("engine") if isinstance(doc, dict) and isinstance(doc.get("engine"), dict) else {}   # 손편집 파일 - 로스터 목록이 지난다
-        if engine.get("wsl_distro"):
-            command = engine.get("command")
-    if not isinstance(command, str) or not command:
-        return None
-    by_command = read_scope.once(
-        ("harness_catalog.by_command", str(catalog_path()), str(_measurement_dir())),
-        lambda: {cmd: row for row in reversed(rows()) for cmd in _commands(row)},
-    )
-    return by_command.get(command)
+    dkey = _dir_key()
+
+    def _lookup() -> Optional[dict[str, Any]]:
+        cmd = command
+        if agent_id:
+            row = get(agent_id)
+            if row is not None:
+                return row
+            doc = roster.agent_in_scope(agent_id)
+            engine = doc.get("engine") if isinstance(doc, dict) and isinstance(doc.get("engine"), dict) else {}   # 손편집 파일 - 로스터 목록이 지난다
+            if engine.get("wsl_distro"):
+                cmd = engine.get("command")
+        if not isinstance(cmd, str) or not cmd:
+            return None
+        by_command = read_scope.once(
+            ("harness_catalog.by_command", *dkey),
+            lambda: {c: row for row in reversed(rows()) for c in _commands(row)},
+        )
+        return by_command.get(cmd)
+
+    # 요청 범위 안에서 같은 `(agent_id, command)` 조인을 되풀이하지 않는다(D927)
+    return read_scope.once(("harness_catalog.row_for", *dkey, agent_id, command), _lookup)
 
 
 def record_headless(harness_id: str, argv: list[str], *, when: str) -> dict[str, Any]:

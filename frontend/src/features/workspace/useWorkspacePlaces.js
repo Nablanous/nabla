@@ -7,6 +7,7 @@
 // 동료에게 새로 공유된 프로젝트가 새로 고치기 전까지 서지 않았다(mp-e2e-collab 2026-11-06). 주인의 답(`personal` 칸이 있다)과 403 · 404 는 다시 읽지 않는다.
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
+import { readOrganizations } from '../../lib/organizations.js'
 
 const REREAD_MS = 15_000           // 공유 세션 목록(useSharedSessions 의 LIST_MS)과 같은 주기
 const NOWHERE = { id: '', name: '', workspace: '', holds: () => true }
@@ -56,18 +57,18 @@ export function useWorkspacePlaces(active, onGone, initial = '') {
       clearTimeout(timer)
       if (stale || inflight) return
       inflight = true
-      api.organizations().then(
-        (doc) => {
+      readOrganizations().then(
+        ({ status, doc }) => {
           if (stale) return
+          if (status !== 200) { follow = false; setRead({ ...NO_PLACES, settled: true, status, error: '' }); return }
           // 주인의 답은 테넌시를 못 읽어도 `personal` 칸을 싣는다(값이 null 일 뿐) - 값이 아니라 칸의 있음으로 가른다(Codex 1회차 P2)
           follow = !(doc && typeof doc === 'object' && Object.hasOwn(doc, 'personal'))
           setRead({ ...placesOf(doc), settled: true, status: 200, error: '' })
         },
         (e) => {
           if (stale) return
-          if (e?.status === 403 || e?.status === 404) { follow = false; setRead({ ...NO_PLACES, settled: true, status: e.status, error: '' }) }
           // 그 밖의 실패(500 · 네트워크)는 답을 모르는 것이다 - 마지막으로 안 자리와 상태는 그대로 두고 까닭만 남긴다(화면이 한 줄과 Retry 를 세운다)
-          else setRead((current) => ({ ...current, settled: true, error: (e && e.message) || String(e) }))
+          setRead((current) => ({ ...current, settled: true, error: (e && e.message) || String(e) }))
         },
       ).finally(() => {
         inflight = false

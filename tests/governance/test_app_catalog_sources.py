@@ -18,12 +18,12 @@ from backend import app_catalog
 OFFICIAL_DOCS = {
     "github": "https://github.com/github/github-mcp-server",
     "slack": "https://docs.slack.dev/ai/slack-mcp-server/",
-    "notion": "https://developers.notion.com/docs/mcp",
+    "notion": "https://developers.notion.com/guides/mcp/overview",
     "linear": "https://linear.app/docs/mcp",
     "google-drive": "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
     "filesystem": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
     "playwright": "https://github.com/microsoft/playwright-mcp",
-    "supabase": "https://supabase.com/docs/guides/getting-started/mcp",
+    "supabase": "https://supabase.com/docs/guides/ai-tools/mcp",
     "vercel": "https://vercel.com/docs/agent-resources/vercel-mcp",
     "higgsfield": "https://higgsfield.ai/mcp",
     "runway": "https://mcp.runwayml.com/",
@@ -53,7 +53,7 @@ NATIVE_DOCS = {
     "google-drive": None,
     "filesystem": ["https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem"],
     "playwright": ["https://github.com/microsoft/playwright-mcp"],
-    "supabase": ["https://supabase.com/docs/guides/getting-started/mcp"],
+    "supabase": ["https://supabase.com/docs/guides/ai-tools/mcp"],
     "vercel": ["https://vercel.com/docs/agent-resources/vercel-mcp"],
     # D809 - 서버 주소와 로그인 방식을 앱마다 한 쪽에서 읽었다
     **{app: [OFFICIAL_DOCS[app]] for app in ("higgsfield", "runway", "luma", "suno", "descript", "krea", "fal", "comfy-cloud", "black-forest-labs", "splice", "wolfram")},

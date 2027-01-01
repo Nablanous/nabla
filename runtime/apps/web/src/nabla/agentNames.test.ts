@@ -27,6 +27,9 @@ import {
   nablaHandoffEndpoints,
   nablaMovedModelSwitch,
   nablaMoveLabel,
+  nablaRowLines,
+  nablaRowTeam,
+  nablaRowTitle,
   nablaTeamLead,
   nablaThreadAgent,
   nablaThreadAgentName,
@@ -289,6 +292,24 @@ describe("agent names (interface 12c)", () => {
     for (const listed of [[team], [team, lead, twin], [older, lead], []]) {
       expect(nablaTeamLead(team, listed)).toBeNull();
     }
+  });
+
+  it("says a row's title and team only where the agent's name has not said them", () => {
+    const lead = "Nabla Engine Lead";
+    expect(nablaRowTitle("Nabla Engine", lead)).toBeNull();
+    expect(nablaRowTitle(" nabla engine lead ", lead)).toBeNull();
+    for (const title of ["Nabla Website", "Nabla Engine release", "Nabla Eng", "Engine", "엔진"]) {
+      expect(nablaRowTitle(title, lead)).toBe(title);
+    }
+    expect(nablaRowTeam("Nabla App", "Nabla Website", "Nabla App Lead")).toBeNull();
+    expect(nablaRowTeam("Launch crew", "Launch crew", "Editor")).toBeNull();
+    expect(nablaRowTeam("Launch crew", "Make the film", "Editor")).toBe("Launch crew");
+    expect(nablaRowTeam(undefined, "Make the film", "Editor")).toBeNull();
+    expect([nablaRowLines(true, true), nablaRowLines(false, true)]).toEqual([
+      {},
+      { "data-nabla-two-lines": "" },
+    ]);
+    expect(nablaRowLines(false, false)).toEqual({ "data-nabla-one-line": "" });
   });
 
   it("names the agent on a thread's current instance and the agent a draft picked", () => {

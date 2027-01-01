@@ -40,7 +40,7 @@ function reviewable(row: AgentChangeRow): AgentChangeRow {
     : { ...row, status: "failed", reason: "Review this agent in Agent Hub" };
 }
 
-function ChangeRow({ row }: { readonly row: AgentChangeRow }) {
+function ChangeRow({ row, away }: { readonly row: AgentChangeRow; readonly away: boolean }) {
   const status =
     row.status === "ready"
       ? row.action === "remove"
@@ -61,6 +61,7 @@ function ChangeRow({ row }: { readonly row: AgentChangeRow }) {
           name={shown(row.name ?? row.id)}
           driver={row.harnessId ?? null}
           picture={row.picture}
+          away={away}
           size={32}
         />
         <span className="min-w-0 flex-1 wrap-anywhere">
@@ -109,17 +110,22 @@ export function ChangeAgentsCard({
   readonly card: BuildCardState;
   readonly plan: AgentChangePlan;
 }) {
-  // An older host can still expose agentChanges on its remote builder.
-  const host = card.computer ? undefined : card.builder?.agentChanges;
+  const host = card.builder?.agentChanges;
   const copy = useInlineCardCopy();
   const { teams: proposed, ...agentPlan } = plan;
   const teams = useChangeTeams(card, plan, environmentId);
   const withTeams = !!proposed?.length;
   const withAgents = plan.changes.length > 0;
-  const available = withAgents ? !!host : withTeams && !!card.builder;
   const source = withAgents ? host?.preview(agentPlan) : undefined;
   const read = useHostSource(source);
   const [receipt, setReceipt] = useState<AgentChangeResult | null>(null);
+  const localOnly =
+    read?.phase === "failed" &&
+    !receipt &&
+    read.error instanceof Error &&
+    "local" in read.error &&
+    read.error.local === true;
+  const available = withAgents ? !!host && !localOnly : withTeams && !!card.builder;
   const retry = receipt?.retryable === true;
   const result = retry ? read?.data : (receipt ?? read?.data);
   const rows = result?.rows.map(reviewable) ?? [];
@@ -153,6 +159,17 @@ export function ChangeAgentsCard({
   const preview = result?.status === "preview";
   const active = card.open && !cancelled && !(withTeams && card.resend);
   const asking = active && available && (!withAgents || preview || (withTeams && !!result));
+  const made =
+    teams.made ??
+    (cancelled
+      ? new Set<string>()
+      : result && !preview && !withTeams
+        ? new Set(
+            rows
+              .filter((row) => row.status === "saved" || row.status === "removed")
+              .map((row) => row.id),
+          )
+        : null);
   const decide = (accept: boolean) => {
     if (!asking) return;
     void card.save(async () => {
@@ -192,7 +209,9 @@ export function ChangeAgentsCard({
           variant="ghost"
           disabled={card.busy}
           onClick={() =>
-            (withAgents && host) || teams.started ? decide(false) : card.answer(CANCELLED_REPLY)
+            (withAgents && available) || teams.started
+              ? decide(false)
+              : card.answer(CANCELLED_REPLY)
           }
         >
           Cancel
@@ -213,8 +232,8 @@ export function ChangeAgentsCard({
     <BuildFrame
       tool="nabla_change_agents"
       label={label}
-      place={!withAgents && card.computer ? placeOf(copy, card.computer, teams.made) : null}
-      reopen={withTeams || !host || preview ? card.reopen : undefined}
+      place={available && card.computer ? placeOf(copy, card.computer, made) : null}
+      reopen={withTeams || !available || preview ? card.reopen : undefined}
       foot={
         (asking || (!available && active)) && (
           <CardFoot answers={actions}>
@@ -240,7 +259,7 @@ export function ChangeAgentsCard({
       ) : (
         <ul className="divide-y divide-border">
           {rows.map((row) => (
-            <ChangeRow key={row.id} row={row} />
+            <ChangeRow key={row.id} row={row} away={card.computer !== null} />
           ))}
           {withTeams && (
             <ChangeTeamRows

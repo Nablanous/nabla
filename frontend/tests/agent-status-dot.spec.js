@@ -71,3 +71,24 @@ test('Rescan re-checks readiness on the server (fresh) and never probes a model'
     .toEqual(expect.arrayContaining(['ready-cli', 'failing-cli', 'offline-cli']))
   expect(calls.probes).toBe(0)
 })
+
+test('an agent on a plan-inactive account shows Plan inactive on its card and detail instead of Ready', async ({ page }) => {
+  await stubAgentsTab(page, {
+    roster: [ROSTER[0]],
+    statuses: { 'ready-cli': STATUSES['ready-cli'] },
+  })
+  await page.route('**/api/usage*', (route) => route.fulfill({ json: {
+    as_of: new Date().toISOString(),
+    providers: { claude: { status: 'error', failure_kind: 'plan-inactive', windows: [] } },
+    local: { by_model: {}, by_agent: {}, days: [] },
+    agents: [{ id: 'ready-cli', name: 'Ready CLI', provider_id: 'claude', account_id: 'claude', quota: { known: false, fresh: false, windows: [] } }],
+    accounts: [{ id: 'claude', vendor: 'claude', default: true, status: 'error', failure_kind: 'plan-inactive', error: 'HTTP 403', windows: [] }],
+  } }))
+  await openAgents(page)
+  await expect(page.getByTestId('agent-state-ready-cli')).toHaveText('Plan inactive')
+  await expect(page.getByTestId('agent-open-ready-cli')).toHaveAttribute('title', /Plan inactive$/)
+  await page.locator('.agent-card[data-agent-id="ready-cli"]').getByRole('button', { name: /Ready CLI/ }).click()
+  await expect(page.getByTestId('agent-detail-status')).toHaveText('Plan inactive')
+  await expect(page.getByTestId('billing-detail-ready-cli')).toHaveText('Open billing')
+  await expect(page.getByTestId('billing-detail-ready-cli')).toHaveAttribute('href', 'https://claude.ai/settings/billing')
+})

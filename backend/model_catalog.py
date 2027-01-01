@@ -477,6 +477,8 @@ def _check_combo(i: int, c: Any, doc: dict, seen: set, errs: list[str]) -> None:
     status = c.get("status")
     if status not in STATUSES:
         errs.append(f"{where}: status must be one of {', '.join(STATUSES)}")
+    if "discovery_only" in c and not isinstance(c["discovery_only"], bool):
+        errs.append(f"{where}: discovery_only must be a boolean")
     retires = c.get("retires_on")
     if retires is not None and not _iso(retires):
         errs.append(f"{where}: retires_on must be an ISO date or null")
@@ -612,6 +614,7 @@ class Catalog:
             "id": f"{c['harness']}/{c['endpoint']}/{c['model']}",
             "harness": c["harness"], "endpoint": c["endpoint"], "model": c["model"],
             "label": c.get("label"), "cli_id": c.get("cli_id"), "status": c.get("status", "active"), "retires_on": c.get("retires_on"),
+            **({"discovery_only": True} if c.get("discovery_only") else {}),
             "superseded_by": c.get("superseded_by"), "billing_note": c.get("billing_note"),
             "efforts": list(c["efforts"]) if isinstance(c.get("efforts"), list) else None,
             "effort_default": c.get("effort_default"), "thinking": c.get("thinking"), "images": c.get("images"), "context": c.get("context"),
@@ -856,7 +859,7 @@ def _project(row: dict[str, Any], cat: Catalog, link: tuple[str, str]) -> dict[s
     live = [c for c in combos if c["status"] != "retired"]
     retired = [c for c in combos if c["status"] == "retired"]
     explicit = [s for s in (row.get("submodels") or []) if isinstance(s, str)]
-    names = explicit or [c["model"] for c in live]
+    names = explicit or [c["model"] for c in live if not c.get("discovery_only")]
     in_list = set(names)
     out = dict(row)
     out["submodels"] = names

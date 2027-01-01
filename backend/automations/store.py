@@ -177,15 +177,25 @@ def archive_deleted_events(ident, at, stamp, *, new_lifetime=False):
 
 def view(ident, *, row=None, status_state=None):
     from backend.automations import proposals
-    from backend.usage_limit import USAGE_LIMITED_STATUS, classify_usage_limit
+    from backend.usage_limit import USAGE_LIMITED_STATUS, classify_usage_limit, recorded_time
 
     if row is None:
         row = definition(ident)
     if not row:
         raise ValueError('Routine not found')
     status = dict((state(ident) if status_state is None else status_state) or {})
+    ask = status.get('decision') or {}
+    if ask.get('status') == 'waiting':
+        from backend.automations import webhook
+
+        if (not row.get('enabled') or row.get('decision_consent') != ask.get('consent')
+                or (webhook.is_hook(row['trigger']) and not any(
+                    item['id'] == ask['source'] and item['outcome'] == 'waiting' for item in webhook.requests(ident)))):
+            status.pop('decision', None)
     if status.get('last_result') not in ('completed', 'ok') and status.get('last_status') != 'ok':
-        ul = classify_usage_limit(status, provider='hermes')
+        completion = status.get('completion') if isinstance(status.get('completion'), dict) else {}
+        ul = classify_usage_limit(status, provider='hermes',
+                                  now=recorded_time(completion.get('at')) or recorded_time(status.get('last_run_at')))
         if ul is not None:
             status['status_detail'] = USAGE_LIMITED_STATUS
             status['usage_limit'] = ul

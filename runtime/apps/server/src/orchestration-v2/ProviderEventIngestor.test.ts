@@ -1,4 +1,5 @@
 import { NablaAccountRoom } from "../nabla/NablaAccountRoom.ts";
+import { KeptPictures, type KeptPictureRef } from "../nabla/keptPictures.ts";
 import { defaultNablaMemoryLifecycle } from "../nabla/NablaMemoryLifecycle.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -455,7 +456,7 @@ layer("Memory lifecycle ingestion", (it) => {
   );
 });
 
-it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the snapshot", () =>
+it.effect.each(["cursor-work", "nabla-lead"])("refreshes usage for %s after a limit", (id) =>
   Effect.gen(function* () {
     const refreshed = yield* Deferred.make<void>();
     const adapter = yield* ProviderAdapter.ProviderAdapterV2.pipe(
@@ -511,12 +512,13 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const threadEvent = yield* threadCreatedEvent(now);
       yield* eventSink.write({ events: [threadEvent] });
+      const providerInstanceId = ProviderInstanceId.make(id);
       const input = {
         providerSessionId: yield* idAllocator.allocate.providerSession({
-          providerInstanceId: instance.instanceId,
+          providerInstanceId,
           threadId: threadEvent.threadId,
         }),
-        providerInstanceId: instance.instanceId,
+        providerInstanceId,
         threadId: threadEvent.threadId,
       };
       for (const failureClass of ["validation_error", "usage_limit"] as const) {
@@ -536,10 +538,12 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
             runOrdinal: 1,
             failureItemOrdinal: 1,
             status: "failed",
-            failure: makeProviderFailure({
-              class: failureClass,
-              message: "Provider rejected turn.",
-            }),
+            failure: {
+              ...makeProviderFailure({ class: failureClass, message: "Provider rejected turn." }),
+              ...(providerInstanceId === instance.instanceId
+                ? {}
+                : { accountInstanceId: instance.instanceId }),
+            },
             threadDisposition: "reusable",
           },
         });
@@ -2844,4 +2848,161 @@ it.effect.each([
     );
     assert.isEmpty(persisted);
   }).pipe(Effect.provide(layerFailingWrites(errors))),
+);
+
+it.effect("keeps pictures for completed viewed tools and finished assistant messages only", () =>
+  Effect.gen(function* () {
+    const kept: Array<KeptPictureRef> = [];
+    const layerKept = Layer.succeed(KeptPictures, {
+      keep: (ref) => Effect.sync(() => void kept.push(ref)),
+      find: () => Effect.succeed(null),
+      forget: () => Effect.void,
+    });
+    yield* Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const { threadId } = threadEvent;
+      yield* eventSink.write({ events: [threadEvent] });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThreadId = ProviderThreadId.make("provider-thread:kept");
+      const providerTurnId = ProviderTurnId.make("provider-turn:kept");
+
+      const emitRead = (id: string, status: "running" | "failed" | "completed", filePath: string) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+          event: {
+            type: "turn_item.updated",
+            driver: CODEX_DRIVER,
+            turnItem: {
+              id: TurnItemId.make(id),
+              type: "dynamic_tool",
+              threadId,
+              runId: null,
+              nodeId: null,
+              providerThreadId,
+              providerTurnId,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status,
+              title: "Read",
+              toolName: "view_image",
+              viewedImagePath: filePath,
+              input: { path: filePath },
+              startedAt: now,
+              completedAt: status === "running" ? null : now,
+              updatedAt: now,
+            },
+          },
+        });
+
+      yield* emitRead("item:running", "running", "/tmp/running.png");
+      yield* emitRead("item:failed", "failed", "/tmp/failed.png");
+      yield* emitRead("item:completed", "completed", "/tmp/completed.png");
+
+      const emitMessage = (
+        id: string,
+        role: "user" | "assistant",
+        streaming: boolean,
+        text: string,
+      ) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+          event: {
+            type: "message.updated",
+            driver: CODEX_DRIVER,
+            message: {
+              id: MessageId.make(id),
+              threadId,
+              runId: null,
+              nodeId: null,
+              role,
+              createdBy: role === "user" ? "user" : "agent",
+              creationSource: role === "user" ? "web" : "provider",
+              text,
+              attachments: [],
+              streaming,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        });
+
+      yield* emitMessage("msg:streaming", "assistant", true, "![s](/tmp/streaming.png)");
+      yield* emitMessage("msg:user", "user", false, "![u](/tmp/user.png)");
+      yield* emitMessage("msg:done", "assistant", false, "![a](/tmp/reply.png)");
+
+      assert.deepEqual(kept, [
+        { threadId, path: "/tmp/completed.png" },
+        { threadId, path: "/tmp/reply.png" },
+      ]);
+    }).pipe(Effect.provide(makeLayerTest(layerTestEventSink).pipe(Layer.provide(layerKept))));
+  }),
+);
+
+it.effect("does not fail ingest when keeping a picture fails", () =>
+  Effect.gen(function* () {
+    const attempted = yield* Deferred.make<void>();
+    const layerFailingKept = Layer.succeed(KeptPictures, {
+      keep: () =>
+        Deferred.succeed(attempted, undefined).pipe(Effect.andThen(Effect.die("keep boom"))),
+      find: () => Effect.succeed(null),
+      forget: () => Effect.void,
+    });
+    yield* Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const { threadId } = threadEvent;
+      yield* eventSink.write({ events: [threadEvent] });
+      const stored = yield* ingestor.ingestNormalized({
+        providerSessionId: yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        }),
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+        event: {
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: {
+            id: TurnItemId.make("item:failing-keep"),
+            type: "dynamic_tool",
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: ProviderThreadId.make("provider-thread:fail-keep"),
+            providerTurnId: ProviderTurnId.make("provider-turn:fail-keep"),
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: "Read",
+            toolName: "view_image",
+            viewedImagePath: "/tmp/failing.png",
+            input: { path: "/tmp/failing.png" },
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+      });
+      assert.lengthOf(stored, 1);
+      yield* Deferred.await(attempted);
+    }).pipe(
+      Effect.provide(makeLayerTest(layerTestEventSink).pipe(Layer.provide(layerFailingKept))),
+    );
+  }),
 );

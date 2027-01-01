@@ -45,6 +45,7 @@ import { NablaSignInAction } from "../../nabla/NablaSignInAction";
 import { needsSignIn } from "../../nabla/providerTrouble";
 import { nablaWorkLine, nablaWorkLineText } from "../../nabla/nablaWork.logic";
 import {
+  NablaFailureAccount,
   NablaLiveStepsCtx,
   NablaWorkChevron,
   NablaWorkResult,
@@ -199,7 +200,7 @@ export function ViewedImagesTimelineRow({
   const { threadRef, workspaceRoot, onImageExpand } = use(TimelineRowCtx);
   if (!threadRef) return null;
   return (
-    <div className="flex flex-wrap items-start gap-2 px-0.5" data-image-gallery>
+    <div className="flex flex-wrap items-start gap-2 px-0.5 pb-2 empty:hidden" data-image-gallery>
       {row.paths.map((path) => {
         const image = resolveViewedImageAsset(path, {
           threadId: threadRef.threadId,
@@ -215,6 +216,7 @@ export function ViewedImagesTimelineRow({
             workspaceRoot={workspaceRoot}
             maxHeightRem={10}
             onImageExpand={onImageExpand}
+            hideWhenGone
           />
         ) : null;
       })}
@@ -288,11 +290,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? failureItem.runId
         : null;
-    // Nabla: the account this turn ran on, when all it needs is a sign-in.
-    const signInTo =
-      insideNabla && needsSignIn(message)
-        ? ctx.runs.find((run) => run.id === failureItem.runId)?.providerInstanceId
-        : undefined;
+    const accountId = insideNabla
+      ? (failureItem.failure.accountInstanceId ??
+        ctx.runs.find((run) => run.id === failureItem.runId)?.providerInstanceId)
+      : undefined;
+    const signInTo = needsSignIn(message, failureItem.failure.code) ? accountId : undefined;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -337,6 +339,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 folder={ctx.markdownCwd}
               />
             ) : null}
+            {accountId ? <NablaFailureAccount instanceId={accountId} /> : null}
             <TimelineRowTimestamp
               createdAt={workEntry.createdAt}
               timestampFormat={timestampFormat}
@@ -652,6 +655,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             workspaceRoot={workspaceRoot}
             maxHeightRem={16}
             onImageExpand={expandImage}
+            hideWhenGone
           />
         </WorkLogDetails>
       ) : null}

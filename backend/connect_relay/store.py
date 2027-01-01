@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS removed_devices (
   PRIMARY KEY (owner_user_id, device_id)
 );
 
+CREATE TABLE IF NOT EXISTS removed_device_notices (
+  owner_user_id              TEXT NOT NULL,
+  device_id                  TEXT NOT NULL,
+  removed_at                 INTEGER NOT NULL,
+  PRIMARY KEY (owner_user_id, device_id)
+);
+
 CREATE TABLE IF NOT EXISTS seen_jti (
   jti                    TEXT PRIMARY KEY,
   expires_at             INTEGER NOT NULL
@@ -411,8 +418,15 @@ class RelayStore:
                 "UPDATE devices SET last_seen_at = MAX(last_seen_at, ?) WHERE device_id = ?", (ts, device_id)
             )
 
-    def delete_device(self, device_id: str, owner_user_id: str, *, stay_away: bool = False, now: int | None = None) -> bool:
-        """`stay_away`: that computer does not come back by itself. Somebody at it has to ask for it (`upsert_device`)."""
+    def remove_device(
+        self,
+        device_id: str,
+        owner_user_id: str,
+        *,
+        stay_away: bool = False,
+        now: int | None = None,
+    ) -> tuple[bool, int | None]:
+        """`stay_away`: that computer does not come back by itself, and other hosts of this owner are told to revoke its approvals (D828, D924)."""
         ts = int(time.time()) if now is None else int(now)
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -422,6 +436,7 @@ class RelayStore:
                     (device_id, owner_user_id),
                 )
                 deleted = cursor.rowcount > 0
+                notice_at: int | None = None
                 if deleted:
                     self._conn.execute(
                         """
@@ -440,11 +455,51 @@ class RelayStore:
                         """,
                         (owner_user_id, owner_user_id, MAX_REMOVED_PER_OWNER),
                     )
+                    # Record a notice for other computers of this owner (D924). It survives rejoin and increases on re-removal.
+                    prev = self._conn.execute(
+                        "SELECT removed_at FROM removed_device_notices WHERE owner_user_id = ? AND device_id = ?",
+                        (owner_user_id, device_id),
+                    ).fetchone()
+                    notice_at = max(1, ts, int(prev["removed_at"]) + 1) if prev is not None else max(1, ts)
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO removed_device_notices (owner_user_id, device_id, removed_at) VALUES (?, ?, ?)",
+                        (owner_user_id, device_id, notice_at),
+                    )
+                    self._conn.execute(
+                        """
+                        DELETE FROM removed_device_notices WHERE owner_user_id = ? AND device_id NOT IN (
+                            SELECT device_id FROM removed_device_notices
+                            WHERE owner_user_id = ?
+                            ORDER BY removed_at DESC, rowid DESC
+                            LIMIT ?
+                        )
+                        """,
+                        (owner_user_id, owner_user_id, MAX_REMOVED_PER_OWNER),
+                    )
                 self._conn.execute("COMMIT")
-                return deleted
+                return deleted, notice_at
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+
+    def delete_device(self, device_id: str, owner_user_id: str, *, stay_away: bool = False, now: int | None = None) -> bool:
+        """`stay_away`: that computer does not come back by itself. Somebody at it has to ask for it (`upsert_device`)."""
+        return self.remove_device(device_id, owner_user_id, stay_away=stay_away, now=now)[0]
+
+    def list_removed_device_notices(self, owner_user_id: str) -> list[dict[str, Any]]:
+        """Return the owner's removal notices so other hosts revoke those computers' approvals on connect (D924)."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT device_id, removed_at
+                FROM removed_device_notices
+                WHERE owner_user_id = ?
+                ORDER BY removed_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (owner_user_id, MAX_REMOVED_PER_OWNER),
+            ).fetchall()
+        return [{"device_id": str(r["device_id"]), "removed_at": int(r["removed_at"])} for r in rows]
 
     def check_and_record_jti(self, jti: str, expires_at: int, *, now: int | None = None) -> bool:
         """Atomically record a JTI if not already active.

@@ -6,6 +6,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  failedAccountName,
   nablaProviderNotice,
   nablaProviderSentence,
   nablaVersionNotice,
@@ -34,6 +35,41 @@ const codexAgent: ServerProvider = {
   displayName: "Shop Bug Fixer",
 };
 const signedOut = { auth: { status: "unauthenticated" } } as const;
+
+describe("the account on a failed turn", () => {
+  const second = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("hub-claude-2"),
+    displayName: "Claude Code (Work)",
+  };
+  const lead = { ...codexAgent, driver: claude.driver };
+
+  it("counts only enabled accounts of this program and never follows a saved agent", () => {
+    const providers = [claude, lead, codexAgent, { ...second, enabled: false }];
+    expect(failedAccountName(providers, claude.instanceId)).toBeNull();
+    expect(failedAccountName([claude, second, lead], lead.instanceId)).toBeNull();
+    expect(failedAccountName([claude, second], claude.instanceId)).toBe("Claude Code (Account 1)");
+    expect(failedAccountName([claude, second], second.instanceId)).toBe("Claude Code (Work)");
+    const home = { ...claude, displayName: "Claude Code (Home)" };
+    expect(failedAccountName([home, second], home.instanceId)).toBe("Claude Code (Home)");
+  });
+
+  it("replaces email labels with account numbers even when the default comes last", () => {
+    const providers = [second, claude].map((row) => ({
+      ...row,
+      displayName: "Claude Code (private@example.test)",
+    }));
+    expect(failedAccountName(providers, claude.instanceId)).toBe("Claude Code (Account 1)");
+    expect(failedAccountName(providers, second.instanceId)).toBe("Claude Code (Account 2)");
+  });
+
+  it("does not offer sign-in for refusals with a generic sign-in message", () => {
+    const message = "Sign in and try again.";
+    expect(needsSignIn(message, "api_error_403")).toBe(false);
+    expect(needsSignIn(message, "PERMISSION_DENIED")).toBe(false);
+    expect(needsSignIn(message, "api_error_401")).toBe(true);
+  });
+});
 
 describe("what Chat says about a provider that cannot answer", () => {
   it("names the state, and with a saved agent the program behind it", () => {

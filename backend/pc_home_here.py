@@ -24,7 +24,7 @@ from typing import Any, Mapping, Optional
 
 import httpx
 
-from backend import atomic_io, audit, connect_protocol as cp, engine_delegation as ed, engine_grants, filelock, loopback_peer, pc_home, pc_home_links as links, tasks
+from backend import atomic_io, audit, connect_protocol as cp, connection_contact, engine_delegation as ed, engine_grants, filelock, loopback_peer, pc_home, pc_home_links as links, tasks
 from backend.connect_errors import ConnectError
 
 URL = ed.GATEWAY + "/mcp"            # 새 주소가 아니다 - 앞단 프록시가 이미 여는 경로이고, 이 호출을 모르는 서버는 401 이다
@@ -48,6 +48,7 @@ SAID = {
     "not_reachable": (409, "Nabla's server could not reach this computer. Wait until it says Relay connected and try again."),
     "too_many_computers": (409, f"{links.MAX_LINKED} computers are connected already. Disconnect one of them in Nabla on that computer and try again."),
     "not_linked": (409, "This computer is not connected to your AI apps. Connect it first."),
+    "unknown_app": (404, "This AI app is not connected to your account. Refresh the list and try again."),
     "already_connecting": (409, "This computer is being connected right now. Wait a moment."),
     "access_revoked": (409, "Access for remote apps was revoked on this computer (Settings › Agent access), so it cannot be connected."),
     "rate_limited": (429, "Too many tries. Wait a minute and try again."),
@@ -120,11 +121,11 @@ async def _account(manager: Any, here: _Here) -> dict[str, Any]:
     return me
 
 
-async def _ask(here: _Here, me: Mapping[str, Any], op: str) -> dict[str, Any]:
+async def _ask(here: _Here, me: Mapping[str, Any], op: str, *, app: Optional[str] = None) -> dict[str, Any]:
     """이 컴퓨터의 기기 열쇠로 서명한 호출 하나와 그 답. 거절은 `ConnectError` 다."""
     priv, _public, _device = await asyncio.to_thread(here.store.get_or_create_device_key)
     body = pc_home.encode_json({"audience": URL, "issued": int(time.time()), "nonce": secrets.token_hex(16), "key": cp.ed25519_public_key_to_b64(priv),
-                                "account": me["engine_account"], "proof": me["engine_account_proof"], "op": op})
+                                "account": me["engine_account"], "proof": me["engine_account_proof"], "op": op, **({"app": app} if app is not None else {})})
     try:
         async with asyncio.timeout(SECONDS), httpx.AsyncClient(timeout=SECONDS, trust_env=False, follow_redirects=False, transport=_TRANSPORT,
                                                                verify=loopback_peer.default_ssl_context(trust_env=False)) as client:
@@ -149,22 +150,32 @@ async def _ask(here: _Here, me: Mapping[str, Any], op: str) -> dict[str, Any]:
     return said
 
 
-def _granted(here: _Here, link: Any) -> bool:
+def _grant(here: _Here, link: Any) -> Optional[dict[str, Any]]:
     """게이트웨이가 말하는 연결에 이 컴퓨터의 허락이 지금 살아 있는가."""
     try:
-        return isinstance(link, str) and bool(engine_grants.active_home(here.grants, link, here.owner))
+        return engine_grants.active_home(here.grants, link, here.owner) if isinstance(link, str) else None
     except (ValueError, TypeError, OSError, KeyError):
-        return False
+        return None
+
+
+def _apps(value: Any) -> Optional[dict[str, Any]]:
+    """옛 서버는 이 칸을 보내지 않는다. 화면에는 자리 네 칸만 보낸다."""
+    if not isinstance(value, dict) or type(value.get("limit")) is not int or not isinstance(value.get("rows"), list):
+        return None
+    return {"limit": value["limit"],
+            "rows": [{"id": row["id"], "name": links.clean_name(row.get("name")), "added_at": connection_contact.latest_stamp(row.get("added_at")),
+                      "last_contact_at": connection_contact.latest_stamp(row.get("last_contact_at"))}
+                     for row in value["rows"] if isinstance(row, dict) and tasks.valid_connection_id(row.get("id"))]}
 
 
 def _view(here: _Here, said: Mapping[str, Any]) -> dict[str, Any]:
     """화면의 상태 - 게이트웨이의 기록과 이 컴퓨터의 허락이 모두 있어야 연결된 것이다. 두 컴퓨터의 화면이 같은 `main` 을 읽는다."""
-    linked = _granted(here, said.get("link"))
+    linked = bool(_grant(here, said.get("link")))
     rows = [{"name": here.name if row.get("this") is True else links.clean_name(row.get("name")), "os": links.about({"platform": row.get("os")}).get("os"),
              "main": row.get("main") is True, "this": row.get("this") is True, **({"left": True} if row.get("left") is True else {})}
             for row in said.get("computers") or () if isinstance(row, dict) and (linked or row.get("this") is not True)][:links.MAX_LINKED]
     return {"status": "linked" if linked else "not_linked", "computers": rows, "main": next((row for row in rows if row["main"]), None),
-            "asked_by": None if linked else links.clean_name(said.get("asked_by")) or None}
+            "asked_by": None if linked else links.clean_name(said.get("asked_by")) or None, "apps": _apps(said.get("apps")) if linked else None}
 
 
 async def look(manager: Any, *, notice: bool = False) -> dict[str, Any]:
@@ -173,7 +184,7 @@ async def look(manager: Any, *, notice: bool = False) -> dict[str, Any]:
     `NOTICES` 나 `NEWS` 의 하나이고, `NEWS` 면 `computer` 가 그 컴퓨터의 이름이다."""
     here = await asyncio.to_thread(_here, manager.store)
     if here.off:
-        return {"status": "off", "reason": here.off, "message": SAID[here.off][1]}
+        return {"status": "off", "reason": here.off, "message": SAID[here.off][1], "apps": None}
     paired = await _paired(here)
     if not notice:
         return (await _hear(manager, here, paired)).view
@@ -196,7 +207,7 @@ async def _hear(manager: Any, here: _Here, paired: bool) -> _Heard:
         said = await _ask(here, await _account(manager, here), "look")
         view = await asyncio.to_thread(_view, here, said)
     except ConnectError as exc:
-        view = {"status": exc.code, "message": exc.message}
+        view = {"status": exc.code, "message": exc.message, "apps": None}
     heard = _HELD[here.key] = _Heard(time.monotonic() + HELD_FOR.get(view["status"], HELD_SECONDS), paired, view, _others(said))
     return heard
 
@@ -245,6 +256,28 @@ async def make_main(manager: Any) -> dict[str, Any]:
     said = await _ask(here, await _account(manager, here), "main")
     await asyncio.to_thread(audit.record, "pc_home.made_main_here", "The owner made this computer the main one for remote apps", detail={"device": here.device})
     return await _changed(here, said)
+
+
+async def remove_app(manager: Any, app_id: str) -> dict[str, Any]:
+    """이 컴퓨터 앞의 사람이 고른 앱 하나를 계정에서 뺀다. 옛 서버에는 묻기만 한다."""
+    here = await _ready(manager)
+    if not await _paired(here):
+        raise _said("not_linked")
+    if not tasks.valid_connection_id(app_id):
+        raise _said("unknown_app")
+    me = await _account(manager, here)
+    current = await _ask(here, me, "look")
+    grant = await asyncio.to_thread(_grant, here, current.get("link"))
+    if not grant:
+        raise _said("not_linked")
+    if "apps" not in current:                                                    # 옛 서버다. 새 서버가 지금 목록을 읽지 못한 것(None)과 다르다
+        raise _said("server_too_old")
+    said = await _ask(here, me, "remove_app", app=app_id)
+    await asyncio.to_thread(audit.record, "pc_home.removed_app_here", "The owner removed a remote app from their account",
+                            connection=grant["person"], detail={"device": here.device, "app": app_id})
+    # 앱을 뺀 사람이 다른 컴퓨터의 연결이나 기본 변경까지 본 것은 아니다.
+    _HELD.pop(here.key, None)
+    return await asyncio.to_thread(_view, here, said)
 
 
 async def _ready(manager: Any) -> _Here:

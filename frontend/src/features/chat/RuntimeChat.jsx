@@ -23,7 +23,7 @@ import { titlebarRightOverlap, useDesktopTitlebar } from '../../lib/desktopTitle
 import { errorText } from '../../lib/errorText.js'
 import { extensionSlot } from '../../lib/extensions.js'
 import { lazyComponent } from '../../lib/lazyComponent.jsx'
-import { dismissProjectJob, refreshProjects, useLiveProjects } from '../../lib/liveData.js'
+import { useAssistantWork, dismissProjectJob, refreshProjects, useLiveProjects } from '../../lib/liveData.js'
 import { isAccountSession, isSignedIn, useAccessStatus } from '../../lib/access/accessStatus.js'
 import { logoAsset, resolver as logoResolver } from '../../lib/agentLogos.js'
 import { isCharacter } from '../../lib/botPicture.js'
@@ -44,7 +44,7 @@ import { awayRoutines } from './awayRoutines.js'
 import { chatBuilder } from './chatBuilder.js'
 import { chatStoodHere, rememberChatStood } from './chatMemory.js'
 import { folderTrust } from './folderTrust.js'
-import { earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeFolderTrust, provideRuntimeReports, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeChannels, setRuntimeOrgMessages, setRuntimeOrgOffers,
+import { setAssistantThreads, earlyRuntimeView, loadRuntime, preloadRuntime, provideRuntimeBuilder, provideRuntimeFolderTrust, provideRuntimeReports, provideRuntimeRoutines, provideRuntimeTeamRuns, provideRuntimeViews, readyRuntime, runtimeForAttempt, runtimeHandleNow, setRuntimeBotChats, setRuntimeChannels, setRuntimeOrgMessages, setRuntimeOrgOffers,
   setRuntimeComputers, setRuntimeOrgs, setRuntimePlaceHandler, setRuntimeProjectSources, setRuntimeProjects, setRuntimeTitlebar } from './runtimeHost.js'
 import { reportCards } from './reportCards.js'
 import { routineCards } from './routineCards.js'
@@ -159,10 +159,9 @@ export default function RuntimeChat({ quick = false }) {
   // 한 번 그린 Chat 은 엔진이 다시 뜨는 동안에도 그대로 둔다 - 런타임이 제 연결의 끊김을 말한다. 서지 못한 상태(닿지 않음 · 멈춤 · 꺼짐)만 걷는다
   const View = ready || view === 'loading' || view === 'starting' ? runtime.View || EarlyView : null
 
-  // 런타임 묶음(JS · CSS)은 닿는 답을 기다리지 않고 시작 중부터 읽는다 - 엔진이 뜨는 시간에 내려받기와 컴파일이 겹쳐, 닿는 즉시 세션을 세운다.
-  // 첫 상태를 읽는 중에는 읽지 않는다: 그 답은 곧 오고, 엔진이 없는 판까지 런타임 전부를 받게 된다(개발 서버는 모듈 1,500개를 하나씩 보낸다).
-  // 실행(`startNativeRuntime`)은 닿은 뒤에만 한다(먼저 그리는 Chat 만 그 전에 띄운다). 읽기 실패는 아래 효과의 읽기가 말한다
-  const wantRuntime = view === 'starting' || reachable
+  // D927: 프로덕션에서 Chat 이 보일 때는 상태 응답을 기다리지 않고 런타임 묶음을 나란히 먼저 읽는다.
+  // 개발 서버에서는 엔진이 없는 판까지 모듈을 읽지 않게 시작 중 · 닿음 이후에만 미리 읽는다.
+  const wantRuntime = view === 'starting' || reachable || (chatShown && !import.meta.env.DEV)
   useEffect(() => { if (wantRuntime) preloadRuntime() }, [wantRuntime])
 
   // 지난번에 선 Chat 은 상태를 묻는 동안 그 목록으로 먼저 그린다. 기억이 모자라거나 읽지 못하면 예전처럼 ∇ 로 기다린다
@@ -174,16 +173,24 @@ export default function RuntimeChat({ quick = false }) {
   }, [owner])
 
   // 엔진이 닿으면 런타임을 띄우고 세션 하나를 세운다 - 시도마다 한 번이고, 실패한 시도는 다음 Retry 가 다시 띄운다(런타임은 문서마다 하나다).
-  // 그래서 띄우는 사이에 상태가 흔들려도 그 시도의 결과를 버리지 않는다
+  // D927: 시작 직후 다른 화면(Inbox · Tasks 등)을 먼저 연 동안은 첫 부팅을 잠깐 미뤄 그 화면이 메인 스레드를 먼저 쓰게 한다.
   useEffect(() => {
-    if (!reachable || runtime.attempt === attempt) return
-    const settle = (next) => setRuntime((cur) => (cur.attempt === attempt ? { ...cur, ...next } : cur))
-    setRuntime((cur) => ({ phase: 'loading', error: null, attempt, View: cur.View }))
-    Promise.all([loadRuntime(), runtimeForAttempt(attempt)]).then(
-      ([native]) => settle({ phase: 'ready', View: native.RuntimeView }),
-      (error) => settle({ phase: 'failed', error }),
-    )
-  }, [reachable, attempt])  // eslint-disable-line react-hooks/exhaustive-deps
+    if (!reachable || runtime.attempt === attempt) return undefined
+    const boot = () => {
+      const settle = (next) => setRuntime((cur) => (cur.attempt === attempt ? { ...cur, ...next } : cur))
+      setRuntime((cur) => ({ phase: 'loading', error: null, attempt, View: cur.View }))
+      Promise.all([loadRuntime(), runtimeForAttempt(attempt)]).then(
+        ([native]) => settle({ phase: 'ready', View: native.RuntimeView }),
+        (error) => settle({ phase: 'failed', error }),
+      )
+    }
+    if (chatShown || attempt > 0) {
+      boot()
+      return undefined
+    }
+    const timer = setTimeout(boot, 300)
+    return () => clearTimeout(timer)
+  }, [reachable, attempt, chatShown])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const booting = bootingView(view, { configured: isConfigured(read.status) })
   useEffect(() => { setEngineBooting(booting) }, [booting])
@@ -281,9 +288,27 @@ export default function RuntimeChat({ quick = false }) {
   useEffect(() => { if (owner && ready && chatShown) refreshProjects() }, [owner, ready, chatShown])
   useEffect(() => { if (owner) setRuntimeProjects(chatProjects(projects.projects)) }, [owner, projects.projects])
 
-  // 조직 구역과 조직 메시지 표(D675 · D677, Pro), 채널의 줄(D910) - 확장이 읽어 호스트에 놓는다. 확장이 없으면 슬롯의 기본값이 아무것도 하지 않는다
-  const lists = ready && !quick
+  // 조직 구역과 조직 메시지 표(D675 · D677, Pro), 채널의 줄(D910) - 확장이 읽어 호스트에 놓는다. 확장이 없으면 슬롯의 기본값이 아무것도 하지 않는다.
+  // D927: Chat 이 보이면 바로 목록을 읽고, 다른 화면에서 열렸으면 Chat 이 선 뒤 2초가 지나면 읽어 레일 배지와 새 메시지 알림이 빠지지 않게 한다.
+  const [listsEnabled, setListsEnabled] = useState(false)
+  useEffect(() => {
+    if (listsEnabled || !ready || quick) return undefined
+    if (chatShown) {
+      setListsEnabled(true)
+      return undefined
+    }
+    const timer = setTimeout(() => setListsEnabled(true), 2_000)
+    return () => clearTimeout(timer)
+  }, [listsEnabled, ready, quick, chatShown])
+  const lists = ready && !quick && listsEnabled
   useRuntimeOrgs({ active: lists, owner, shown: chatShown, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages, setOrgOffers: setRuntimeOrgOffers, setChannels: setRuntimeChannels })
+
+  // 엔진에는 이 PC 대화의 식별자만 넘긴다. 안의 글은 세 화면이 같은 저장소에서 읽는다.
+  const work = useAssistantWork(ready && owner && chatShown)
+  useEffect(() => {
+    const ids = work.items.filter((item) => item.state !== 'withdrawn').map((item) => item.thread_id)
+    setAssistantThreads(ready && owner ? [...new Set(ids)] : [])
+  }, [work.items, owner, ready])
 
   // 이미 연결된 같은 계정의 원격 컴퓨터를 Chat 런타임에 자동으로 짝지어 별도 Settings 방문 없이 Run on 목록에 띄운다
   const { hosts } = useConnectHosts(lists)

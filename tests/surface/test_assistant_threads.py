@@ -820,6 +820,48 @@ def test_a_connection_stops_only_the_turn_its_own_message_started(world):
     assert bot.stop(owners, expect=403) == assistant_threads.NOT_YOURS
 
 
+def _between(monkeypatch, world, change):
+    """비서가 도는 차례를 본 뒤, 멈춤이 엔진에 닿기 바로 앞에 `change` 가 한 번 일어난다."""
+    real, left = engine_threads.stop_thread, [change]
+
+    def stop_thread(*args, **more):
+        if left:
+            left.pop()()
+        return real(*args, **more)
+
+    monkeypatch.setattr(engine_threads, "stop_thread", stop_thread)
+
+
+def test_a_turn_the_person_starts_meanwhile_is_not_stopped(world, monkeypatch):
+    """확인한 차례가 그사이 끝나고 사람의 차례가 시작했으면, 사람의 차례는 그대로 돈다."""
+    bot = world.connect(**DONT_ASK)
+    thread = bot.start()["thread_id"]
+
+    def person_writes():
+        world.fake.finish(thread)
+        world.fake._start_run(world.fake.threads[thread], {"messageId": "m-9", "text": "Now do this", "createdBy": "user", "creationSource": "web"})
+
+    _between(monkeypatch, world, person_writes)
+    assert bot.stop(thread, expect=409) == assistant_threads.NOT_YOUR_TURN
+    assert [run["status"] for run in world.fake.threads[thread]["runs"]] == ["completed", "running"]
+
+
+def test_a_turn_that_ends_meanwhile_needs_no_stop(world, monkeypatch):
+    bot = world.connect(**DONT_ASK)
+    thread = bot.start()["thread_id"]
+    _between(monkeypatch, world, lambda: world.fake.finish(thread))
+    assert bot.stop(thread)["status"] == "idle"
+    assert [run["status"] for run in world.fake.threads[thread]["runs"]] == ["completed"]
+
+
+def test_a_removed_connection_stops_nothing(world):
+    bot = world.connect(**DONT_ASK)
+    thread = bot.start()["thread_id"]
+    connection_keys.revoke(bot.id)
+    bot.stop(thread, expect=401)
+    assert world.fake.threads[thread]["runs"][-1]["status"] == "running"
+
+
 def test_stopping_withdraws_a_message_that_still_waits(world):
     bot = world.connect()
     owners = world.thread(running=True)
@@ -1000,3 +1042,141 @@ def test_the_question_names_the_agent_and_model(world):
     asked = bot.asks(bot.start, agent_id="codex")
     assert asked["execution"]["model"] == "gpt-5.5-codex" and "with Codex (gpt-5.5-codex" in asked["question"]
     assert pa_confirmation.CONFIRMATION_ID_RE.fullmatch(asked["confirmation_id"]) and "Inbox" not in json.dumps(asked)
+
+
+ACCESS = "/api/connect/assistant-access"
+
+
+def test_only_a_local_owner_can_give_existing_assistants_access_once(world, monkeypatch):
+    from backend import ingress
+
+    bot = world.connect(max_permission="plan", full_access_scope={"work": "all"}, **DONT_ASK)
+    other = world.connect("other")
+    world.connect("regular", kind="local")
+    pending = world.client.get(ACCESS, headers=world.owner).json()["pending"]
+    assert set(pending) == {"local:" + bot.id, "local:" + other.id}
+    assert bot.start(permission="edits", expect=403) == chat_operate.PERMISSION_HINT
+    choice = {"pending": pending, "access": "full"}
+    for headers in ({}, {connection_keys.HEADER: bot.key}, {"Authorization": "Bearer " + os.environ["NABLA_API_TOKEN"]}):
+        assert world.client.put(ACCESS, headers=headers, json=choice).status_code in (401, 403)
+    with monkeypatch.context() as lan:
+        lan.setattr(ingress, "is_lan", lambda scope: True)
+        assert world.client.put(ACCESS, headers=world.owner, json=choice).status_code == 403
+    assert not tasks.get_connection(bot.id).get("assistant_access")
+    after = world.connect("later")
+    assert world.client.put(ACCESS, headers=world.owner, json=choice).json()["pending"] == ["local:" + after.id]
+    assert all(tasks.get_connection(b.id)["assistant_access"] == "full" for b in (bot, other))
+    assert "assistant_access" not in tasks.get_connection("regular")
+    assert world.client.put(ACCESS, headers=world.owner, json={"pending": ["local:later"], "access": "keep"}).json()["pending"] == []
+    assert world.client.get(ACCESS, headers=world.owner).json()["pending"] == []
+    assert bot.agents()["permissions"] == ["plan", "edits"]
+    assert tasks.get_connection(bot.id)["can"]["terminal"] and tasks.get_connection(bot.id)["can"]["browser"]
+    assert world.client.put(ACCESS, headers=world.owner, json={"access": "ask", "target": "local:" + bot.id}).status_code == 200
+    assert world.client.put(ACCESS, headers=world.owner, json=choice).json()["pending"] == []
+    assert not tasks.get_connection(bot.id)["can"]["terminal"]
+    bot.asks(bot.start, permission="edits")
+    after.asks(after.start)
+
+
+@pytest.mark.parametrize("choice", ["full", "ask"])
+def test_assistant_access_uses_the_saved_agent_and_basic_runtime_without_an_inbox_step(world, choice):
+    bot = world.connect(max_permission="plan", agents=())
+    tasks.set_assistant_access(bot.id, choice)
+    custom("reviewer")
+    chat_engine.write_setting("reviewer", enabled=True, ceiling="edits", delegatable=False)
+    world.fake.agent("reviewer", ceiling="auto-accept-edits")
+    assert {"reviewer", "claude", "codex"} <= {a["agent_id"] for a in bot.agents()["agents"]}
+    for agent, mode in (("reviewer", "auto-accept-edits"), ("codex", "full-access")):
+        want = {"agent_id": agent, "workspace": "work/repo", "request_id": "open-" + agent}
+        opened = bot.start(**want) if choice == "full" else bot.yes(bot.start, **want)
+        thread = opened["thread_id"]
+        assert world.fake.threads[thread]["runtimeMode"] == mode
+        assert world.fake.agent_words[-1]["from"]["runtimeMode"] == mode
+        assert bot.start(**want)["created"] is False
+        world.fake.finish(thread)
+        assert bot.send(thread, "Continue")["requests"][-1]["status"] == "sent"
+        world.fake.finish(thread)
+    assert not world.waiting()
+    for verb, url in (("POST", "/spend/approvals/example/approve"), ("GET", f"/connections/{bot.id}/key"),
+                      ("DELETE", "/personal-agents/reviewer"), ("POST", "/approvals/example/allow"),
+                      ("POST", "/people/invites"), ("PUT", "/connect/assistant-access")):
+        response = world.client.request(verb, "/api" + url, headers={connection_keys.HEADER: bot.key}, json={"access": "full"})
+        assert response.status_code in (401, 403), (verb, url, response.status_code)
+    if choice == "full":
+        tasks.set_assistant_access(bot.id, "ask")
+        bot.asks(bot.send, thread)
+    tasks.revoke_connection(bot.id)
+    assert world.client.get(f"/api/connections/{bot.id}/threads", headers={connection_keys.HEADER: bot.key}).status_code in (401, 403)
+
+
+@pytest.mark.parametrize("choice", ["full", "ask"])
+@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize("stale_choice", [False, True])
+def test_plan_limit_requires_a_new_answer_for_an_existing_thread(world, choice, running, stale_choice):
+    bot = world.connect()
+    tasks.set_assistant_access(bot.id, choice)
+    want = {"agent_id": "codex", "workspace": "work/repo"}
+    opened = bot.start(**want) if choice == "full" else bot.yes(bot.start, **want)
+    thread = opened["thread_id"]
+    assert world.fake.threads[thread]["runtimeMode"] == "full-access"
+    if not running:
+        world.fake.finish(thread)
+    before = list(world.fake.words(thread))
+    if stale_choice:
+        # 옛 판이 선택을 거두지 않고 상한만 저장한 파일도 다음 부름에서 지킨다.
+        doc = tasks.get_connection(bot.id)
+        doc["allow"]["max_permission"] = "plan"
+        atomic_io.write_json(tasks.connection_path(bot.id), doc)
+    else:
+        allow(bot, max_permission="plan")
+    bot.start(**want, permission="edits", expect=403)
+    bot.asks(bot.send, thread, "Continue")
+    assert world.fake.words(thread) == before
+    if not stale_choice:
+        assert tasks.get_connection(bot.id)["assistant_access"] == "keep"
+
+
+@pytest.mark.parametrize("save", ["put-list", "cli-list", "put-tool", "cli-tool", "memory", "mode", "tier"])
+def test_narrowing_assistant_access_retires_the_choice(world, save):
+    bot = world.connect()
+    tasks.set_assistant_access(bot.id, "full")
+    doc = tasks.get_connection(bot.id)
+    if save == "put-list":
+        allow(bot, all=False, agents=["codex"])
+    elif save == "cli-list":
+        tasks.set_connection_access(bot.id, everything=False)
+    elif save == "put-tool":
+        tasks.put_connection(bot.id, {**doc, "can": {**doc["can"], "routines": False}})
+    elif save == "cli-tool":
+        tasks.set_connection_access(bot.id, routines=False)
+    elif save == "memory":
+        tasks.set_connection_memory(bot.id, "none")
+    elif save == "mode":
+        tasks.set_connection_pa_mode(bot.id, auto_mode=False)
+    else:
+        tasks.set_connection_permission_tier(bot.id, pa_confirmation.ASK_FIRST)
+    saved = tasks.get_connection(bot.id)
+    assert saved["assistant_access"] == "keep"
+    assert not saved["can"]["terminal"] and not saved["can"]["browser"]
+
+
+def test_an_unchanged_access_policy_keeps_the_choice(world):
+    bot = world.connect()
+    tasks.set_assistant_access(bot.id, "full")
+    tasks.put_connection(bot.id, tasks.get_connection(bot.id))
+    tasks.set_connection_access(bot.id, account_label="Office")
+    assert tasks.get_connection(bot.id)["assistant_access"] == "full"
+
+
+def test_expired_and_unrecognized_assistant_access_never_starts_unasked(world):
+    bot = world.connect(max_permission="plan")
+    tasks.set_assistant_access(bot.id, "full", expires="2020-01-01T00:00:00Z")
+    assert not tasks.get_connection(bot.id)["can"]["browser"]
+    bot.asks(bot.start, permission="edits")
+    for unexpected in ("newer", True, []):
+        doc = {**pa_confirmation.access_fields("full"), "assistant_access": unexpected}
+        assert pa_confirmation.normalize_permission_tier(doc) == pa_confirmation.ASK_FIRST
+    legacy = {"kind": "personal", "permission_tier": "full_access", "full_access_scope": {"work": "all"}}
+    assert pa_confirmation.assistant_access(legacy) is None
+    doc = tasks.put_connection("legacy", {**legacy, "assistant_access": "full"})
+    assert "assistant_access" not in doc

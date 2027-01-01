@@ -11,6 +11,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
+import { lowerAgentProcessPriority } from "@nabla-engine/shared/nablaProcessPriority";
 import * as NodeBuffer from "node:buffer";
 
 const MAX_LIVE_TERMINALS = 16;
@@ -251,6 +252,7 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
               Exit.isFailure(exit) ? Scope.close(terminalScope, Exit.void) : Effect.void,
             ),
           );
+          lowerAgentProcessPriority(child.pid);
 
           const terminalId = `nabla-engine-term-${nextTerminalNumber}`;
           nextTerminalNumber += 1;

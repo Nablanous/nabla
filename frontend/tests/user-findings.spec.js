@@ -2,7 +2,7 @@
 import { test, expect } from './nablaTest.js'
 import { fmtCost, fmtStamp } from '../src/lib/format.js'
 import { openAgentTeams, teamAction } from './agentHub.js'
-import { openAdvanced } from './agentsTab.js'
+import { openAdvanced, stubStatuses } from './agentsTab.js'
 import { openSkills, pickTab } from './frame.js'
 
 const DAY = 86400_000
@@ -20,7 +20,7 @@ test('Cards hide probe noise; CLI detail preserves age, version and progress', a
   ] }))
   await page.route('**/api/registry/roster', (r) => r.fulfill({ json: agents }))
   await page.route('**/api/registry/roster/adopt-all', (r) => r.fulfill({ json: { added: [], errors: [] } }))
-  await page.route('**/api/registry/roster/*/status*', (r) => r.fulfill({ json: { installed: true, logged_in: true, key: 'present', last_probe } }))
+  await stubStatuses(page, () => ({ installed: true, logged_in: true, key: 'present', last_probe }))
   let finish
   let done = new Promise((resolve) => { finish = resolve })
   await page.route('**/api/registry/roster/test-cli/probe', async (r) => {

@@ -8,7 +8,8 @@
 // 이 모듈이 짓는 것은 화면의 글과 단계뿐이다. 명령은 서버의 표에서 오고(실행도 서버의 표만 한다), 원격 MCP 주소는 서버가 설정에서 읽은 것만 쓴다 —
 // 없으면 "설정 안 됨" 이고 주소를 짓지 않는다.
 import { botService, oauthReady } from '../../../lib/botServices.js'
-import { isSpecialized, statusWord } from '../../../lib/agentCard.js'
+import { accountBlockProblem, isSpecialized, statusWord } from '../../../lib/agentCard.js'
+import { IDLE_HINT, accountProblem, accountsOf, billingUrl, rowFor } from '../../../lib/usageBar.js'
 import { terminalOnly } from '../../../lib/orchestration.js'
 import { accountEnvName } from '../../accounts/accountDraft.js'
 import { authTag, engineOnlyAgents, engineStateWord, enginesOf, isBaseProvider, teamsOnlyLine } from '../chatEngines.js'
@@ -375,7 +376,7 @@ export function rosterWithAdded(roster, added) {
  *   on 켜기 스위치(깔리지 않아 켤 것이 없으면 null) · said 짧은 상태(`accountsWord` 가 모은다) · meta 줄의 둘째 글(로그인됐으면 누구인지) · action 남은 로그인(Sign in)이거나 null - 설치는 공급자의 일이다.
  *   꺼 둔 계정은 CLI 가 로그인된 채여도 이어진 것이 아니다 - `Signed in as` 없이 누구의 것인지만 말하고, 모르면 `Off` 다
  */
-export function accountState(row, account, status, facts = {}) {
+export function accountState(row, account, status, facts = {}, usageAccount = null, now = Date.now()) {
   const { distro } = account
   const as = { ...row, agentId: account.id, agentInWsl: Boolean(distro), agentDistro: distro, removed: !account.enabled,
     ...(distro ? { installed: row.installed === null ? null : row.wsl.includes(distro), wsl: [], scanIncomplete: account.scanIncomplete } : { wsl: [] }) }
@@ -384,8 +385,85 @@ export function accountState(row, account, status, facts = {}) {
   const said = stateWord(as, status, own)
   const who = state === 'connected' ? row.ready || signedInAs(status) : state === 'removed' ? (signedInAs(status) || '').replace(/^Signed in(?: as )?/, '') : ''
   const out = state === 'removed' && status?.duplicate_of ? 'Already connected' : status?.logged_in === false && (state === 'signed-out' || state === 'removed') ? 'Signed out' : ''
-  return { state, on, said, meta: [...new Set([said.word === 'Model disabled' && said.word, who || out || said.word])].filter(Boolean).join(' · '),
-    action: action?.kind === 'signin' ? action : null }
+  const meta = [...new Set([said.word === 'Model disabled' && said.word, who || out || said.word])].filter(Boolean).join(' · ')
+  const block = state === 'connected' ? accountBlockProblem(usageAccount, now) : null
+  if (block) {
+    const vendor = usageAccount?.vendor || row.harness || row.id
+    const billingHref = billingUrl(vendor)
+    let blockAction = null
+    if (block.kind === 'plan-inactive') {
+      blockAction = billingHref ? { kind: 'billing', label: 'Open billing', url: billingHref, vendor } : null
+    } else if (block.kind === 'refused') {
+      blockAction = billingHref ? { kind: 'billing', label: 'Open billing', url: billingHref, vendor } : { kind: 'signin', label: 'Sign in again' }
+    } else if (block.kind === 'login-expired') {
+      blockAction = { kind: 'signin', label: 'Sign in again' }
+    }
+    return { state, on, said: brief(block.label, 'warn'), meta, action: blockAction, block }
+  }
+  return { state, on, said, meta, action: action?.kind === 'signin' ? action : null, block: null }
+}
+
+// 화면이 이미 로그인 전이라고 말하는 상태들
+const SIGNED_OUT_STATES = new Set(['not-installed', 'not-added', 'signed-out', 'unsupported'])
+
+/** 에이전트의 사용량 줄이 가리키는 계정 줄의 id. 계정을 여럿 두는 회사는 서버가 `account_id` 로 말한다. 하나만 두는 회사(Gemini · Grok · Cursor)는 그 칸이 비고
+ *  회사의 한 줄이 곧 그 계정이다. 둘 다 아니면 null 이다(API 키 · WSL 의 로그인). */
+function usageAccountId(agent) {
+  if (typeof agent?.account_id === 'string' && agent.account_id) return agent.account_id
+  return typeof agent?.provider_id === 'string' && !ACCOUNT_HARNESSES.includes(agent.provider_id) ? agent.provider_id : null
+}
+
+/** Providers 의 Usage 칸에 세울 계정 줄 목록 - 켜 둔 계정을 하나도 버리지 않는다(계정이 N 개면 답도 N 개).
+ *  `accounts` - `[{ id, title, enabled, listed, state }]`. `listed` 는 Accounts 목록에 선 계정이다: 사용량에서 제 줄을 찾지 못해도(WSL 의 로그인 · 방금 더한 것) 모른다는
+ *  낱말로 선다. `state` 는 그 줄의 상태(`accountState` · `providerRowState`)다: 모두 로그인 전이고 읽은 창도 없으면 빈 목록이다(화면이 이미 그렇게 말한다).
+ *  빠지는 것은 꺼 둔 계정(`enabled === false`)과, 목록에 서지 않고 사용량의 줄도 없는 등록(API 키)뿐이다.
+ *  판정은 사이드바(`usageBar.rowFor` · `accountProblem`) 하나를 그대로 쓴다. */
+export function usageLines(accounts, snapshot, now = Date.now(), { at = null } = {}) {
+  const list = Array.isArray(accounts) ? accounts : []
+  if (!list.length || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return []
+  const agentById = new Map((Array.isArray(snapshot.agents) ? snapshot.agents : [])
+    .filter((a) => a && typeof a === 'object' && typeof a.id === 'string')
+    .map((a) => [a.id, a]))
+  const accountById = new Map(accountsOf(snapshot).map((a) => [a.id, a]))
+  const out = []
+  let worth = false
+  for (const item of list) {
+    if (!item || typeof item.id !== 'string' || !item.id || item.enabled === false) continue
+    const agentRow = agentById.get(item.id)
+    const acct = accountById.get(usageAccountId(agentRow))
+      || (item.listed ? { id: item.id, status: agentRow ? 'unknown' : 'no_data', windows: [], note: 'Nabla cannot read the usage of this sign-in' } : null)
+    if (!acct) continue
+    const row = rowFor(acct.id, acct, now, at, acct.vendor)
+    const problem = accountProblem(acct, { now })
+    if (row.windows.length || !(SIGNED_OUT_STATES.has(item.state) || problem?.kind === 'not-connected')) worth = true
+    const tip = problem
+      ? [problem.hint, problem.reason && problem.kind !== 'limit-reached' ? problem.reason : null].filter(Boolean).join(' · ')
+      : row.expired
+        ? row.state.note || null
+        : acct.failure_kind === 'idle-token'
+          ? IDLE_HINT
+          : acct.status === 'unknown' && typeof acct.note === 'string' && acct.note
+            ? acct.note
+            : null
+    out.push({
+      id: item.id,
+      accountId: acct.id,
+      vendor: acct.vendor || null,
+      title: item.title || item.id,
+      windows: row.windows,
+      stale: row.stale,
+      fromLastOk: row.fromLastOk,
+      expired: row.expired,
+      state: row.state,
+      problem,
+      label: row.windows.length ? null : row.state.label,
+      reason: row.state.reason || null,
+      note: row.fromLastOk ? row.state.note : null,
+      age: row.fromLastOk ? row.state.age || null : null,
+      tip,
+    })
+  }
+  return worth ? out : []
 }
 
 /** 연결된 줄의 둘째 글 — 공식 상태 명령이 알려 준 메일이 있으면 그것(D198 — 없으면 줄을 숨긴다). 혼자 쓰는 계정의 조직 이름(`<메일>'s Organization`)은 메일을 되풀이할 뿐이라 싣지 않는다. */
@@ -534,6 +612,7 @@ export function apiKeyRows(keys, { providerOnly = false } = {}) {
       docsUrl: typeof k.docs_url === 'string' && /^https:\/\//.test(k.docs_url) ? k.docs_url : null,
       models: Array.isArray(k.models) ? k.models.filter((m) => typeof m === 'string') : [],
       configured: k.configured === true,
+      ...(k.decision ? { decision: k.decision, decisionConfigured: k.decisionConfigured === true } : {}),
       source: ['keyring', 'file', 'env'].includes(k.source) ? k.source : null,
       shadowed: k.shadowed === true,
       // 칸의 이름은 비었고 같은 키의 다른 이름이 셸 · .env 에 있다(서버의 `via_alias`) — 이 화면이 지울 수 있는 값이 아니다
@@ -583,7 +662,7 @@ export function keyProblem(value, row = null) {
 // id · connection · service · auth 는 Agent Hub 의 클라우드 셋(personalServices.js 의 `CLOUD_SERVICES`)과 함께 기대는 값이라 lib/botServices.js 한 벌을 펼친다.
 //   auth  — oauth: 별도 열쇠 없이 OAuth 로 붙는다(Grok Bot · Muse · dot · Another bot 기본) · key: 이미 이 PC 에 있는 사용자 지정 정적 열쇠 연결(`conn:<id>`).
 //   app   — 단계를 하는 곳(창의 `In <app>` 이름표) · steps — 그 봇 쪽에서 할 일, 두세 줄.
-//   warn  — 보안 뜻이 있는 한 줄 · unverified — 제작사의 공개 문서로 확인하지 못한 단계라는 표시(그대로 보인다).
+//   warn  — 연결 조건이나 보안 주의 사항 · unverified — 제작사의 공개 문서로 확인하지 못한 단계라는 표시(그대로 보인다).
 export const BOTS = Object.freeze([
   { ...botService('grok-bot'), name: 'Grok Bot', app: 'Grok',
     blurb: "xAI's personal bot · connects with OAuth",
@@ -597,11 +676,12 @@ export const BOTS = Object.freeze([
     steps: ['Open Claude connectors and add Nabla.', 'Sign in with Google — no API key needed.', 'Ask Duet to call Nabla once to confirm.'] },
   { ...botService('dot'), name: 'Dots', app: 'ChatGPT',
     blurb: 'ChatGPT custom connector · connects with OAuth',
-    steps: ['Add a custom MCP connector with the URL and OAuth.', 'Sign in with Google — no API key needed.', 'Ask Dots to call Nabla once to confirm.'] },
+    steps: ['Add a custom MCP server with the URL and OAuth.', 'Create it as a plugin, install it and sign in with Google.', 'Ask Dots to call Nabla once to confirm.'],
+    warn: 'OpenAI lists custom MCP servers for ChatGPT Business, Enterprise and Edu on the web.' },
   { ...botService('gemini'), name: 'Gemini', app: 'Gemini',
     blurb: "Google's assistant · connects with OAuth",
-    steps: ['In Gemini on the web, open Settings, then Connected Apps, and add the URL as a custom app.', 'Sign in with Google — no API key needed.', 'Ask Gemini to call Nabla once to confirm.'],
-    warn: 'Gemini offers custom apps in the US, in English, with a personal Google account.' },
+    steps: ['In Gemini’s web settings, add the URL under Connected Apps.', 'Sign in with Google — no API key needed.', 'Ask Gemini to call Nabla once to confirm.'],
+    warn: 'Use Gemini in English with a personal Google account and History on. You must be 18 or older and in the US.' },
 ])
 export const OTHER_BOT = Object.freeze({
   id: 'other', name: 'Another bot', connection: null, service: 'other', auth: 'oauth', app: 'your bot',
@@ -684,13 +764,19 @@ export function remoteAddress(remote) {
 const brief = (word, tone = 'unknown') => ({ word, tone, calm: false })
 const calm = (word, tone = 'unknown') => ({ word, tone, calm: true })
 
-/** 계정들의 한 낱말 - 켜 둔 것 가운데 사람이 고칠 것이 먼저다. 로그인된 계정이 따로 있으면 로그아웃된 것은 `Account signed out` 이다. `accounts` - `[{ on, said }]`(`accountState` 의 꼴) */
+// 둘 이상 켜 둔 계정 중 하나만 막혔을 때 `Account <상태>` 꼴로 줄이는 낱말들
+const ACCOUNT_WARN_PREFIX = new Set(['Signed out', 'Plan inactive', 'Access refused', 'Limit reached', 'Login expired'])
+
+/** 계정들의 한 낱말 - 켜 둔 것 가운데 사람이 고칠 것이 먼저다. 되는 계정이 따로 있으면 막힌 계정은 `Account <상태>` 꼴이다. `accounts` - `[{ on, said }]`(`accountState` 의 꼴) */
 export function accountsWord(accounts) {
   const used = accounts.filter(({ on }) => on !== false)
   if (!used.length) return brief('Off')
   const wrong = used.find(({ said }) => said.tone === 'warn')
   const fine = used.find(({ said }) => said.tone === 'ok')
-  return wrong?.said.word === 'Signed out' && fine ? brief('Account signed out', 'warn') : (wrong || fine || used[0]).said
+  if (wrong && fine && ACCOUNT_WARN_PREFIX.has(wrong.said.word)) {
+    return brief(`Account ${wrong.said.word.toLowerCase()}`, 'warn')
+  }
+  return (wrong || fine || used[0]).said
 }
 
 /**

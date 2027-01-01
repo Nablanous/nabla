@@ -28,11 +28,14 @@ You approve exactly what the window shows. If the team or its settings change af
 | An agent that needs a locked memory | You let it read the memory or not. See [Memory](agent-memory.md). |
 | An agent that hands over its work | It asks you to open another agent's terminal and continue there. |
 | An agent that needs an app | **Connect** on the card is your approval. |
+| A routine with a [Decision tool](skills.md#decision-tools) | The tool was unsure. You run the routine for this request or skip it. |
 | A change to a protected area | The change touches sign-in, payments or the database, for example. |
 
 An agent can also ask you something in a report. Choose an answer or type **Other answer**, and select **Send**. Your answer goes to the chat that asked, with the question quoted above it. **Open chat** shows the conversation. **Dismiss** clears the question without sending a message. You can still read the report.
 
 When the same question is also in a chat, you can answer it in either place.
+
+What waits on your [other computers](computers.md#work-on-the-other-computer) is listed here too, with the name of the computer. You answer a routine's request right here. A plan or a question opens in the chat on that computer.
 
 Your [personal assistants](assistants.md) do not ask here. They ask in the chat where you talk to them.
 

@@ -12,6 +12,8 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
 } from "@nabla-engine/contracts";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
@@ -19,15 +21,19 @@ import { checkpointWorkspace } from "@nabla-engine/provider-testing/replayWorksp
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Questions from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 
 // D902: what the engine tells an agent by itself joins the running turn, and counts once read.
 
@@ -43,6 +49,8 @@ const threadId = ThreadId.make("thread:lead");
 const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
   options: {
     readonly provider?: "claudeAgent" | "codex";
+    readonly confirmsRead?: boolean;
+    readonly withChild?: boolean;
     readonly beforeRunning?: Effect.Effect<void>;
     readonly onSteer?: (
       steer: Steer,
@@ -53,8 +61,10 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
   const driver = ProviderDriverKind.make(provider);
   const instanceId = ProviderInstanceId.make(provider);
   const modelSelection = { instanceId, model: "test-model" };
-  const capabilities =
-    provider === "codex" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2;
+  const base = provider === "codex" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2;
+  const capabilities = options.confirmsRead
+    ? { ...base, turns: { ...base.turns, activeSteeringConfirmsRead: true } }
+    : base;
   const cwd = yield* checkpointWorkspace("mailbox-steer");
   const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
   const turns = yield* Queue.unbounded<Turn>();
@@ -67,6 +77,10 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
+        const sessionEvents =
+          input.threadId === threadId
+            ? events
+            : yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const now = yield* DateTime.now;
         return {
           instanceId,
@@ -84,16 +98,16 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
             updatedAt: now,
             lastError: null,
           },
-          events: Stream.fromQueue(events),
+          events: Stream.fromQueue(sessionEvents),
           ensureThread: () =>
             Effect.succeed({
-              id: ProviderThreadId.make("provider-thread:lead"),
+              id: ProviderThreadId.make(`provider-thread:${input.threadId}`),
               driver,
               providerInstanceId: instanceId,
               providerSessionId: input.providerSessionId,
-              appThreadId: threadId,
+              appThreadId: input.threadId,
               ownerNodeId: null,
-              nativeThreadRef: { driver, nativeId: "native:lead", strength: "strong" },
+              nativeThreadRef: { driver, nativeId: `native:${input.threadId}`, strength: "strong" },
               nativeConversationHeadRef: null,
               status: "idle",
               firstRunOrdinal: null,
@@ -119,7 +133,11 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
               };
               yield* Queue.offer(turns, { turn, providerTurn });
               yield* options.beforeRunning ?? Effect.void;
-              yield* Queue.offer(events, { type: "provider_turn.updated", driver, providerTurn });
+              yield* Queue.offer(sessionEvents, {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn,
+              });
             }),
           steerTurn: (steer) =>
             Queue.offer(steers, steer).pipe(
@@ -134,10 +152,20 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
         };
       }),
   };
-  const layer = ProviderReplayHarness.layerWithRegistry(
+  const databaseLayer = Sqlite.layerMemory;
+  const harness = ProviderReplayHarness.layerWithRegistry(
     { name: "mailbox-steer" },
     ProviderAdapterRegistry.layerSingle(adapter),
-    { runContinuationWorker: true },
+    {
+      runContinuationWorker: true,
+      databaseLayer,
+      useThreadManagementService: options.withChild === true,
+    },
+  );
+  const layer = Questions.layer.pipe(
+    Layer.provideMerge(
+      Layer.merge(harness, ProjectionStore.layer.pipe(Layer.provide(databaseLayer))),
+    ),
   );
 
   const open = Effect.gen(function* () {
@@ -246,7 +274,7 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
         result: `Result of ${name}.`,
         stoppedThere: "ran-out",
       });
-    const askLead = (text: string) =>
+    const askLead = (text: string, outcome: "updated" | "completed" = "updated") =>
       orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(text),
@@ -255,8 +283,9 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
         text,
         notification: {
           source: { kind: "delegated_task", taskIds: [NodeId.make("review")] },
-          outcome: "updated",
-          summary: "Delegated task has a question",
+          outcome,
+          summary:
+            outcome === "updated" ? "Delegated task has a question" : "Delegated task finished",
         },
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
@@ -328,6 +357,49 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
       );
       yield* Queue.take(stops).pipe(Effect.timeout("30 seconds"));
     });
+    const askFromChild = Effect.fn("MailboxSteer.askFromChild")(function* (active: Turn) {
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate"),
+        parentThreadId: threadId,
+        parentRunId: active.turn.runId,
+        parentNodeId: active.turn.rootNodeId,
+        task: "Pick a branch",
+        completionWake: "always",
+        modelSelection: active.turn.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const task = (yield* read).subagents[0]!;
+      const child = yield* next;
+      assert.equal(child.turn.threadId, task.childThreadId);
+
+      const now = yield* DateTime.now;
+      const event = {
+        type: "runtime-request.updated",
+        id: EventId.make("event:question"),
+        threadId: child.turn.threadId,
+        runId: child.turn.runId,
+        nodeId: child.turn.rootNodeId,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:branch"),
+          nodeId: child.turn.rootNodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      } as const;
+      yield* sink.write({ events: [event] });
+      yield* (yield* Questions.DelegatedTaskQuestionReactor).handle(event);
+      return child;
+    });
     const acknowledge = (name: string, { turn }: Turn) =>
       orchestrator.dispatch({
         type: "delegated_task.completion-delivery.acknowledge",
@@ -350,6 +422,7 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
       handOver,
       finish,
       askLead,
+      askFromChild,
       report,
       handed,
       finishTurn,
@@ -358,6 +431,7 @@ const leadChat = Effect.fn("MailboxSteer.leadChat")(function* (
       acknowledge,
       running,
       waitsForNothing,
+      stops,
     };
   });
   return { layer, open };
@@ -592,6 +666,93 @@ it.live.each(["agent", "person"] as const)(
         const now = yield* chat.running(again);
         assert.deepEqual(rowsOf(now), ["completed"]);
         yield* chat.end(again);
+        yield* chat.waitsForNothing;
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect.each([
+  { provider: "claudeAgent", source: "notice" },
+  { provider: "claudeAgent", source: "child" },
+  { provider: "codex", source: "notice" },
+  { provider: "codex", source: "child" },
+] as const)(
+  "$provider keeps an unread task question behind the person across a scheduled turn ($source)",
+  ({ provider, source }) =>
+    Effect.gen(function* () {
+      const { layer, open } = yield* leadChat({
+        provider,
+        confirmsRead: true,
+        withChild: source === "child",
+      });
+      yield* Effect.gen(function* () {
+        const chat = yield* open;
+        const active = yield* chat.ask("Build it");
+        const child = source === "child" ? yield* chat.askFromChild(active) : undefined;
+        if (!child) yield* chat.askLead("Which branch?");
+        const question = yield* chat.steered;
+        yield* chat.askLead("Finished", "completed");
+        const completion = yield* chat.steered;
+        yield* chat.stop("person", active);
+        yield* chat.report(question, "cancelled");
+        yield* chat.report(completion, "cancelled");
+        yield* chat.end(active, "interrupted");
+        if (child) {
+          // Keep the child pending before the Stop repair timeout on the test clock.
+          yield* Queue.take(chat.stops);
+          const state = yield* chat.orchestrator.getThreadProjection(child.turn.threadId);
+          assert.equal(state.runtimeRequests[0]?.status, "pending");
+        }
+        yield* chat.until((now) => now.runs.filter((run) => run.queueHeld).length === 2);
+        yield* chat.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("peer"),
+          threadId,
+          messageId: MessageId.make("peer"),
+          text: "Peer update",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          deliveryIntent: "auto",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("sender"),
+        });
+        yield* chat.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("scheduled"),
+          threadId,
+          messageId: MessageId.make("scheduled"),
+          text: "Daily",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          scheduledTaskId: ScheduledTaskId.make("daily"),
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const scheduled = yield* chat.next;
+        assert.equal(scheduled.turn.message.text, "Daily");
+        yield* chat.running(scheduled);
+        yield* chat.end(scheduled);
+        // The completion starting proves the scheduled turn has processed the held queue.
+        const notice = yield* chat.next;
+        assert.equal(notice.turn.message.messageId, completion.message.messageId);
+        const state = yield* chat.running(notice);
+        assert.deepEqual(
+          state.runs.filter((run) => run.queueHeld).map((run) => run.userMessageId),
+          [question.message.messageId, "peer"],
+        );
+        yield* chat.end(notice);
+        yield* chat.askLead("A new question?");
+        const fresh = yield* chat.next;
+        assert.equal(fresh.turn.message.text, "A new question?");
+        yield* chat.end(fresh);
+        yield* chat.end(yield* chat.ask("Go on"));
+        const again = yield* chat.next;
+        assert.equal(again.turn.message.messageId, question.message.messageId);
+        yield* chat.end(again);
+        const peer = yield* chat.next;
+        assert.equal(peer.turn.message.text, "Peer update");
+        yield* chat.end(peer);
         yield* chat.waitsForNothing;
       }).pipe(Effect.provide(layer));
     }),

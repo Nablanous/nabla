@@ -31,7 +31,7 @@ import { openInNabla } from "../nablaOpen";
 import { useChatRouter } from "../native/chatRouter";
 import { createNablaAgentOpener } from "../openAgent";
 import { NablaErrorState } from "../ui";
-import { closedMembers, flowColumns, outcomeText } from "./buildCard.logic";
+import { flowColumns, outcomeText } from "./buildCard.logic";
 import type { BuildDisplay } from "./BuildInlineCard";
 import { plannedWorkflow, saveTeam } from "./capabilityActions";
 import type { NablaBuilder, SavedBuild } from "./builderHost";
@@ -109,9 +109,38 @@ function Workflow(props: {
       label={copy.steps}
       steps={props.steps.map((step) => {
         const { name, face } = lookOf(step.agent);
-        return { ...step, name: cardText(step.name, step.id), sub: name, face };
+        return {
+          ...step,
+          name: cardText(step.name, step.id),
+          sub: step.when ? `If ${step.when}` : name,
+          face,
+        };
       })}
     />
+  );
+}
+
+function DecisionFields({
+  builder,
+  decision,
+  label,
+}: {
+  readonly builder: NablaBuilder | null;
+  readonly decision: NonNullable<SavedBuild["nodes"][number]["decision"]>;
+  readonly label: string;
+}) {
+  const { tool, version, input } = decision;
+  const saved = useHostSource(builder?.decisionTool?.({ tool, version }));
+  const fallback = cardText(tool, "Decision");
+  const destination =
+    saved?.data?.destination ?? (saved?.phase === "loading" ? "…" : "Unavailable");
+  return (
+    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs wrap-anywhere">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd>{cardText(saved?.data?.name ?? fallback, fallback)}</dd>
+      <dt className="text-muted-foreground">Sends</dt>
+      <dd>{`${input === "handoff" ? "Handoff" : "Query"} → ${destination}`}</dd>
+    </dl>
   );
 }
 
@@ -131,6 +160,14 @@ const workflowTexts = (
           ...(step.after.length
             ? [copy.after(step.after.map((id) => names.get(id) ?? id).join(", "))]
             : []),
+          ...(step.decision
+            ? [
+                `Decision ${step.decision.tool}`,
+                `Input ${step.decision.input}`,
+                ...(step.decision.equals ? [`Equals ${step.decision.equals}`] : []),
+              ]
+            : []),
+          ...(step.when ? [`If ${step.when}`] : []),
           ...(step.approval ? [copy.asks(step.approval)] : []),
           ...(step.sendBack
             ? [
@@ -209,8 +246,6 @@ type StructurePart = {
   readonly about: string;
   readonly picture: ReactNode;
   readonly details: ReadonlyArray<InlineCardText>;
-  /** What else approving it changes. */
-  readonly next?: string | undefined;
   readonly save: (builder: NablaBuilder) => Promise<void>;
 };
 
@@ -284,7 +319,6 @@ export function StructureCard({
     fresh: true,
     from: scopeThreadRef(environmentId, item.threadId),
   });
-  const { agents } = useNablaAgentsSnapshot(environmentId);
   const lookOf = useAgentLooks(environmentId);
   const agentName = (id: string) => lookOf(id).name;
   const team = "steps" in input ? undefined : input;
@@ -292,7 +326,6 @@ export function StructureCard({
   const shared = useChatActions(environmentId, item.threadId).actions.cardsFor(item);
   const parts: StructurePart[] = [];
   if (team) {
-    const closed = closedMembers(team, agents);
     parts.push({
       key: "team",
       display: displayIn(shared, {
@@ -312,22 +345,31 @@ export function StructureCard({
           text: task ?? "",
         })),
       ],
-      next: closed.length > 0 ? copy.opensNext(closed.map(({ name }) => name)) : undefined,
-      save: (builder) =>
-        saveTeam(
-          builder,
-          team,
-          closed.map(({ agentId }) => agentId),
-        ),
+      save: (builder) => saveTeam(builder, team),
     });
   }
   if (flow) {
     const workflow = plannedWorkflow(flow);
+    const decisions = workflow.steps.flatMap(({ id, name, decision }) =>
+      decision ? [{ id, name, decision }] : [],
+    );
     parts.push({
       key: "workflow",
       display: displayIn(shared, workflowDisplay(workflow)),
       about: workflow.description,
-      picture: <Workflow environmentId={environmentId} steps={workflow.steps} />,
+      picture: (
+        <>
+          <Workflow environmentId={environmentId} steps={workflow.steps} />
+          {decisions.map((step) => (
+            <DecisionFields
+              key={step.id}
+              builder={card.builder}
+              decision={step.decision}
+              label={decisions.length > 1 ? cardText(step.name, step.id) : "Decision"}
+            />
+          ))}
+        </>
+      ),
       details: workflowTexts(copy, workflow, agentName),
       save: (builder) => builder.saveWorkflow(workflow),
     });
@@ -440,7 +482,6 @@ export function StructureCard({
             look={{
               distinguish: sameName ? key : undefined,
               about: part.about,
-              next: part.next,
               details: problem?.detail
                 ? [{ title: problem.title, text: problem.detail }, ...part.details]
                 : part.details,

@@ -250,3 +250,180 @@ for (const [theme, width] of [['light', 1280], ['dark', 1280], ['light', 420]]) 
     await shot('settings-main')
   })
 }
+
+// ── 로그인한 AI 앱 ──
+const pairedDevice = { pc_home: { paired: true, issuer: 'https://mcp.nablanous.com', connection: 'pc-home' } }
+const app = (id, name, last_contact_at = null) => ({ id, name, added_at: '2025-02-10T06:30:00Z', last_contact_at })
+const apps = [
+  app('first', 'Claude', '2025-11-12T06:15:00Z'),
+  app('second', 'ChatGPT'),
+  app('third', '회의록과 다음 주 업무를 정리하는 아주 긴 이름의 프로젝트 도우미 '.repeat(4), '2025-10-08T07:00:00Z'),
+]
+const linked = (rows, here = true) => seen('linked', [{ ...LAPTOP, main: true }], { apps: { limit: 8, rows }, here })
+
+const appSummary = page => card(page).locator('summary').filter({ hasText: 'Signed-in apps' })
+const appRow = (page, name) => card(page).getByRole('group', { name, exact: true })
+const removeApp = (page, name) => appRow(page, name).getByRole('button', { name: 'Remove' })
+const deletions = api => api.calls.filter(call => call.startsWith('DELETE /api/connect/pc-home'))
+const dialog = page => page.getByRole('dialog', { name: 'Remove app?' })
+
+async function openApps(page, view, table = {}) {
+  const world = await open(page, { device: pairedDevice, view, table })
+  await openSettingsSection(page, 'connect')
+  await expect(page.getByTestId('connect-pc-home-status')).toBeVisible()
+  return world
+}
+
+async function appShot(page, name) {
+  if (!output) return
+  mkdirSync(output, { recursive: true })
+  await drawn(page)
+  await page.screenshot({ path: join(output, `${name}.png`), animations: 'disabled' })
+}
+
+test('signed-in apps show last use, never used and literal names', async ({ page }) => {
+  const name = '<img src=x> & 작업 도우미'
+  await openApps(page, linked([...apps, app('markup', name)]))
+  await expect(appSummary(page)).toContainText('4 of 8')
+  await expect(appRow(page, 'Claude')).toHaveCount(0)
+  await appSummary(page).click()
+  await expect(appRow(page, 'Claude')).toContainText('Last used Nov 12, 2025')
+  await expect(appRow(page, 'ChatGPT')).toContainText('Never used')
+  await expect(appRow(page, name)).toContainText(name)
+  await expect(appRow(page, name).locator('img')).toHaveCount(0)
+  for (const row of [...apps, { name }]) await expect(removeApp(page, row.name)).toBeEnabled()
+})
+
+test('keyboard cancellation sends nothing and confirmation removes one app once', async ({ page }) => {
+  const { api } = await openApps(page, linked(apps), {
+    'DELETE /api/connect/pc-home/apps/first': json(linked(apps.slice(1))),
+  })
+  await appSummary(page).press('Enter')
+  const remove = removeApp(page, 'Claude')
+  await page.keyboard.press('Tab') // 이름에 초점을 주면 긴 이름도 끝까지 읽는다
+  await page.keyboard.press('Tab')
+  await expect(remove).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog(page)).toContainText('Claude')
+  await expect(dialog(page)).toContainText('use Nabla until you reconnect it')
+  await expect(dialog(page).getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(remove).toBeFocused()
+  expect(deletions(api)).toEqual([])
+  await page.keyboard.press('Space')
+  await expect(dialog(page).getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(dialog(page).getByRole('button', { name: 'Remove' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(appSummary(page)).toContainText('2 of 8')
+  await expect(appRow(page, 'Claude')).toHaveCount(0)
+  await expect(appRow(page, 'ChatGPT')).toBeVisible()
+  expect(deletions(api)).toEqual(['DELETE /api/connect/pc-home/apps/first'])
+})
+
+test('a long name leaves the confirmation reachable and Escape cancels it', async ({ page }) => {
+  const name = '연결한앱'.repeat(200)
+  const { api } = await openApps(page, linked([app('long', name)]))
+  await page.setViewportSize({ width: 390, height: 700 })
+  await appSummary(page).click()
+  await removeApp(page, name).click()
+  await expect(dialog(page).getByText(name)).toBeVisible()
+  await expect(dialog(page).getByRole('button', { name: 'Remove' })).toBeInViewport()
+  await expect(dialog(page).getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await appShot(page, 'apps-confirm')
+  await page.keyboard.press('Escape')
+  await expect(removeApp(page, name)).toBeFocused()
+  expect(deletions(api)).toEqual([])
+})
+
+test('a full row says how to connect another app until a slot opens', async ({ page }) => {
+  const full = [...apps, ...Array.from({ length: 5 }, (_, i) => app(`extra-${i}`, `Studio ${i}`))]
+  await openApps(page, linked(full), {
+    'DELETE /api/connect/pc-home/apps/second': json(linked(full.filter(row => row.id !== 'second'))),
+  })
+  await page.setViewportSize({ width: 390, height: 860 })
+  await expect(appSummary(page)).toContainText('8 of 8')
+  await expect(appSummary(page)).toContainText('Remove an app to connect another')
+  await appSummary(page).scrollIntoViewIfNeeded()
+  await appShot(page, 'apps-full')
+  await appSummary(page).click()
+  await removeApp(page, 'ChatGPT').click()
+  await dialog(page).getByRole('button', { name: 'Remove' }).click()
+  await expect(appSummary(page)).toContainText('7 of 8')
+  await expect(appSummary(page)).not.toContainText('Remove an app')
+})
+
+test('a pending removal blocks repeats and a refusal keeps the app and the reason', async ({ page }) => {
+  const message = 'This app is still in use. Finish its current task first.'
+  let reply
+  const pending = new Promise(resolve => { reply = resolve })
+  const { api } = await openApps(page, linked(apps), { 'DELETE /api/connect/pc-home/apps/second': () => pending })
+  await page.setViewportSize({ width: 390, height: 860 })
+  await appSummary(page).click()
+  const remove = removeApp(page, 'ChatGPT')
+  await remove.click()
+  await dialog(page).getByRole('button', { name: 'Remove' }).click()
+  await expect.poll(() => deletions(api)).toEqual(['DELETE /api/connect/pc-home/apps/second'])
+  await expect(remove).toBeDisabled()
+  await expect(remove).toHaveAttribute('aria-busy', 'true')
+  await remove.evaluate(button => button.click())
+  await expect(dialog(page)).toHaveCount(0)
+  await appShot(page, 'apps-pending')
+  reply(refusal(409, 'in_use', message))
+  await expect(appRow(page, 'ChatGPT').getByRole('alert')).toHaveText(message)
+  await expect(appSummary(page)).toContainText('3 of 8')
+  await expect(remove).toBeEnabled()
+  expect(deletions(api)).toHaveLength(1)
+  await appShot(page, 'apps-refused')
+})
+
+for (const [kind, extra] of [['missing', {}], ['null', { apps: null }]]) {
+  test(`a connected computer keeps its old rows when apps is ${kind}`, async ({ page }) => {
+    await openApps(page, seen('linked', [STUDIO, LAPTOP], extra))
+    await expect(mainLine(page)).toContainText('Studio PC')
+    await expect(appSummary(page)).toHaveCount(0)
+  })
+}
+
+test('signed-in apps on another device are read-only', async ({ page }) => {
+  await openApps(page, linked(apps, false))
+  await appSummary(page).press('Space')
+  await expect(appRow(page, 'ChatGPT')).toBeVisible()
+  await expect(card(page).getByRole('button', { name: 'Remove' })).toHaveCount(0)
+})
+
+test('removing the last app leaves an empty list', async ({ page }) => {
+  await openApps(page, linked([apps[0]]), { 'DELETE /api/connect/pc-home/apps/first': json(linked([])) })
+  await appSummary(page).click()
+  await removeApp(page, 'Claude').click()
+  await dialog(page).getByRole('button', { name: 'Remove' }).click()
+  await expect(appSummary(page)).toContainText('0 of 8')
+  await expect(card(page).getByText('No apps signed in')).toBeVisible()
+  await appShot(page, 'apps-empty')
+})
+
+for (const theme of ['light', 'dark']) {
+  test(`long app names fit and expand on focus (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 860 })
+    await open(page, { theme, device: pairedDevice, view: linked(apps) })
+    await openSettingsSection(page, 'connect')
+    await appSummary(page).click()
+    const name = appRow(page, apps[2].name).getByTitle(apps[2].name)
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 860 })
+      await card(page).evaluate(el => el.scrollIntoView({ block: 'start' }))
+      await expect(name).toBeVisible()
+      expect(await name.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+      // 펼침 화살표가 도는 중에는 그 모서리가 카드 바깥까지 그려진다.
+      await appSummary(page).evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)))
+      // 이름이 길어져도 Remove 는 한 줄이다.
+      const buttonHeight = button => button.evaluate(el => el.clientHeight)
+      expect(await buttonHeight(removeApp(page, apps[2].name))).toBe(await buttonHeight(removeApp(page, 'Claude')))
+      expect(await card(page).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await appShot(page, `apps-${theme}-${width}`)
+      await name.focus()
+      await expect.poll(() => name.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await name.blur()
+    }
+  })
+}

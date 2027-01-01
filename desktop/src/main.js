@@ -42,6 +42,7 @@ const path = require('node:path')
 
 const { createAgentSignInBridge } = require('./agent-signin')
 const { createAppSignInBridge } = require('./app-signin')
+const { createBillingLinkBridge } = require('./billing-link')
 const { endProcess, getJson, startBackend } = require('./backend')
 const { connectCloseWaiter, hasCloseFlag, waitForClose } = require('./close-for-install')
 const { finishInstall, unfinished } = require('./finish')
@@ -1066,6 +1067,8 @@ if (hasCloseFlag(process.argv)) {
     openExternal: (url) => shell.openExternal(url), log })
   // Pro 업그레이드 페이지 — 화면의 `Upgrade your plan` 이 고정 주소(`upgrade-link.js` 의 UPGRADE_URL) 하나를 시스템 브라우저로 연다. 화면은 주소를 넘기지 않는다.
   createUpgradeLinkBridge({ ipcMain, isAppSender, openExternal: (url) => shell.openExternal(url), log })
+  // 공급자 결제 페이지 — 화면의 `Open billing` 이 고정 표(`billing-link.js` 의 BILLING_URLS)의 주소를 시스템 브라우저로 연다. 화면은 공급자 이름만 넘긴다.
+  createBillingLinkBridge({ ipcMain, isAppSender, openExternal: (url) => shell.openExternal(url), log })
   // 페어링 링크(D725) — 사람이 누른 `nabla-pair:` 링크를 화면에 건넨다
   pairLink = createPairLinkBridge({ ipcMain, isAppSender, send: sendToWindow })
   pairLink.receive(process.argv)

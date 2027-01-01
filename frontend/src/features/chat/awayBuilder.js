@@ -9,7 +9,7 @@ import { reading, sending } from './awayDoor.js'
 import { cardRuns, keptFor, saving } from './cardSaves.js'
 import { hostSource } from './hostSource.js'
 import { knownApp, knownTool } from './knownApp.jsx'
-import { agentSaves, answersTo, loadDocs, newFaces, programsThere } from './newAgents.js'
+import { agentChanges, agentSaves, answersTo, loadDocs, newFaces, programsThere } from './newAgents.js'
 
 const PROGRAMS_AGAIN_MS = 15_000
 const RUN_AGAIN_MS = 5_000                               // 도는 동안 진행을 다시 묻는 간격
@@ -35,6 +35,13 @@ const appsThere = {
   detach: async () => { throw new Error(APPS_THERE) },
   openMarketplace: () => {},
   tools: async () => null,
+}
+
+// 앞 판의 그 컴퓨터는 agent_changes 미리 보기를 코드 없는 403 으로 거절한다 - 문이 막은 403(code 있음)과 갈라 카드에 알린다(D918)
+const previewChanges = (error) => {
+  try { reading(error) } catch (failed) {
+    throw failed.status === 403 ? Object.assign(failed, { local: true }) : failed
+  }
 }
 
 function builderOn(computer) {
@@ -74,7 +81,7 @@ function builderOn(computer) {
       const build = (id) => (Object.hasOwn(teams, id) ? savedBuild(teams[id]) : undefined)
       return { team: build(team), workflow: build(workflow) }
     }, { most: Infinity }),
-    saveTeam: saving('create', (docs, team, opens = []) => cards.createTeam(docs.teamDocument(team), opens).catch(sending)),
+    saveTeam: saving('create', (docs, team) => cards.createTeam(docs.teamDocument(team), []).catch(sending)),
     saveWorkflow: saving('create', (docs, workflow) => cards.createTeam(docs.workflowDocument(workflow), []).catch(sending)),
     async matchesStructure(input) {
       const docs = await loadDocs()
@@ -88,6 +95,7 @@ function builderOn(computer) {
     saveTool: saving('save', (_docs, tool) => cards.saveTool(tool).catch(sending)),
     saveEval: saving('create', (docs, item) => cards.createEval(docs.evalDefinition(item)).catch(sending)),
     attachEval: saving('attach', (_docs, { id }, { target, targetId }) => cards.attachEval(id, target, targetId).catch(sending)),
+    agentChanges: agentChanges((body) => cards.decideCapability(body).catch(body.action === 'preview' ? previewChanges : sending)),
     decideCapability: (decision) => cards.decideCapability(decision).catch(sending),
     // 로그인만 여기서 하고(D883) 나머지 걸음은 그 컴퓨터 앞에서 하므로 `run` 이 없다
     connect: {

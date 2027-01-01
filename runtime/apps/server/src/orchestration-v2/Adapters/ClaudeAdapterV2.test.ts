@@ -56,6 +56,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
 } from "@nabla-engine/contracts";
 import { mcpAppFromToolItem } from "@nabla-engine/shared/toolOutput";
@@ -86,6 +87,7 @@ import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@nabla-engine/shared/model";
 import { SpawnExecutableResolution } from "@nabla-engine/shared/shell";
 
+import { isConversationMissing } from "../../nabla/missingConversation.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
@@ -101,6 +103,7 @@ import * as McpProviderSessions from "@nabla-engine/provider-core/server/McpProv
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
+import { claudeAutoAsks } from "../../nabla/claudeAutoAsks.fixtures.ts";
 import { NablaToolkit } from "../../mcp/toolkits/nabla/tools.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
@@ -130,6 +133,7 @@ import * as IdAllocator from "@nabla-engine/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
+import { CONTINUE_PROMPT } from "../../nabla/continuePrompt.ts";
 import { provideDeterministicTestRuntime } from "../testkit/DeterministicRuntime.ts";
 import { runOrchestratorV2Scenario } from "../testkit/OrchestratorScenario.ts";
 import { layerProviderReplay } from "../testkit/ProviderReplayHarness.ts";
@@ -293,7 +297,7 @@ function makeClaudeTestTurnInput(input: {
   };
 }
 
-describe("ClaudeAdapterV2 native resume history", () => {
+function claudeResumeHistories() {
   const entry = (uuid: string, type: string, content: unknown) => ({
     uuid,
     type,
@@ -304,7 +308,7 @@ describe("ClaudeAdapterV2 native resume history", () => {
     { type: "tool_result", tool_use_id: "done", content: "Saved", is_error: false },
   ]);
   const call = entry("call", "assistant", [
-    { type: "tool_use", id: "pending", name: "Bash", input: {} },
+    { type: "tool_use", id: "pending", name: "Bash", input: { command: "echo one >> build.log" } },
   ]);
   const interrupted = entry("stopped-tool", "user", [
     {
@@ -314,7 +318,7 @@ describe("ClaudeAdapterV2 native resume history", () => {
       is_error: true,
     },
   ]);
-  it.each([
+  return [
     {
       name: "an interrupted reply",
       messages: [
@@ -322,7 +326,6 @@ describe("ClaudeAdapterV2 native resume history", () => {
         entry("reply", "assistant", "Partial response"),
         entry("stop", "user", [{ type: "text", text: "[Request interrupted by user]" }]),
       ],
-      head: "reply",
     },
     {
       name: "an interrupted tool after completed work",
@@ -333,28 +336,23 @@ describe("ClaudeAdapterV2 native resume history", () => {
         interrupted,
         entry("stop", "user", "[Request interrupted by user for tool use]"),
       ],
-      head: "call",
     },
     {
       name: "an interrupted request before any reply",
       messages: [prompt, entry("stop", "user", "[Request interrupted by user]")],
-      head: "prompt",
     },
     {
       name: "completed tool results",
       messages: [prompt, completed, entry("stop", "user", "[Request interrupted by user]")],
-      head: "completed-tool",
     },
-    { name: "an explicit refusal", messages: [prompt, call, interrupted], head: undefined },
+    { name: "an explicit refusal", messages: [prompt, call, interrupted] },
     {
       name: "ordinary conversation text",
       messages: [prompt, entry("reply", "assistant", "Continue where you left off.")],
-      head: undefined,
     },
-  ])("selects the native history head for $name", ({ messages, head }) => {
-    assert.equal(ClaudeAdapterV2.claudeResumeSessionAt(messages), head);
-  });
-});
+    { name: "a force stop during a command", messages: [prompt, call] },
+  ];
+}
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
   it.each([
@@ -3695,6 +3693,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     uuid: "00000000-0000-4000-8000-000000000101",
     session_id: WAKE_NATIVE_SESSION,
   });
+  const runningUsage = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+    events.flatMap((event) =>
+      event.type === "provider_turn.updated" &&
+      event.providerTurn.status === "running" &&
+      event.providerTurn.turnTokenUsage !== undefined
+        ? [event.providerTurn.turnTokenUsage]
+        : [],
+    );
   const makeAssistantTextFrame = (input: {
     readonly uuid: string;
     readonly text: string;
@@ -3953,7 +3959,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* Queue.unbounded<
           Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "provider_thread.updated" }>
         >();
-      let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+      let openedQuery: ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput | undefined;
       const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
         instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
@@ -3981,7 +3987,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             Effect.succeed(options?.nativeSessionId ?? WAKE_NATIVE_SESSION),
           open: (input) =>
             Effect.gen(function* () {
-              openedOptions = input.options;
+              openedQuery = input;
               const processMessages =
                 options?.freshQueueOnReopen === true && processQueues.length > 0
                   ? yield* Queue.unbounded<SDKMessage>()
@@ -4163,7 +4169,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         runtimeRequestReceipts,
         planReceipts,
         providerThreadReceipts,
-        getOpenedOptions: () => openedOptions,
+        getOpenedQuery: () => openedQuery,
+        getOpenedOptions: () => openedQuery?.options,
         terminalEvents,
         hasPendingBackgroundWork,
         until: changes.until,
@@ -4653,9 +4660,62 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     );
   });
 
-  it.effect.each([false, true])(
-    "resumes a stopped query with empty SDK content and a fresh native process, buffered: %s",
-    (buffered) =>
+  it.effect.each(claudeResumeHistories())(
+    "keeps the full Claude session on Resume after $name",
+    ({ messages }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const configDir = yield* fs.makeTempDirectoryScoped();
+        const project = NodePath.join(configDir, "projects", "-workspace");
+        yield* fs.makeDirectory(project, { recursive: true });
+        yield* fs.writeFileString(
+          NodePath.join(project, `${WAKE_NATIVE_SESSION}.jsonl`),
+          messages.map((entry) => JSON.stringify(entry)).join("\n"),
+        );
+        const harness = yield* makeWakeHarnessWithOptions({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        const providerThread = yield* harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+        });
+        const { message, ...turn } = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("resume-saved-history"),
+          text: "",
+          attachments: [],
+          providerTurnOrdinal: 1,
+        });
+        yield* harness.runtime.resumeTurn!({
+          ...turn,
+          messageId: message.messageId,
+          resumedBy: message,
+        });
+
+        const opened = harness.getOpenedQuery()!;
+        assert.equal(opened.options.resume, WAKE_NATIVE_SESSION);
+        assert.isUndefined(opened.options.resumeSessionAt);
+        assert.notProperty(opened, "resume");
+        assert.isUndefined(opened.options.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN);
+        assert.isUndefined(opened.options.env?.CLAUDE_CODE_RESUME_REASON);
+        assert.equal(harness.offeredMessages[0]?.message.content, CONTINUE_PROMPT);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each(["stopped", "completed", "buffered", "usage_limit"] as const)(
+    "resumes a stopped query with a fresh native process after %s",
+    (reason) =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarnessWithOptions({
           freshQueueOnReopen: true,
@@ -4671,8 +4731,34 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           providerTurnOrdinal: 1,
         });
         yield* harness.runtime.startTurn(input);
-        yield* harness.offerAndWait(turnOneResult);
-        yield* Queue.take(harness.terminalReceipts);
+        const buffered = reason === "buffered";
+        if (reason === "stopped") {
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              nativeTurnId: `turn:${input.attemptId}`,
+            }),
+          });
+        } else {
+          yield* harness.offerAndWait(
+            reason !== "usage_limit"
+              ? turnOneResult
+              : makeResultFrame({
+                  uuid: "00000000-0000-4000-8000-000000000685",
+                  result: "Usage limit reached.",
+                  isError: true,
+                  apiErrorStatus: 429,
+                  terminalReason: "api_error",
+                }),
+          );
+        }
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        if (reason === "stopped") assert.equal(terminal.status, "interrupted");
+        if (reason === "usage_limit") {
+          assert.equal(terminal.status, "failed");
+          if (terminal.status === "failed") assert.equal(terminal.failure.class, "usage_limit");
+        }
         if (buffered) {
           yield* harness.offerAndWait(wakeAssistant);
           yield* harness.offerAndWait(wakeResult);
@@ -4691,7 +4777,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         if (buffered) {
           assert.equal(harness.offeredMessages.length, 1);
         } else {
-          assert.deepEqual(harness.offeredMessages.at(-1)?.message.content, []);
+          assert.equal(harness.offeredMessages.at(-1)?.message.content, CONTINUE_PROMPT);
           yield* harness.offerAndWait(turnOneResult);
         }
         yield* Queue.take(harness.terminalReceipts);
@@ -5995,6 +6081,513 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           "true",
         );
       }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+  });
+
+  describe("Auto forwarded requests", () => {
+    const layer = Layer.mergeAll(
+      IdAllocator.layer,
+      McpProviderSessions.layer,
+      NodeServices.layer,
+      NodeCrypto.layer,
+    );
+    const routine = {
+      creationSource: "server",
+      scheduledTaskId: ScheduledTaskId.make("nabla-routine:daily"),
+    } as const;
+    const startNext = Effect.fn("startNextAutoTurn")(function* (
+      h: AutoTurn,
+      message: Partial<ProviderAdapter.ProviderAdapterV2TurnMessage> = {},
+    ) {
+      yield* h.runtime.startTurn({
+        ...h.turn,
+        providerTurnOrdinal: 2,
+        runOrdinal: 2,
+        attemptId: RunAttemptId.make("attempt-auto-2"),
+        runId: RunId.make("run-auto-2"),
+        rootNodeId: NodeId.make("root-auto-2"),
+        message: { ...h.turn.message, ...message, messageId: MessageId.make("message-auto-2") },
+      });
+      assert.equal(h.terminalEvents().length, 1);
+    });
+    const open = Effect.fn("openAutoTurn")(function* (
+      message: Partial<ProviderAdapter.ProviderAdapterV2TurnMessage> = {},
+      options: {
+        readonly runtimeMode?: "auto" | "full-access";
+        readonly approvalPolicy?: "never";
+        readonly child?: boolean;
+        /** Resumes the turn with `message` as the one that pressed Resume, or without saying who did. */
+        readonly resume?: "by message" | "by no one";
+      } = {},
+    ) {
+      const harness = yield* makeWakeHarness;
+      const runtimeMode = options.runtimeMode ?? "auto";
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-auto"),
+        text: "Continue.",
+        attachments: [],
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode,
+          interactionMode: "default",
+          cwd: "/workspace",
+          ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy } : {}),
+        }),
+      });
+      const turn = {
+        ...input,
+        appThread: {
+          ...input.appThread,
+          runtimeMode,
+          ...(options.child
+            ? {
+                lineage: {
+                  relationshipToParent: "subagent" as const,
+                  parentThreadId: ThreadId.make("parent"),
+                  rootThreadId: ThreadId.make("parent"),
+                },
+              }
+            : {}),
+        },
+        message: { ...input.message, ...message },
+      };
+      const { message: resumedBy, ...resumed } = turn;
+      yield* options.resume === undefined
+        ? harness.runtime.startTurn(turn)
+        : harness.runtime.resumeTurn!({
+            ...resumed,
+            messageId: resumedBy.messageId,
+            ...(options.resume === "by message" ? { resumedBy } : {}),
+          });
+      const opened = harness.getOpenedOptions()!;
+      assert.isFunction(opened.canUseTool);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({ ...wakeTurnInit, permissionMode: opened.permissionMode }),
+      );
+      return { ...harness, turn, canUseTool: opened.canUseTool! };
+    });
+
+    type AutoTurn = Effect.Success<ReturnType<typeof open>>;
+    const ask = Effect.fn("requestAutoApproval")(function* (
+      turn: AutoTurn,
+      sample: (typeof claudeAutoAsks)[number],
+    ) {
+      const options = sample.options(yield* Effect.abortSignal);
+      const decision = yield* Effect.promise(() =>
+        turn.canUseTool(sample.tool, structuredClone(sample.input), options),
+      ).pipe(Effect.forkScoped);
+      const first = yield* Effect.raceFirst(
+        Queue.take(turn.runtimeRequestReceipts).pipe(
+          Effect.map(({ runtimeRequest }) => ({ type: "card", runtimeRequest }) as const),
+        ),
+        Fiber.join(decision).pipe(Effect.map((result) => ({ type: "decision", result }) as const)),
+      );
+      return { first, decision, options };
+    });
+
+    it.effect.each(
+      claudeAutoAsks.flatMap((sample) =>
+        (["accept", "decline"] as const).map((answer) => ({ ...sample, answer })),
+      ),
+    )("asks the person for $name and honors $answer", (sample) =>
+      Effect.gen(function* () {
+        const turn = yield* open();
+        assert.equal(turn.getOpenedOptions()?.permissionMode, "auto");
+        const { first, decision, options } = yield* ask(turn, sample);
+        if (first.type !== "card")
+          return assert.fail(`Expected a card, received ${first.result?.behavior}`);
+        const request = first.runtimeRequest;
+        assert.equal(request.status, "pending");
+        assert.equal(request.kind, "command");
+        const card = turn.events.find(
+          (event) => event.type === "turn_item.updated" && event.turnItem.nodeId === request.nodeId,
+        );
+        assert.isTrue(
+          card?.type === "turn_item.updated" && card.turnItem.type === "approval_request",
+        );
+        if (card?.type !== "turn_item.updated" || card.turnItem.type !== "approval_request") return;
+        assert.equal(card.turnItem.prompt, sample.input.command);
+        assert.equal(card.turnItem.reason, options.decisionReason);
+        yield* turn.runtime.respondToRuntimeRequest({
+          requestId: request.id,
+          decision: sample.answer,
+        });
+        const result = yield* Fiber.join(decision);
+        assert.equal(result?.toolUseID, options.toolUseID);
+        assert.equal(result?.behavior, sample.answer === "accept" ? "allow" : "deny");
+        if (result?.behavior === "allow") assert.deepEqual(result.updatedInput, sample.input);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+
+    it.effect.each(
+      claudeAutoAsks.flatMap((sample) => [
+        { ...sample, source: "Routine" },
+        { ...sample, source: "background wake" },
+      ]),
+    )("continues a $source after declining $name", (sample) =>
+      Effect.gen(function* () {
+        const waking = sample.source === "background wake";
+        const turn = yield* open(waking ? {} : routine);
+        if (waking) {
+          yield* turn.offerAndWait(wakeTaskStarted);
+          yield* turn.offerAndWait(turnOneResult);
+          yield* turn.awaitTerminal(1);
+          yield* turn.offerAndWait(wakeNotification);
+          yield* turn.offerAndWait(wakeTurnInit);
+          yield* turn.awaitContinuation(1);
+          yield* startNext(turn, {
+            createdBy: "agent",
+            creationSource: "provider",
+            text: "Background task completed.",
+          });
+        }
+        const { first, options } = yield* ask(turn, sample);
+        assert.equal(first.type, "decision");
+        if (first.type !== "decision") return;
+        assert.equal(first.result?.behavior, "deny");
+        if (first.result?.behavior !== "deny") return;
+        assert.equal(first.result.toolUseID, options.toolUseID);
+        assert.isNotTrue(first.result.interrupt);
+        assert.include(first.result.message, options.decisionReason ?? sample.tool);
+        assert.include(first.result.message, "No one is available");
+        assert.include(first.result.message, "Do not retry");
+        assert.include(first.result.message, "Continue");
+        assert.include(first.result.message, "what you skipped and why");
+        yield* turn.offerAndWait(wakeAssistant);
+        yield* turn.offerAndWait(waking ? wakeResult : doneResult);
+        yield* turn.awaitTerminal(waking ? 2 : 1);
+        assert.equal(turn.terminalEvents().at(-1)?.status, "completed");
+        assert.isFalse(turn.events.some((event) => event.type === "runtime_request.updated"));
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+
+    it.effect.each([
+      { name: "scheduled task", message: { scheduledTaskId: ScheduledTaskId.make("scheduled") } },
+      { name: "another agent", message: { createdBy: "agent", creationSource: "mcp" } },
+      { name: "sender thread", message: { senderThreadId: ThreadId.make("sender") } },
+      { name: "delegated child", message: {}, options: { child: true } },
+      { name: "approvals disabled", message: {}, options: { approvalPolicy: "never" } },
+    ] as const)("declines without a card for $name", (check) =>
+      Effect.gen(function* () {
+        const turn = yield* open(check.message, "options" in check ? check.options : {});
+        const { first } = yield* ask(turn, claudeAutoAsks[0]!);
+        assert.equal(first.type, "decision");
+        if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+
+    it.effect.each([
+      { name: "the person", message: { text: "" }, expected: "allow" },
+      { name: "the person on a phone", message: { creationSource: "mobile" }, expected: "allow" },
+      {
+        name: "recovery after a restart",
+        message: { createdBy: "agent", creationSource: "server" },
+        expected: "deny",
+      },
+      { name: "a Routine", message: routine, expected: "deny" },
+      {
+        name: "another chat",
+        message: { senderThreadId: ThreadId.make("sender") },
+        expected: "deny",
+      },
+      {
+        name: "the person in a delegated child",
+        message: {},
+        options: { child: true },
+        expected: "deny",
+      },
+      { name: "no one it knows", message: {}, options: { resume: "by no one" }, expected: "deny" },
+    ] as const)("ends in $expected when $name resumes the turn", (check) =>
+      Effect.gen(function* () {
+        const turn = yield* open(check.message, {
+          resume: "by message",
+          ...("options" in check ? check.options : {}),
+        });
+        const { first, decision } = yield* ask(turn, claudeAutoAsks[0]!);
+        assert.equal(first.type, check.expected === "allow" ? "card" : "decision");
+        if (first.type === "card") {
+          yield* turn.runtime.respondToRuntimeRequest({
+            requestId: first.runtimeRequest.id,
+            decision: "accept",
+          });
+        }
+        assert.equal((yield* Fiber.join(decision))?.behavior, check.expected);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+
+    const [plain, , removal] = claudeAutoAsks;
+    const ruledRemoval: (typeof claudeAutoAsks)[number] = {
+      ...removal!,
+      name: "removal warning under the person's ask rule",
+      options: (signal) => ({
+        ...removal!.options(signal),
+        matchedAskRule: { source: "userSettings", toolName: "Bash" },
+      }),
+    };
+    it.effect.each([
+      { from: "auto", to: "bypassPermissions", message: {}, asked: plain!, expected: "card" },
+      { from: "auto", to: "bypassPermissions", message: {}, asked: ruledRemoval, expected: "card" },
+      { from: "full-access", to: "auto", message: routine, asked: plain!, expected: "deny" },
+      { from: "auto", to: "future", message: {}, asked: plain!, expected: "card" },
+    ] as const)(
+      "uses the current mode after $from changes to $to ($asked.name)",
+      ({ from, to, message, asked, expected }) =>
+        Effect.gen(function* () {
+          const turn = yield* open(message, { runtimeMode: from });
+          yield* turn.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "status",
+              status: null,
+              permissionMode: to,
+              uuid: "00000000-0000-4000-8000-000000000111",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          const { first, decision } = yield* ask(turn, asked);
+          if (first.type === "card") {
+            assert.equal(expected, "card");
+            yield* turn.runtime.respondToRuntimeRequest({
+              requestId: first.runtimeRequest.id,
+              decision: "decline",
+            });
+            assert.equal((yield* Fiber.join(decision))?.behavior, "deny");
+          } else {
+            assert.equal(first.result?.behavior, expected);
+          }
+        }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+
+    it.effect("releases held output before asking the person", () =>
+      Effect.gen(function* () {
+        const h = yield* open();
+        const stamp = (frame: SDKMessage, index: number) =>
+          claudeSdkFrame({ ...frame, user_message_uuid: h.promptUuid(index) });
+        yield* h.offerAndWait(stamp(wakeAssistant, 0));
+        yield* h.offerAndWait(stamp(turnOneResult, 0));
+        yield* h.awaitTerminal(1);
+        yield* startNext(h);
+        const released = () =>
+          h.events.some(
+            (event) => event.type === "message.updated" && event.message.text === "Checking.",
+          );
+        yield* h.offerAndWait(
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000000703",
+            text: "Checking.",
+          }),
+        );
+        assert.isFalse(released());
+        const { first, decision } = yield* ask(h, claudeAutoAsks[0]!);
+        assert.equal(first.type, "card");
+        if (first.type !== "card") return;
+        assert.isTrue(released());
+        yield* h.runtime.respondToRuntimeRequest({
+          requestId: first.runtimeRequest.id,
+          decision: "accept",
+        });
+        assert.equal((yield* Fiber.join(decision))?.behavior, "allow");
+        yield* h.offerAndWait(stamp(doneResult, 1));
+        yield* h.awaitTerminal(2);
+        assert.equal(h.terminalEvents()[1]?.status, "completed");
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+    );
+  });
+
+  describe("Full access safety checks", () => {
+    const warning =
+      "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.";
+    const safety = { decisionReasonType: "safetyCheck", decisionReason: warning };
+    const bash = { tool: "Bash", input: { command: "(( : ) )" } };
+    it.effect.each([
+      {
+        ...bash,
+        name: "heredoc and parallel group",
+        input: {
+          command: `cat > doc.txt <<'EOF'\n${"paragraph\n".repeat(100)}EOF\n(( echo a ) & ( echo b ) & wait )`,
+        },
+        options: safety,
+        expected: "deny",
+      },
+      { ...bash, name: "ambiguous group", options: safety, expected: "deny" },
+      {
+        name: "PowerShell safety check",
+        tool: "PowerShell",
+        input: { command: "Write-Output hello" },
+        options: safety,
+        expected: "deny",
+      },
+      {
+        name: "Write safety check",
+        tool: "Write",
+        input: { file_path: "/workspace/doc.txt", content: "hello" },
+        options: safety,
+        expected: "file-change",
+      },
+      {
+        ...bash,
+        name: "new warning",
+        options: { ...safety, decisionReason: "An entirely new safety warning." },
+        expected: "deny",
+      },
+      { ...bash, name: "missing type", options: { decisionReason: warning }, expected: "command" },
+      {
+        ...bash,
+        name: "unknown type",
+        options: { decisionReasonType: "future", decisionReason: warning },
+        expected: "command",
+      },
+      // These warnings were denied before Claude Code named a type, so no type opens a card.
+      ...[
+        "Dangerous rm operation",
+        "This shell -c script runs rm and could not be checked",
+        "A permission rule denies a command in this shell -c script",
+      ].flatMap((decisionReason) =>
+        ["rule", "hook", "future"].map((decisionReasonType) => ({
+          ...bash,
+          name: `"${decisionReason}" as ${decisionReasonType}`,
+          options: { decisionReasonType, decisionReason },
+          expected: "deny" as const,
+        })),
+      ),
+      {
+        ...bash,
+        name: "ask rule with a removal warning",
+        options: {
+          decisionReason: "Dangerous rm operation",
+          matchedAskRule: { source: "userSettings", toolName: "Bash" },
+        },
+        expected: "command",
+      },
+      {
+        ...bash,
+        name: "safety check after Claude Code left Auto for Full access",
+        openedIn: "auto",
+        options: safety,
+        expected: "deny",
+      },
+      {
+        ...bash,
+        name: "ask rule",
+        input: { command: "git push --dry-run" },
+        options: { decisionReasonType: "rule" },
+        expected: "command",
+      },
+      {
+        ...bash,
+        name: "ask rule with safety check",
+        options: { ...safety, matchedAskRule: { source: "userSettings", toolName: "Bash" } },
+        expected: "command",
+      },
+      {
+        ...bash,
+        name: "PreToolUse hook",
+        input: { command: "echo hook" },
+        options: { decisionReasonType: "hook", decisionReason: "Local test hook" },
+        expected: "command",
+      },
+      {
+        name: "Nabla app",
+        tool: "mcp__nabla-apps__filesystem__list_directory",
+        input: { path: "/workspace" },
+        options: safety,
+        expected: "permission",
+      },
+      {
+        name: "Nabla browser",
+        tool: "mcp__nabla-engine__browser_use",
+        input: { find: "Tea" },
+        options: safety,
+        expected: "permission",
+      },
+    ] as const)("$name returns $expected", (check) =>
+      Effect.gen(function* () {
+        const { tool, input, options, expected } = check;
+        const openedIn = "openedIn" in check ? check.openedIn : "full-access";
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-safety"),
+            text: "Continue.",
+            attachments: [],
+            runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: openedIn,
+              interactionMode: "default",
+              cwd: "/workspace",
+            }),
+          }),
+        );
+        const opened = harness.getOpenedOptions()!;
+        if (openedIn === "auto") {
+          assert.equal(opened.permissionMode, "auto");
+          yield* harness.offerAndWait(wakeTurnInit);
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "status",
+              status: null,
+              permissionMode: "bypassPermissions",
+              uuid: "00000000-0000-4000-8000-000000000111",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+        } else {
+          assert.equal(opened.permissionMode, "bypassPermissions");
+        }
+        const decision = yield* Effect.promise(() =>
+          opened.canUseTool!(tool, input, {
+            signal: new AbortController().signal,
+            toolUseID: "tool-safety",
+            requestId: "request-safety",
+            ...options,
+          }),
+        ).pipe(Effect.forkScoped);
+        const first = yield* Effect.raceFirst(
+          Queue.take(harness.runtimeRequestReceipts).pipe(
+            Effect.map(({ runtimeRequest }) => ({ type: "card", runtimeRequest }) as const),
+          ),
+          Fiber.join(decision).pipe(
+            Effect.map((result) => ({ type: "decision", result }) as const),
+          ),
+        );
+        assert.equal(first.type, expected === "deny" ? "decision" : "card");
+        if (first.type === "card") {
+          assert.equal(first.runtimeRequest.kind, expected);
+          assert.equal(first.runtimeRequest.status, "pending");
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: first.runtimeRequest.id,
+            decision: "decline",
+          });
+          assert.equal((yield* Fiber.join(decision))?.behavior, "deny");
+          return;
+        }
+        assert.equal(first.result?.behavior, "deny");
+        if (first.result?.behavior !== "deny" || expected !== "deny") return;
+        assert.equal(first.result.toolUseID, "tool-safety");
+        assert.include(first.result.message, options.decisionReason);
+        assert.include(first.result.message, "did not run");
+        assert.include(first.result.message, "user did not reject");
+        assert.include(first.result.message, "simpler commands");
+        assert.include(first.result.message, "Write");
+        assert.include(first.result.message, "do not retry");
+        assert.include(first.result.message, "what you needed to delete and why");
+        assert.include(first.result.message, "Do not bypass");
+      }).pipe(
+        Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
             IdAllocator.layer,
@@ -9938,6 +10531,15 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ...(queryExits ? {} : { models: ["claude-sonnet-4-6"] }),
           },
         );
+        // While it runs: the cut-off answer, then that segment's result in its place and the next answer.
+        if (!queryExits)
+          assert.deepEqual(
+            runningUsage(harness.events).map((usage) => [usage.inputTokens, usage.outputTokens]),
+            [
+              [1, 1],
+              [3_101, 41],
+            ],
+          );
       }
       assert.lengthOf(harness.terminalEvents(), 1);
     }).pipe(
@@ -11466,6 +12068,18 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const terminal = yield* Queue.take(harness.terminalReceipts);
       assert.equal(terminal.status, "completed");
       assert.deepEqual(reportedContextTokens(harness.events), [38_123]);
+      assert.deepEqual(runningUsage(harness.events), [
+        {
+          usageStatus: "partial",
+          usageScope: "main_agent",
+          hasSubagents: false,
+          inputTokens: 37_939,
+          outputTokens: 184,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          models: ["claude-sonnet-4-6"],
+        },
+      ]);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -16027,6 +16641,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           makeProviderFailure({ cause: started.cause, class: "transport_error" }).message,
           "could not find this conversation",
         );
+        assert.isTrue(isConversationMissing(Cause.squash(started.cause)));
       }
       // A failed resume is what sends the next turn to a fresh native session.
       const resumed = yield* harness.runtime
@@ -23562,7 +24177,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   // regression: #26082 a killed Claude process names its signal on the failed turn
-  it.effect("names the signal that killed the Claude process on the failed turn", () =>
+  it.effect.each([
+    ["names the signal that killed the Claude process on the failed turn", false],
+    ["marks the failed turn when Claude says that its conversation is gone", true],
+  ] as const)("%s", ([, gone]) =>
     Effect.gen(function* () {
       const changes = yield* makeChangeSignal;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -23661,7 +24279,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         sdkMessages,
         new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
           method: "messages",
-          cause: processExit,
+          cause: gone
+            ? new ClaudeAdapterV2.ClaudeConversationNotFoundError({ cause: processExit })
+            : processExit,
         }),
       );
 
@@ -23669,6 +24289,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const terminal = events.find((event) => event.type === "turn.terminal");
       assert.equal(terminal?.status, "failed");
       if (terminal?.status !== "failed") return;
+      assert.equal(terminal.conversationMissing === true, gone);
+      if (gone) return;
       assert.include(terminal.failure.message, "Claude Code process terminated by signal SIGABRT");
       assert.notInclude(terminal.failure.message, "stderr");
       assert.equal(terminal.failure.code, "process_killed_by_signal");

@@ -15,6 +15,7 @@ import Modal from '../../components/Modal.jsx'
 import StateWord from '../../components/StateWord.jsx'
 import McpOAuthConnect from '../../components/mcp/McpOAuthConnect.jsx'
 import { isConfiguredMcpUrl, quickAppForBot, resolveMcpUrl } from '../../components/mcp/mcpApps.js'
+import { assistantCheckState } from '../../lib/assistantChecks.js'
 import { errorText } from '../../lib/errorText.js'
 import { fmtClock, relTime } from '../../lib/format.js'
 import { refreshPersonalAgents } from '../../lib/liveData.js'
@@ -23,9 +24,10 @@ import { intervalWhileVisible } from '../../lib/visiblePoll.js'
 import RequestsFrom from '../marketplace/RequestsFrom.jsx'
 import { useAppsAgents, useAppsById } from '../marketplace/useApps.js'
 import PersonalLogo from './PersonalLogo.jsx'
+import { ConnectCheckStep } from './PersonalChecks.jsx'
 import { BOTS } from './connect/connectModel.js'
 import ThisComputer from './connect/ThisComputer.jsx'
-import { connectPhase, connectionState, contactWord, hostedContactOf, lastContactOf, oauthReady, stateLine } from './personalServices.js'
+import { checkDataOf, connectPhase, connectionState, contactWord, hostedContactOf, lastContactOf, oauthReady, stateLine } from './personalServices.js'
 
 // 호스팅 OAuth 연결을 막는 실제 로컬 오류 상태만 상단에 짧게 보인다
 const BLOCKING_STATES = new Set(['revoked', 'no_tenant', 'reporting_off'])
@@ -69,6 +71,8 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
   const close = () => { if (!keyWork.current) onClose() }
 
   const phase = connectPhase({ state, lastContactAt, hosted, started, revoked, reconnect: Boolean(access?.reconnect) })
+  const checkState = assistantCheckState(checkDataOf({ row, service, live, matchService: true }))
+  const shouldPoll = phase === 'waiting' || (phase === 'connected' && checkState.needsSetup)
   const { askConfirm, askEl } = useAsk()
   const byApp = useAppsById()
   const agents = useAppsAgents(true)
@@ -81,15 +85,15 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
   const reread = () => Promise.all([live.refresh(), refreshPersonalAgents()])
   const rereadRef = useRef(reread)
   rereadRef.current = reread
-  // 설정이 끝났거나 연결을 시작하면 비서가 실제로 Nabla 를 부를 때까지 3초마다 확인한다(창이 다시 보이면 즉시 확인)
+  // 연결 직후의 첫 호출과 첫 정기 확인이 올 때까지 3초마다 확인한다(창이 다시 보이면 즉시 확인)
   useEffect(() => {
-    if (phase !== 'waiting') return undefined
+    if (!shouldPoll) return undefined
     return intervalWhileVisible(() => {
       if (pollingRef.current) return
       pollingRef.current = true
       Promise.resolve(rereadRef.current()).catch(() => {}).finally(() => { pollingRef.current = false })
     }, 3000)
-  }, [phase])
+  }, [shouldPoll])
 
   const rotateLegacyKey = async () => {
     const ok = await askConfirm('Rotate this legacy key?', {
@@ -158,7 +162,7 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
     <Modal onClose={close} label={name} boxTestId="personal-connect" size="md" padded className="max-h-[88vh] overflow-y-auto">
       <div className="flex items-center gap-3 mb-4 min-w-0">
         <PersonalLogo id={service.id} size={32} />
-        <h2 className="text-base font-medium text-ink truncate min-w-0">{name}</h2>
+        <h2 className="text-base font-medium text-ink break-words min-w-0">{name}</h2>
         <StateWord tone={headerTone} className="shrink-0" data-testid="connect-lamp" data-state={state} data-on={phase === 'connected' ? 'true' : 'false'}>
           {headerLabel}
         </StateWord>
@@ -180,9 +184,12 @@ export default function PersonalConnect({ service, live, row = null, rowKnown = 
         )}
 
         {phase === 'connected' && (
-          <div className="rounded-md border border-line bg-panel2 px-3 py-2 flex items-center justify-between gap-2" data-testid="connect-verified" role="status">
-            <StateWord tone="ok" className="text-xs">Connected</StateWord>
-            <span className="text-xs text-mut" title={fmtClock(lastContactAt)}>{contactWord(lastContactAt)}</span>
+          <div className="rounded-md border border-line bg-panel2 px-3 py-2 space-y-2" data-testid="connect-verified" role="status">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+              <StateWord tone="ok" className="text-xs">Connected</StateWord>
+              <span className="text-xs text-mut" title={fmtClock(lastContactAt)}>{contactWord(lastContactAt)}</span>
+            </div>
+            <ConnectCheckStep check={checkState} serviceId={service.id} testIdPrefix="connect-check" />
           </div>
         )}
 

@@ -7,7 +7,7 @@ leaking secrets.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Optional
 
 try:
@@ -151,13 +151,16 @@ _NON_USAGE_EXCLUSION_RE = re.compile(
 
 # ── Provider & kind classification rules ────────────────────────────────────
 
+_CLAUDE_LIMIT_PREFIX = r"\byou(?:['’]ve|\s+have)\s+(?:hit|reached)\s+your\s+"
+
 _CLASSIFICATION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
     # Claude 5-hour / weekly / usage limit patterns
     (
         "claude",
         "five_hour_limit",
         re.compile(
-            r"(?i)\b(?:5[-\s]*hour\s+(?:usage\s+)?limit|5h\s+(?:usage\s+)?limit|five[-\s]*hour\s+(?:usage\s+)?limit)\b"
+            r"(?i)\b(?:5[-\s]*hour|5h|five[-\s]*hour)\s+(?:usage\s+)?limit\b"
+            rf"|{_CLAUDE_LIMIT_PREFIX}session\s+limit\b"
         ),
     ),
     (
@@ -165,6 +168,7 @@ _CLASSIFICATION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
         "weekly_limit",
         re.compile(
             r"(?i)\b(?:weekly\s+(?:usage\s+)?limit|7[-\s]*day\s+(?:usage\s+)?limit|7d\s+(?:usage\s+)?limit)\b"
+            rf"|{_CLAUDE_LIMIT_PREFIX}(?:opus|sonnet|haiku|fable|mythos)\s+limit\b"
         ),
     ),
     (
@@ -174,11 +178,21 @@ _CLASSIFICATION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
             r"(?i)(?:"
             r"claude(?:\s+ai|\s+code)?\s+usage\s+limit\s+reached"
             r"|you(?:'ve|\s+have)\s+(?:hit|reached)\s+your\s+(?:claude\s+)?(?:usage\s+)?limit"
+            rf"|{_CLAUDE_LIMIT_PREFIX}monthly\s+spend\s+limit\b"
             r"|out\s+of\s+extra\s+usage"
             r"|spending\s+limit\s+reached"
             r"|credit\s+balance\s+is\s+too\s+low"
             r"|usage\s+limit\s+reached\|\d{9,11}"
             r")"
+        ),
+    ),
+    # 새 모델 이름은 초기화나 주간 창을 바로 이어 말할 때만 인정한다.
+    (
+        "claude",
+        "weekly_limit",
+        re.compile(
+            rf"(?i){_CLAUDE_LIMIT_PREFIX}(?:[\w-]+\s+){{1,2}}limit"
+            r"(?:(?:\s*·\s*|\s+)resets\b|\s+for\s+this\s+week\b)"
         ),
     ),
     # Gemini / Google / Antigravity quota & RESOURCE_EXHAUSTED patterns
@@ -201,6 +215,11 @@ _CLASSIFICATION_RULES: list[tuple[str, str, re.Pattern[str]]] = [
         ),
     ),
     # Codex / OpenAI quota & usage limit patterns
+    (
+        "codex",
+        "usage_limit",
+        re.compile(r"(?i)\byou hit your spend cap set (?:in|by the owner of) your workspace\b"),
+    ),
     (
         "codex",
         "quota_exceeded",
@@ -320,12 +339,18 @@ _WALL_TIME_ONLY_RE = re.compile(
 )
 
 
-def _resolve_tz(tz_name: Optional[str], default_tz: timezone) -> Any:
+def _local_timezone(at: datetime) -> tzinfo:
+    # 시스템 시차는 기준 시각과 한도가 풀리는 날에 각각 구한다. 이 PC 가 바꾸지 못하는 해는 UTC 로 읽는다.
+    try:
+        return at.astimezone().tzinfo or timezone.utc
+    except (ValueError, OverflowError, OSError):
+        return timezone.utc
+
+
+def _resolve_tz(tz_name: Optional[str], at: datetime) -> tzinfo:
     if not tz_name:
-        return default_tz
+        return _local_timezone(at)
     cleaned = tz_name.strip()
-    if not cleaned:
-        return default_tz
 
     m = re.match(r"^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$", cleaned, re.IGNORECASE)
     if m:
@@ -345,7 +370,7 @@ def _resolve_tz(tz_name: Optional[str], default_tz: timezone) -> Any:
         hours_f = _TZ_FALLBACK_HOURS[lower]
         return timezone(timedelta(minutes=int(round(hours_f * 60))))
 
-    return default_tz
+    return timezone.utc
 
 
 def _normalize_iso(raw: str) -> Optional[str]:
@@ -491,14 +516,14 @@ def parse_reset_time(source: Any, *, now: Optional[datetime] = None) -> Optional
                     hour += 12
                 elif ampm_l == "am" and hour == 12:
                     hour = 0
-            tz_obj = _resolve_tz(tz_paren or tz_bare, timezone.utc)
-            local_now = ref_now.astimezone(tz_obj)
+            tz_name = tz_paren or tz_bare
+            local_now = ref_now.astimezone(_resolve_tz(tz_name, ref_now)).replace(tzinfo=None)
             year = int(year_str) if year_str else local_now.year
             try:
-                candidate = datetime(year, month, day, hour, minute, tzinfo=tz_obj)
+                candidate = datetime(year, month, day, hour, minute)
                 if not year_str and candidate < local_now - timedelta(days=1):
-                    candidate = datetime(year + 1, month, day, hour, minute, tzinfo=tz_obj)
-                return candidate.isoformat()
+                    candidate = candidate.replace(year=year + 1)
+                return candidate.replace(tzinfo=_resolve_tz(tz_name, candidate)).isoformat()
             except ValueError:
                 pass
 
@@ -516,12 +541,12 @@ def parse_reset_time(source: Any, *, now: Optional[datetime] = None) -> Optional
                 elif ampm_l == "am" and hour == 12:
                     hour = 0
             if 0 <= hour <= 23 and 0 <= minute <= 59:
-                tz_obj = _resolve_tz(tz_paren or tz_bare, timezone.utc)
-                local_now = ref_now.astimezone(tz_obj)
+                tz_name = tz_paren or tz_bare
+                local_now = ref_now.astimezone(_resolve_tz(tz_name, ref_now)).replace(tzinfo=None)
                 candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
                 if candidate <= local_now:
                     candidate = candidate + timedelta(days=1)
-                return candidate.isoformat()
+                return candidate.replace(tzinfo=_resolve_tz(tz_name, candidate)).isoformat()
 
     return None
 
@@ -746,20 +771,36 @@ def is_usage_limit_error(error_or_state: Any) -> bool:
     return classify_usage_limit(error_or_state) is not None
 
 
-def run_usage_limit(run_doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def recorded_time(value: Any) -> Optional[datetime]:
+    """시간대 없는 기록은 이 PC의 현지 시각으로 읽고, 읽지 못하면 현재 시각에 맡긴다."""
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip())
+        return stamp.astimezone() if stamp.tzinfo is None else stamp
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def run_usage_limit(
+    run_doc: Optional[dict[str, Any]], *, now: Optional[datetime] = None,
+) -> Optional[dict[str, Any]]:
     """Extract or classify usage-limit details from a run document or summary."""
     if not isinstance(run_doc, dict):
         return None
+
+    if now is None:
+        now = recorded_time(run_doc.get("timestamp"))
 
     existing = run_doc.get("usage_limit")
     if isinstance(existing, dict) and (
         existing.get("status") == USAGE_LIMITED_STATUS or existing.get("kind") or existing.get("label")
     ):
-        return classify_usage_limit(run_doc)
+        return classify_usage_limit(run_doc, now=now)
 
     outcome = run_doc.get("outcome")
     if isinstance(outcome, dict) and isinstance(outcome.get("usage_limit"), dict):
-        return classify_usage_limit(outcome["usage_limit"])
+        return classify_usage_limit(outcome["usage_limit"], now=now)
 
     status = run_doc.get("status")
     if status in ("ok", "completed", "running"):
@@ -778,7 +819,7 @@ def run_usage_limit(run_doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any
                 continue
             if ex.get("status") in ("ok", "completed"):
                 continue
-            ul = classify_usage_limit(ex)
+            ul = classify_usage_limit(ex, now=now)
             if ul:
                 return ul
 
@@ -789,17 +830,17 @@ def run_usage_limit(run_doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any
                 continue
             if nstate.get("status") in ("ok", "completed"):
                 continue
-            ul = classify_usage_limit(nstate)
+            ul = classify_usage_limit(nstate, now=now)
             if ul:
                 return ul
 
     if isinstance(outcome, dict) and outcome.get("error"):
-        ul = classify_usage_limit(outcome.get("error"))
+        ul = classify_usage_limit(outcome.get("error"), now=now)
         if ul:
             return ul
 
     if run_doc.get("error"):
-        ul = classify_usage_limit(run_doc.get("error"))
+        ul = classify_usage_limit(run_doc.get("error"), now=now)
         if ul:
             return ul
 

@@ -58,6 +58,7 @@ const threadFamilyRead = {
 const state = vi.hoisted(() => ({
   connected: true,
   tasksLoaded: true,
+  listedTask: undefined as ScheduledTask | undefined,
   secondary: false,
   remove: vi.fn(),
 }));
@@ -67,6 +68,7 @@ const permissions = new Map<string, Atom.Writable<boolean>>();
 function setup() {
   state.connected = true;
   state.tasksLoaded = true;
+  state.listedTask = undefined;
   state.remove.mockReset().mockResolvedValue({ _tag: "Success", value: { id: task.id } });
   state.secondary = false;
   permissions.clear();
@@ -148,7 +150,7 @@ vi.mock(import("../../state/query"), async (original) => ({
     data:
       request === null || request === threadFamilyRead
         ? request
-        : { tasks: state.tasksLoaded ? [task] : [] },
+        : { tasks: state.tasksLoaded ? [state.listedTask ?? task] : [] },
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -169,6 +171,15 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
 }));
 
 describe("ScheduledTasksSettings", () => {
+  it("shows the status and reason for a refused scheduled delivery", async () => {
+    setup();
+    const lastRunError = "Only a person can start Code reviewer.";
+    state.listedTask = { ...task, lastRunStatus: "failed", lastRunError };
+    await using screen = await render(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText("failed", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText(lastRunError)).toBeVisible();
+  });
+
   it("keeps the scheduled prompt when the user clicks the backdrop", async () => {
     setup();
     await using screen = await render(<ScheduledTasksSettings />);

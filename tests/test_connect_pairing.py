@@ -916,19 +916,27 @@ async def test_late_or_unsent_answer_does_not_reenable_a_removed_client(tmp_path
         shown = await w.host.create_pairing_code()
         await w.laptop.redeem_pairing_code(shown["link"])
         jkt = (await until_paired(w, shown["id"]))["device"]["client_jkt"]
-        await w.host.delete_device(laptop)
+        # D924: delete_device 가 승인을 거두므로, 계정만 비워 둔 승인을 만들고 연결 중 지우기와 미전달 답을 각각 잰다.
+        w.host.store.bind_approved_client(jkt, "")
         request, handling = await hold_answer(w, monkeypatch, stage, w.laptop.connect_device(host, manual_connect=True))
         if stage == "Chat makes the credential":
-            await w.host.delete_device(laptop)  # 연결 도중에 다시 지웠다.
+            removing = asyncio.create_task(w.host.delete_device(laptop))
+            while not w.host.store.was_disconnected(laptop):
+                await asyncio.sleep(0.01)
             w.chat.ready.set()
+            await removing
+            await finished(request, *handling)
+            assert w.approved() == []
+            assert w.host.store.get_approved_client(jkt) is None
+            assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 202
         else:
             request.cancel()
-        await finished(request, *handling)
-        assert w.approved() == ["Travel Laptop"]
-        assert not w.host.store.get_approved_client(jkt)["owner_user_id"]
-        assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 200
-        await finished(*list(w.host.host_runner._mint_tasks))
-        assert w.host.store.get_approved_client(jkt)["owner_user_id"] == w.laptop.store.get_saved_device(host)["owner_user_id"]
+            await finished(request, *handling)
+            assert w.approved() == ["Travel Laptop"]
+            assert not w.host.store.get_approved_client(jkt)["owner_user_id"]
+            assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 200
+            await finished(*list(w.host.host_runner._mint_tasks))
+            assert w.host.store.get_approved_client(jkt)["owner_user_id"] == w.laptop.store.get_saved_device(host)["owner_user_id"]
 
 
 @pytest.mark.asyncio
@@ -983,6 +991,12 @@ async def test_approval_account_follows_changes_during_verification(tmp_path, mo
             monkeypatch.setattr(runner, "_heartbeat", deliver)
         else:
             monkeypatch.setattr(runner, "_verify_mint_assertion_with_jwks", verify_while_changing)
+        if change in ("remove", "offline"):
+            # D924: 서명 확인 중 지우기가 일어나면(릴레이 오류여도) 승인이 거두어져 요청이 거절된다.
+            await refused(w.laptop.connect_device(host, manual_connect=True), "approval_denied")
+            await finished(*list(runner._mint_tasks))
+            assert w.host.store.get_approved_client(jkt) is None
+            return
         assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 200
         await finished(*list(runner._mint_tasks))
         owner = w.laptop.store.get_saved_device(host)["owner_user_id"]
@@ -2350,6 +2364,147 @@ async def test_cancelled_heartbeat_send_does_not_let_earlier_ack_confirm_the_nex
                 *w.host.host_runner._mint_tasks,
                 *w.host.host_runner._mint_cleanup_tasks,
             )
+
+
+async def check_removed_while_connecting(w, request, started, *, code=False):
+    error = await refused(request, "pairing_code_rejected" if code else "approval_denied")
+    assert error.status == 403
+    assert time.monotonic() - started < cp.MINT_TIMEOUT_S / 2
+    await until_tidy(w.host)
+    assert not w.approved() and not w.host.store.list_provisional_clients()
+    assert not w.chat.credentials
+    host = w.host.store.get_or_create_device_key()[2]
+    w.host.store.update_settings({"require_device_approval": True})
+    await refused(w.laptop.connect_device(host, approved_only=True), "client_not_approved")
+    assert not w.host.list_approvals()["approvals"]
+    status, answer = await w.laptop.connect_device(host, manual_connect=True)
+    assert (status, answer["status"]) == (202, "approval_required")
+    w.host.approve_request(answer["approval_id"])
+    assert (await w.laptop.connect_device(host, manual_connect=True))[0] == 200
+
+
+@pytest.mark.asyncio
+async def test_removed_while_connecting_after_tunnel_confirmation_before_send(tmp_path, monkeypatch):
+    """답이 전송 차례를 기다린다. 터널이 먼저 확인되고 지우기가 카드를 닫은 직후에 차례가 온다."""
+    async with connect_world(tmp_path, monkeypatch) as w:
+        host = w.host.store.get_or_create_device_key()[2]
+        laptop = w.laptop.store.get_or_create_device_key()[2]
+        jkt = w.laptop.store.get_or_create_dpop_key()[2]
+        runner = w.host.host_runner
+        assert (await w.laptop.connect_or_wait(host, manual_connect=True))[0] == 202
+        wait = w.laptop._approval_waits[host, "client"]
+        w.host.store.update_settings({"require_device_approval": False})
+        closed = asyncio.Event()
+        revoke = w.host._revoke_device_approvals
+
+        async def after_answer(device_id):
+            closed.set()
+            await finished(*runner._mint_tasks)
+            await revoke(device_id)
+
+        monkeypatch.setattr(w.host, "_revoke_device_approvals", after_answer)
+        async with runner._ws_send_lock:
+            request = asyncio.create_task(w.laptop.connect_device(host, _wait=wait))
+            async with asyncio.timeout(10):
+                while jkt not in runner.provisional:
+                    await asyncio.sleep(0.01)
+            assert runner._confirm_provisional_via_tunnel(jkt)
+            started = time.monotonic()
+            removal = asyncio.create_task(w.host.delete_device(laptop))
+            await asyncio.wait_for(closed.wait(), 5)
+        assert (await removal)["ok"]
+        await check_removed_while_connecting(w, request, started)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "revoke", "revoke with code"])
+async def test_removed_while_connecting_during_send(tmp_path, monkeypatch, action):
+    """임시 자격을 보내다가 지우거나 승인을 거두면 릴레이가 기다리는 요청도 바로 끝난다."""
+    async with connect_world(tmp_path, monkeypatch) as w:
+        host = w.host.store.get_or_create_device_key()[2]
+        laptop = w.laptop.store.get_or_create_device_key()[2]
+        jkt = w.laptop.store.get_or_create_dpop_key()[2]
+        code = action == "revoke with code"
+        if code:
+            shown = await w.host.create_pairing_code()
+            connect = w.laptop.redeem_pairing_code(shown["link"])
+        else:
+            w.host.store.update_settings({"require_device_approval": False})
+            connect = w.laptop.connect_device(host, manual_connect=True)
+        request, handling = await hold_answer(w, monkeypatch, "the host sends the answer", connect)
+        if action == "delete":
+            assert w.host.host_runner._confirm_provisional_via_tunnel(jkt)
+        started = time.monotonic()
+        if action == "delete":
+            assert (await w.host.delete_device(laptop))["ok"]
+        else:
+            assert (await w.host.revoke_client(jkt))["ok"]
+        await finished(*handling)
+        assert all(not task.cancelled() and not task.cancelling() for task in handling)
+        await check_removed_while_connecting(w, request, started, code=code)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["revoke", "timeout"])
+async def test_no_second_answer_when_the_socket_already_has_the_frame(tmp_path, monkeypatch, end):
+    """소켓은 답을 썼지만 send 가 아직 돌아오지 않았다. 철회와 호스트의 시간 초과 모두 답을 덧보내지 않는다."""
+    async with connect_world(tmp_path, monkeypatch) as w:
+        runner = w.host.host_runner
+        host = w.host.store.get_or_create_device_key()[2]
+        jkt = w.laptop.store.get_or_create_dpop_key()[2]
+        w.host.store.update_settings({"require_device_approval": False})
+        sent = asyncio.Event()
+        send = runner._ws.send
+        answers = []
+
+        async def slow_drain(message):
+            await send(message)
+            if isinstance(message, str) and "mint_response" in message:
+                answers.append(json.loads(message)["status"])
+                if not sent.is_set():
+                    sent.set()
+                    await asyncio.Event().wait()
+
+        monkeypatch.setattr(runner._ws, "send", slow_drain)
+        if end == "timeout":
+            monkeypatch.setattr(cp, "MINT_TIMEOUT_S", 3)
+        request = asyncio.create_task(w.laptop.connect_device(host, manual_connect=True))
+        await asyncio.wait_for(sent.wait(), 10)
+        handling = list(runner._mint_tasks)
+        if end == "revoke":
+            assert (await w.host.revoke_client(jkt))["ok"]
+        await finished(*handling, request)
+        assert answers == ["minted"]
+        assert not w.chat.credentials and not w.approved()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["mint_cancel", "disconnect", "stop"])
+async def test_no_denial_when_the_request_itself_is_cancelled(tmp_path, monkeypatch, end):
+    async with connect_world(tmp_path, monkeypatch) as w:
+        runner = w.host.host_runner
+        shown = await w.host.create_pairing_code()
+        request, handling = await hold_answer(
+            w, monkeypatch, "the host sends the answer", w.laptop.redeem_pairing_code(shown["link"])
+        )
+        send = runner._ws_send_json
+        answers = []
+
+        async def record(payload, **kwargs):
+            if payload.get("type") == "mint_response":
+                answers.append(payload["status"])
+            await send(payload, **kwargs)
+
+        monkeypatch.setattr(runner, "_ws_send_json", record)
+        if end == "mint_cancel":
+            request.cancel()
+        elif end == "disconnect":
+            runner._ws.transport.abort()
+        else:
+            await w.host.stop()
+        await finished(*handling, request)
+        assert not answers
+        assert not w.chat.credentials and not w.approved()
 
 
 @pytest.mark.asyncio

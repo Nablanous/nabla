@@ -319,7 +319,6 @@ function textsOf(
       text: [
         api ? copy.apiAgent : runtimeModeConfig[runtimeMode].label,
         ...(place?.modelStatus === "unverified" ? [copy.unverified] : []),
-        ...(agent.delegatable === true && !api ? [copy.delegatable] : []),
         ...(agent.tools?.length ? [`${copy.servers}: ${agent.tools.join(", ")}`] : []),
         ...(agent.skills?.length ? [`${copy.skills}: ${agent.skills.join(", ")}`] : []),
         ...(agent.apps ?? []).map((app) => `${app.name} (${app.id})`),

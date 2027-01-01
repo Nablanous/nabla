@@ -495,8 +495,11 @@ async function bootstrapServerAuth(urlCredential: string | null): Promise<Server
   }
 
   try {
-    await exchangeBootstrapCredential(credential);
-    await waitForAuthenticatedSessionAfterBootstrap();
+    const exchanged = await exchangeBootstrapCredential(credential);
+    // Nabla's same-origin bootstrap sets the session cookie before returning `authenticated: true`.
+    if (!(isNativeRuntime() && exchanged.authenticated === true)) {
+      await waitForAuthenticatedSessionAfterBootstrap();
+    }
     return { status: "authenticated" };
   } catch (error) {
     const failure = describePrimaryAuthError(error);

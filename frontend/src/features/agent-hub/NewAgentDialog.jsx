@@ -2,7 +2,7 @@
 // ⌘K 의 New agent). 옛 New specialized agent 창(SpecializedAgentForm)을 갈음한다 - 본문 짓기(engineAgent.js 의 `specializedBody`)는 그대로다.
 // 칸: Provider(이 PC 의 Claude Code · Codex · Antigravity · DeepSeek 기본 에이전트 - 준비되지 않은 것은 꺼진 채 서고 Providers 로 가는 줄이 있다, D699 3. `Local models` 는 이 PC 의
 // 모델 서버와 Labs 의 모델이다, D768 - 그 모델이 하나라도 있을 때만 선다) · Model(그 기반의 카탈로그 서브모델이나 이 PC 의 모델 - 모델 이름을 박지 않는다) · Name(80자, 첫 포커스) · Instructions(고를 수 있다 - 비면 서버가 soul 을 쓰지 않는다, D699 2) · Skills(셋까지) · 접힌 More options
-// (Description 300자 · Highest permission · 위임 스위치 - Chat 에서 사람만 일을 시킬 수 있는 DeepSeek 에는 없다, D880). Create 는 막는 까닭이 없을 때만 켜지고 꺼진 단추의 툴팁이 그 까닭이다.
+// (Description 300자 · Highest permission). Create 는 막는 까닭이 없을 때만 켜지고 꺼진 단추의 툴팁이 그 까닭이다.
 // 저장하지 않은 칸이 있으면 닫기(Cancel · Esc · 바깥 누르기 · Providers 로 가기) 전에 묻는다(D492 - 반쯤 채운 에이전트를 대신 만들지 않는다).
 // 컴퓨터가 둘 이상이면 제목 옆에서 어디에 만들지 고른다(D886). 늘 이 PC 로 시작한다. 다른 컴퓨터를 고르면 공급자 · 모델 · 강도와 얼굴이 갈릴 상대가 모두 그 컴퓨터의 것이고, 이 PC 에만 있는
 // 스킬 · 앱 · 로컬 모델 · 올린 사진의 칸은 서지 않는다. 답을 놓쳐 만들어졌는지 알 수 없으면 칸을 잠그고 확인만 한다 - 둘을 만들지 않는다.
@@ -10,7 +10,6 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
 import Modal, { ModalActions, ModalHeader } from '../../components/Modal.jsx'
 import SegTabs from '../../components/SegTabs.jsx'
-import Switch from '../../components/Switch.jsx'
 import StudioError from '../../components/studio/StudioError.jsx'
 import AgentAvatar from '../../components/AgentAvatar.jsx'
 import EmptyState from '../../components/EmptyState.jsx'
@@ -42,7 +41,7 @@ import { useLocalModels } from './connect/useLocalModels.js'
 import AgentPicturePicker, { saveAgentPicture, useNewFace } from './AgentPicturePicker.jsx'
 import EquipPickerDialog from './EquipPickerDialog.jsx'
 import { BASE_HARNESSES, CHAT_ENGINE_HARNESSES, DESCRIPTION_LIMIT, NAME_LIMIT, SOUL_LIMIT, baseAgentChoices, baseLabel, ceilingsOn, chatModelId, createdId, firstCeiling, formDirty, formProblem,
-  modelChoicesFor, personOnly, readyBase, specializedBody, stateWord, wordThere } from './engineAgent.js'
+  modelChoicesFor, readyBase, specializedBody, stateWord, wordThere } from './engineAgent.js'
 
 const FIELD = 'block text-xs font-medium text-mut mb-1'
 const LOCAL_MODELS = 'Local models'
@@ -98,7 +97,7 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
   const computers = useConnectHosts(picksComputer)
   const [chosenHost, setChosenHost] = useState(null)   // 고른 다른 컴퓨터, null 이면 이 PC. 목록에서 사라져도 그대로다 - 말없이 이 PC 에 만들지 않는다
   const other = chosenHost && (computers.hosts.find((host) => host.id === chosenHost.id) || chosenHost)
-  const offer = useAskComputer(other?.deviceId ?? null, true, offered)
+  const offer = useAskComputer(other?.deviceId ?? null, true, offered, 'new-agents')
   const there = other && offer.data
   const trouble = useAskTrouble(other, offer)
   const [doubt, setDoubt] = useState(null)             // 거기 만들어졌는지 아직 모르는 것 - 있으면 확인만 한다
@@ -123,7 +122,6 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
   const [mcp, setMcp] = useState([])
   const [mcpChoices, setMcpChoices] = useState([])
   const [ceiling, setCeiling] = useState(null)      // 사람이 고른 상한 - 고르기 전이거나 지금 기반에 없는 칸이면 그 기반의 첫 상한이다
-  const [delegatable, setDelegatable] = useState(false)
   const [picking, setPicking] = useState(null)      // 열린 고르기 창 - skill · app
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
@@ -162,8 +160,7 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
   const harness = onLocal ? null : base?.harness_id
   const ceilings = ceilingsOn(harness)
   const highest = ceilings.some(({ value }) => value === ceiling) ? ceiling : firstCeiling(harness)
-  const takesWork = !personOnly(other ? there?.connectable ?? [] : engine.connectable, harness)
-  const fields = { name, description, effort: selectedEffort, soul, skills: other ? [] : skills, ceiling: highest, delegatable: takesWork && delegatable, picture: chosen, face,
+  const fields = { name, description, effort: selectedEffort, soul, skills: other ? [] : skills, ceiling: highest, picture: chosen, face,
     ...(onLocal ? { localModel: localModel?.ref || '' } : { baseAgent: base?.id || '', model: selectedModel, mcp: other ? [] : mcp }) }
   const dirty = formDirty({ ...fields, ...(other ? { skills, mcp } : {}), name: typed.name, description: typed.description, soul: typed.instructions, model, effort,
     ceiling: highest === firstCeiling(harness) ? null : highest })
@@ -348,7 +345,6 @@ export default function NewAgentDialog({ roster = [], models = [], statuses = {}
               <SegTabs value={highest} onChange={setCeiling} options={ceilings.map((option) => ({ ...option, testId: `specialized-ceiling-${option.value}` }))}
                 label="Highest permission" testId="specialized-ceiling" />
             </div>
-            {takesWork && <Switch label="Let other agents hand work to this agent" checked={delegatable} onChange={setDelegatable} testId="specialized-delegatable" />}
           </div>
         </details>
       </fieldset>

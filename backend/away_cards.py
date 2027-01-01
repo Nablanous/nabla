@@ -1,31 +1,29 @@
-"""본인의 다른 컴퓨터가 이 컴퓨터의 대화에 선 카드를 누르는 길(D886) - 팀과 워크플로 · 그 요약, 코드로 만든 도구, 평가, 능력, 루틴, 공급자. 에이전트 카드는 `away_agents`, 도는 것(스웜 · 시험)은
-`away_runs` 이고 문의 규칙은 `away_door` 다.
+"""본인의 다른 컴퓨터가 이 컴퓨터의 대화에 선 카드를 누르는 길(D886 · D918) - 팀과 워크플로 · 그 요약, 코드로 만든 도구, 평가, 능력과 에이전트 변경, 루틴과 설정 요청, 공급자. 에이전트 카드는
+`away_agents`, 도는 것(스웜 · 시험)은 `away_runs` 이고 문의 규칙은 `away_door` 다.
 
-- **카드가 하는 것만 한다.** 저장은 이 컴퓨터 앞에서 누른 것과 같은 함수가 같은 검증과 같은 거절(409)로 한다. 무엇도 지우지 않고, 이미 있는 팀과 평가를 고치지 않는다. 도구는 카드가 읽은 판
-  (`baseVersion`)을 적었을 때만 고친다(시험 카드의 평가도 그렇다 - `away_runs`).
+- **카드가 하는 것만 한다.** 저장은 이 컴퓨터 앞에서 누른 것과 같은 함수가 같은 검증과 같은 거절(409)로 한다. 이미 있는 팀과 평가는 고치거나 지우지 않는다. 도구는 카드가 읽은 판
+  (`baseVersion`)을 적었을 때만 고치고(시험 카드의 평가도 그렇다 - `away_runs`), 에이전트 변경 카드(D889)는 카드가 보이고 사람이 읽은 판(`versions`) 그대로일 때만 고치거나 지운다.
 - **같은 부탁이 다시 와도 둘이 생기지 않는다.** 보는 컴퓨터는 저장한 답을 놓칠 수 있고, 다시 누르면 같은 것이 또 온다. 이미 카드의 것 그대로 있으면 그것으로 답하고, 같은 이름의 다른 것이면
   이름이 겹쳤다고 거절한다. 닫힌 창이 다시 열렸을 때 저장하지 않고 묻기만 하는 길은 팀에만 있다(`teams/check`).
-- **루틴은 사람이 카드에서 읽은 그것일 때만 켜고 돌린다**(`seen`, D823). 꺼 주는 길과 고치는 길은 없고, 목록을 주는 길도 없다 - 카드가 부른 id 하나다. 누가 지은 루틴인지는 가리지 않는다. 대화의
-  에이전트가 사람이 지은 루틴을 고쳐도 같은 카드가 선다.
+- **루틴은 사람이 카드에서 읽은 그것일 때만 켜고 돌리고, 설정 요청(D894)도 그 지문(`seen`)일 때만 만들거나 고친다.** 끄는 길과 목록을 주는 길은 없고, 카드가 부른 id 하나다. 누가 지은
+  루틴인지는 가리지 않는다. 대화의 에이전트가 사람이 지은 루틴을 고쳐도 같은 카드가 선다.
 """
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from backend import (audit, capability_suggestions, chat_engine, chat_engines, eval_store, evals_api, ingress, projects, read_scope, registry_api, repository_edit, roster, roster_api,
-                     script_tools, skill_origin, skill_store, skills_api, storage, structures_api, studio_tools)
-from backend.automations import authoring, store
+from backend import (audit, away_lists, capability_suggestions, chat_engine, chat_engines, eval_store, evals_api, ingress, projects, read_scope, registry_api, repository_edit, roster, roster_api,
+                     script_tools, setup_requests, setup_requests_api, skill_origin, skill_store, skills_api, storage, structures_api, studio_tools)
+from backend.automations import agent_authoring, authoring, store
 from backend.away_door import asked_here, expect, holds, in_line, let_in, models, only, sayable
 from backend.hermes_import import api as routines_api
 from backend.run_manager import RunRefused
 
-_log = logging.getLogger("nabla.away_cards")
 router = APIRouter()
 
 _TEAM = {
@@ -56,12 +54,12 @@ async def card_models(request: Request):
 # ── 팀과 워크플로 ─────────────────────────────────────────────────────────────────────
 @router.post("/chat-cards/teams", status_code=201)
 async def create_team(request: Request, after: BackgroundTasks, body: dict[str, Any] = Body(...)):
-    """팀이나 워크플로 하나. `opens` 는 카드가 다른 에이전트의 일도 맡게 된다고 알린 팀원이고, 팀이 서지 못하면 그것도 열지 않은 것으로 되돌린다."""
+    """팀이나 워크플로 하나. 옛 앱의 opens 목록은 검사만 하고 멤버의 설정을 바꾸지 않는다(D929)."""
     device = asked_here(request)
     expect(body, {"team": _TEAM, "opens": [str]})
     ident = body["team"]["meta"]["id"]
     if await in_line(_save_team, body["team"], body["opens"], device, after):
-        audit.record("team_created", "Team created from another computer", detail={"team": ident, **({"delegation_on": body["opens"]} if body["opens"] else {})})
+        audit.record("team_created", "Team created from another computer", detail={"team": ident})
     return {"id": ident}
 
 
@@ -72,25 +70,11 @@ def _save_team(team: dict[str, Any], opens: list[str], device: ingress.Device, a
     saved = storage.get_structure(team["meta"]["id"])
     if saved is not None and not holds(saved, team):
         raise repository_edit.DocumentConflict("A team with this name already exists")
-    opened: list[str] = []
-    try:
-        for ident in opens:
-            if not chat_engine.owner_view(ident).get("delegatable"):
-                opened.append(ident)
-                chat_engine.set_switches(ident, {"delegatable": True})
-        let_in(device)
-        if saved is None:
-            structures_api.save_structure({**team, "base_version": repository_edit.NEW_DOCUMENT_VERSION}, after)
-        return saved is None or bool(opened)
-    except BaseException as exc:
-        for ident in opened:
-            try:
-                chat_engine.set_switches(ident, {"delegatable": False})
-            except Exception as left:                              # 무엇이든 나머지는 이어서 되돌린다
-                _log.warning("Allow delegation stayed on for %s after its team was not saved (%s)", ident, type(left).__name__)
-        if isinstance(exc, chat_engine.EngineError):
-            raise HTTPException(exc.status, exc.message) from None
-        raise
+    if saved is not None:
+        return False
+    let_in(device)
+    structures_api.save_structure({**team, "base_version": repository_edit.NEW_DOCUMENT_VERSION}, after)
+    return True
 
 
 @router.post("/chat-cards/teams/check")
@@ -226,17 +210,16 @@ def _attach_eval(ident: str, target: str, target_id: str, device: ingress.Device
 # ── 능력 ──────────────────────────────────────────────────────────────────────────────
 @router.post("/chat-cards/capability")
 async def decide_capability(request: Request, body: dict[str, Any] = Body(...)):
-    """사람이 고른 능력 하나 - 이 컴퓨터의 카드와 같은 함수가 같은 장부에 적으므로, 어느 컴퓨터에서 다시 눌러도 한 번만 한다."""
+    """사람이 고른 능력 하나나 에이전트 변경 카드(D889) - 이 컴퓨터의 카드와 같은 함수가 같은 장부에 적으므로, 어느 컴퓨터에서 다시 눌러도 한 번만 한다."""
     device = asked_here(request)
-    if body.get("type") == "agent_changes":
-        raise HTTPException(403, "Change agents on that computer")
     try:
         result = await in_line(_decide, body, device)
     except chat_engine.EngineError as exc:
         return JSONResponse(exc.body(), status_code=exc.status)
     if result["status"] == "applied":
         chat_engines.tell_engine()
-        audit.record("capability_applied", "Suggestion applied from another computer", agent=result["agentId"])
+        if body.get("type") != "agent_changes":
+            audit.record("capability_applied", "Suggestion applied from another computer", agent=result["agentId"])
     return result
 
 
@@ -247,42 +230,71 @@ def _decide(body: dict[str, Any], device: ingress.Device) -> dict[str, Any]:
 
 
 # ── 루틴 ──────────────────────────────────────────────────────────────────────────────
-_WHEN = ("kind", "cron", "once_at", "every_minutes", "timezone")              # webhook 의 주소(`hook`)는 비밀이다
+_SETUP_TRIGGER = (*away_lists.WHEN, "missed", "dedupe_key")
+_SETUP_ROUTINE = ("id", "name", "kind", "runner", "description", "enabled", "network", "mode", "project_id")
+
+
+def _setup_trigger(trigger: Any) -> dict[str, Any]:
+    out = only(trigger, _SETUP_TRIGGER)
+    if isinstance(trigger, dict):
+        if isinstance(trigger.get("signature"), dict):
+            out["signature"] = only(trigger["signature"], ("header", "encoding", "prefix"))
+        if isinstance(trigger.get("filters"), list):
+            out["filters"] = [only(rule, ("path", "op", "value", "values")) for rule in trigger["filters"] if isinstance(rule, dict)]
+        if isinstance(trigger.get("combine"), dict):
+            out["combine"] = only(trigger["combine"], ("key", "seconds"))
+    return out
+
+
+def _setup_guards(guards: Any) -> dict[str, Any]:
+    out = only(guards, ("max_open_prs", "quota_reserve_pct", "backoff_max_failures", "create_draft_pr", "allowed_paths", "max_followups"))
+    if isinstance(guards, dict) and isinstance(guards.get("scout"), dict):
+        out["scout"] = only(guards["scout"], ("kind",))
+    return out
+
+
+def _setup_routine(row: Any) -> dict[str, Any] | None:
+    """설정 요청 카드의 앞뒤 정의. 카드가 그리는 칸만 남기고 주소의 이름(`hook`), 출처, 상태와 내부 판 번호는 뺀다."""
+    if not isinstance(row, dict):
+        return None
+    out = only(row, _SETUP_ROUTINE)
+    for key, cut in (
+        ("owner", lambda one: only(one, ("agent_id", "team_id"))),
+        ("task", lambda one: only(one, ("template",))),
+        ("trigger", _setup_trigger),
+        ("notify", lambda one: only(one, ("when",))),
+        ("limits", lambda one: only(one, ("daily_runs", "runtime_seconds", "max_calls"))),
+        ("events", lambda one: only(one, ("types", "labels", "cooldown_seconds"))),
+        ("guards", _setup_guards),
+        ("chat", lambda one: only(one, away_lists.CHAT)),
+    ):
+        if isinstance(row.get(key), dict):
+            out[key] = cut(row[key])
+    return out
 
 
 @router.get("/chat-cards/routines/{ident}")
 async def shown_routine(ident: str, request: Request):
-    """대화의 에이전트가 저장한 루틴 하나와 카드가 부르는 이름들. 이 컴퓨터에 없으면 404 다."""
+    """이 컴퓨터의 Routine 하나와 카드가 부르는 이름들. 이 컴퓨터에 없으면 404 다."""
     asked_here(request)
     return await asyncio.to_thread(_shown_routine, ident)
 
 
 def _managed(ident: str) -> dict[str, Any]:
-    row = store.definition(ident) if store.ID.fullmatch(ident) else None
-    if row is None or not authoring.is_managed_routine(row):
-        raise HTTPException(404, "Routine not found")
-    return row
+    return away_lists.managed_routine(ident)
 
 
 def _shown_routine(ident: str) -> dict[str, Any]:
     with read_scope.scope():
-        row = routines_api.agent_view(_managed(ident))
-        owner, status, chat = row.get("owner") or {}, row.get("status") or {}, row.get("chat")
-        agent = roster.get_agent(owner["agent_id"]) if owner.get("agent_id") else None
-        agent = agent and roster.with_harness(agent)
-        team = storage.get_structure(owner["team_id"]) if owner.get("team_id") else None
-        project = next((one for one in projects.list_projects(include_hidden=True) if one.get("project_id") == row["project_id"]), None) if row.get("project_id") else None
-        engine = only((agent or {}).get("engine"), ("model_id",))
+        [row] = agent_authoring.with_who_turned_off([routines_api.agent_view(_managed(ident))])
+        pending = int(row.get("pending_proposals") or 0) + away_lists.pending_setup_count(ident)
+        refs = away_lists.refs([row])
         return {
-            "routine": {
-                **only(row, ("id", "name", "kind", "runner", "description", "enabled", "network", "mode", "project_id", "consent")), "owner": only(owner, ("agent_id", "team_id")),
-                "task": only(row.get("task"), ("template",)), "trigger": only(row.get("trigger"), _WHEN), "notify": only(row.get("notify"), ("when",)),
-                **({"chat": only(chat, ("model", "effort", "permission", "conversation", "worktree"))} if isinstance(chat, dict) else {}),
-                "status": {**only(status, ("active", "next_run", "last_thread", "unavailable")), "active_chat": only(status.get("active_chat"), ("thread_id",)) or None}},
-            "agent": {**only(agent, ("id", "name", "harness_id")), "engine": engine} if agent else None,
-            "team": {"meta": only(team["meta"], ("id", "name"))} if team else None,
-            "project": only(project, ("project_id", "name")) or None,
-            "models": [one for one in models() if one.get("id") == engine.get("model_id")],
+            "routine": away_lists.cut_routine(row, imported=False, pending_requests=pending),
+            "agent": refs["agents"][0] if refs["agents"] else None,
+            "team": refs["teams"][0] if refs["teams"] else None,
+            "project": refs["projects"][0] if refs["projects"] else None,
+            "models": refs["models"],
         }
 
 
@@ -302,8 +314,7 @@ async def turn_routine_on(ident: str, request: Request, body: dict[str, Any] = B
 def _turn_on(ident: str, seen: str, device: ingress.Device) -> bool:
     row = _managed(ident)
     authoring.still_seen(row, seen)
-    let_in(device)
-    authoring.turn(ident, True, seen=seen)
+    authoring.turn(ident, True, seen=seen, recheck=lambda: let_in(device))
     return row.get("enabled") is not True
 
 
@@ -324,6 +335,55 @@ async def run_routine(ident: str, request: Request, body: dict[str, Any] = Body(
         raise routines_api.problem(exc) from None
     audit.record("routine_run", "Routine run from another computer", detail={"routine": ident})
     return only(started, ("status", "reason"))
+
+
+@router.get("/chat-cards/setup-requests/{ident}")
+async def shown_setup_request(ident: str, request: Request):
+    """Routine 설정 요청 하나와 앞뒤 정의가 가리키는 이름들. 앞뒤 정의에는 카드가 그리는 칸만 남긴다."""
+    asked_here(request)
+    picked = setup_requests_api.picked_query(request)
+    return await asyncio.to_thread(_shown_setup_request, ident, picked)
+
+
+def _shown_setup_request(ident: str, picked: dict[str, Any] | None) -> dict[str, Any]:
+    with read_scope.scope():
+        view = setup_requests_api.call(setup_requests.get, ident, picked=picked)
+        rows = [one for one in (view.get("before"), view.get("after")) if isinstance(one, dict)]
+        shown = dict(view)
+        for side in ("before", "after"):
+            if side in shown:
+                shown[side] = _setup_routine(shown[side])
+        return {"request": shown, **away_lists.refs(rows)}
+
+
+@router.post("/chat-cards/setup-requests/{ident}/approve")
+async def approve_setup_request(ident: str, request: Request, body: dict[str, Any] = Body(...)):
+    """사람이 다른 컴퓨터에서 본 Routine 설정 요청을 승인한다. 잠금 안에서 승인을 다시 본 뒤에만 쓴다."""
+    device = asked_here(request)
+    expect(body, {"seen": str, "set?": {"permission?": str, "runtime_seconds?": int}})
+    done = await in_line(_approve_setup_request, ident, body["seen"], body.get("set"), device)
+    audit.record("routine_request_approved", "Routine request approved from another computer", detail={"routine": done["after"]["id"], "request": ident})
+    return {"state": done["state"]}
+
+
+def _approve_setup_request(ident: str, seen: str, picked: dict[str, Any] | None, device: ingress.Device) -> dict[str, Any]:
+    let_in(device)
+    return setup_requests_api.call(setup_requests.approve, ident, seen, picked=picked, recheck=lambda: let_in(device))
+
+
+@router.post("/chat-cards/setup-requests/{ident}/decline")
+async def decline_setup_request(ident: str, request: Request, body: dict[str, Any] | None = Body(None)):
+    """사람이 다른 컴퓨터에서 Routine 설정 요청을 거절한다."""
+    device = asked_here(request)
+    expect({} if body is None else body, {})
+    done = await in_line(_decline_setup_request, ident, device)
+    audit.record("routine_request_declined", "Routine request declined from another computer", detail={"routine": done["after"]["id"], "request": ident})
+    return {"state": done["state"]}
+
+
+def _decline_setup_request(ident: str, device: ingress.Device) -> dict[str, Any]:
+    let_in(device)
+    return setup_requests_api.call(setup_requests.decline, ident, recheck=lambda: let_in(device))
 
 
 # ── 공급자 ────────────────────────────────────────────────────────────────────────────

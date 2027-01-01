@@ -180,7 +180,7 @@ const refuseHarness = Effect.fn("NablaDelegation.refuseHarness")(function* (
   if (harness === undefined) return;
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",
-    message: `${harness.displayName ?? "This agent"} (${instanceId}) does not take delegated work yet. Only the user can ${userOnly}.${next}`,
+    message: `${harness.displayName ?? "This agent"} (${instanceId}) does not take delegated work because it bills the user’s API key. Only the user can ${userOnly}.${next}`,
   });
 });
 
@@ -191,6 +191,7 @@ const refuseHarness = Effect.fn("NablaDelegation.refuseHarness")(function* (
 export const delegationTargetAgent = Effect.fn("NablaDelegation.delegationTargetAgent")(function* (
   instanceId: ProviderInstanceId,
   userOnly = "start it",
+  notDelegatableMessage?: (name: string) => string,
 ): Effect.fn.Return<Option.Option<NablaEngineAgent>, OrchestratorMcpFailure> {
   yield* refuseHarness(instanceId, userOnly);
   if (!isNablaInstanceId(instanceId)) return Option.none();
@@ -214,7 +215,9 @@ export const delegationTargetAgent = Effect.fn("NablaDelegation.delegationTarget
   if (!delegatable) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
-      message: `Agent "${name}" (${instanceId}) does not take delegated work. Only the user can ${userOnly}.`,
+      message:
+        notDelegatableMessage?.(name) ??
+        `Agent "${name}" (${instanceId}) does not take delegated work. Only the user can ${userOnly}.`,
     });
   }
   return agent;
@@ -227,7 +230,11 @@ export const delegationTargetAgent = Effect.fn("NablaDelegation.delegationTarget
 export const delegationTargets = Effect.fn("NablaDelegation.delegationTargets")(function* (
   providers: ReadonlyArray<ServerProvider>,
 ): Effect.fn.Return<
-  ReadonlyArray<{ readonly provider: ServerProvider; readonly own?: ModelSelection }>
+  ReadonlyArray<{
+    readonly provider: ServerProvider;
+    readonly own?: ModelSelection;
+    readonly description?: string;
+  }>
 > {
   const directory = yield* Effect.serviceOption(NablaAgentDirectory.NablaAgentDirectory);
   if (Option.isNone(directory)) return providers.map((provider) => ({ provider }));
@@ -236,7 +243,7 @@ export const delegationTargets = Effect.fn("NablaDelegation.delegationTargets")(
     if (isNablaHarness(provider)) return [];
     if (!isNablaInstanceId(provider.instanceId)) return [{ provider }];
     const agent = findNablaAgent(agents, "instanceId", provider.instanceId);
-    if (agent?.delegatable !== true) return [];
+    if (!agent?.enabled || agent.refusal !== null || !agent.delegatable) return [];
     const allowed = allowedAgentModels(agent, provider.models);
     const scoped =
       allowed.length === 0
@@ -246,7 +253,7 @@ export const delegationTargets = Effect.fn("NablaDelegation.delegationTargets")(
             models: provider.models.filter((model) => isAllowedAgentModel(allowed, model.slug)),
           };
     const own = agentDefaults(agent, scoped);
-    return [own === null ? { provider: scoped } : { provider: scoped, own }];
+    return [{ provider: scoped, description: agent.description, ...(own === null ? {} : { own }) }];
   });
 });
 
@@ -471,10 +478,14 @@ const instancesOf = (
   records: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "providerInstanceId" | "modelSelection">>,
 ) => records.flatMap((record) => [record.providerInstanceId, record.modelSelection.instanceId]);
 
-const refuseUserOnlyAgents = (instanceIds: ReadonlyArray<ProviderInstanceId>, userOnly: string) =>
+const refuseUserOnlyAgents = (
+  instanceIds: ReadonlyArray<ProviderInstanceId>,
+  userOnly: string,
+  notDelegatableMessage?: (name: string) => string,
+) =>
   Effect.forEach(
     new Set(instanceIds),
-    (instanceId) => delegationTargetAgent(instanceId, userOnly),
+    (instanceId) => delegationTargetAgent(instanceId, userOnly, notDelegatableMessage),
     {
       discard: true,
     },
@@ -554,7 +565,7 @@ export const mergeBackTarget = Effect.fn("NablaDelegation.mergeBackTarget")(func
 });
 
 /**
- * A scheduled task delivers as whoever made it, so MCP callers may not change or run one that
+ * A scheduled task delivers as whoever made it, so agents may not create, change or run one that
  * reaches an agent that does not take delegated work: by its stored selection, which seeds the
  * threads it launches, by its bound thread, or by `rebound`, the thread an update would bind.
  * Nor one bound, or to be bound, to a delegated task's thread, whatever agent that thread runs.
@@ -562,6 +573,7 @@ export const mergeBackTarget = Effect.fn("NablaDelegation.mergeBackTarget")(func
 export const scheduledTaskTarget = Effect.fn("NablaDelegation.scheduledTaskTarget")(function* (
   task: Pick<ScheduledTask, "modelSelection" | "threadId">,
   rebound: ThreadId | null = task.threadId,
+  operation: "create" | "changeOrRun" = "changeOrRun",
 ) {
   if (!(yield* nablaComposition)) return;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -576,8 +588,31 @@ export const scheduledTaskTarget = Effect.fn("NablaDelegation.scheduledTaskTarge
   );
   yield* refuseUserOnlyAgents(
     [task.modelSelection.instanceId, ...instancesOf(shells.filter((shell) => shell !== null))],
-    "change or run a scheduled task that reaches it",
+    operation === "create"
+      ? "schedule work for it"
+      : "change or run a scheduled task that reaches it",
+    operation === "create"
+      ? (name) =>
+          `Nothing was scheduled. "${name}" requires a person to start it. Choose another agent.`
+      : undefined,
   );
+});
+
+/**
+ * Only an in-thread caller schedules the parent agent. External clients use the project default.
+ */
+export const scheduledTaskCreation = Effect.fn("NablaDelegation.scheduledTaskCreation")(function* (
+  parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
+  bindToCurrentThread: boolean,
+) {
+  if (parent === undefined) return null;
+  const threadId = bindToCurrentThread ? parent.thread.id : null;
+  yield* scheduledTaskTarget(
+    { modelSelection: parent.thread.modelSelection, threadId },
+    threadId,
+    "create",
+  );
+  return threadId;
 });
 
 /**

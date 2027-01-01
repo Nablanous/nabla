@@ -379,6 +379,26 @@ def test_the_rows_chat_reads_know_every_model_the_cli_names(monkeypatch):
     assert rows[2] == {"id": "mine", "interface": "api"} and [codex, claude] == held
 
 
+def test_grok_beta_needs_the_current_list_even_if_an_old_cache_names_it(tmp_path, monkeypatch):
+    name = "grok-5-beta"
+    cache = _write_cache(tmp_path / "models_cache.json", {"models": {
+        name: {"info": {"name": "Old label", "reasoning_efforts": [{"value": "high"}]}},
+        "grok-other": {"info": {"name": "Other"}},
+    }})
+    monkeypatch.setattr(model_discovery, "_grok_cache_paths", lambda: [cache])
+    base = [row for row in load_models() if row["id"] in ("grok-cli", "grok-acp")]
+    assert len(base) == 2
+    model_discovery.note_grok_models(f"  - {name}")
+    for row in apply_discovery(base):
+        assert row["submodel_labels"][name] == "Grok 5 Beta"
+        assert row["submodel_efforts"][name] == ["low", "medium", "high", "max"]
+    model_discovery.note_grok_models("  * grok-4.7 (default)")
+    for row in apply_discovery(base):
+        assert name not in row["submodels"] and name not in row["catalog"]["combos"]
+        assert name not in row["submodel_labels"] and name not in row["submodel_efforts"]
+        assert row["submodel_labels"]["grok-other"] == "Other"
+
+
 def test_apply_discovery_fallback_when_none(monkeypatch):
     # conftest 기본 상태 = 발견 전부 실패(None) → entry 완전 동일(registry 폴백)
     codex, claude = _registry_like_entries()

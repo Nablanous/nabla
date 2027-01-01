@@ -1084,7 +1084,12 @@ def test_routine_run_notice_per_reason(tmp_path):
         ({"status": "skipped", "reason": "not_due"}, note("Skipped", "err")),
         ({"status": "skipped", "reason": "constructor"}, note("Skipped", "err")),
         ({"status": "skipped"}, note("Skipped", "err")),
-        (None, note("Started", "mut")), ({}, note("Started", "mut")), ("x", note("Started", "mut")),
+        # 시작을 확인하지 못한 답이 성공으로 보이면 안 된다. D921의 거절은 누를 수 있는 컴퓨터를 알린다.
+        ({"status": "failed", "reason": "decision_denied"}, note("Use Run now on the computer where this routine runs.", "err")),
+        ({"status": "waiting"}, note("Waiting for a decision", "err")),
+        ({"status": "failed", "reason": "unknown"}, note("The routine didn't start", "err")),
+        (None, note("Couldn't confirm the start", "err")), ({}, note("Couldn't confirm the start", "err")),
+        ("x", note("Couldn't confirm the start", "err")),
     ]
     got = _rt(tmp_path, *(("runNotice", [response]) for response, _ in cases))
     for (response, want), have in zip(cases, got):
@@ -1258,7 +1263,7 @@ def test_routine_functions_never_throw_on_junk(tmp_path):
     want = [{"kind": "unassigned", "id": None, "name": "Unassigned", "inferred": False}, {"source": "", "label": "Unknown"},
             {"toggle": False, "run": False, "routineId": None, "reason": "Read-only source"}, {"on": None, "label": "—"},
             {"label": "—", "at": None, "runId": None}, {"label": "Unknown", "timezone": None}, "—", "", "—",
-            {"text": "Started", "tone": "mut", "runId": None, "threadId": None}, empty_options, [], True, ""]
+            {"text": "Couldn't confirm the start", "tone": "err", "runId": None, "threadId": None}, empty_options, [], True, ""]
     assert got == want * len(junk)
 
 

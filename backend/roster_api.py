@@ -63,7 +63,7 @@ def _public_usage_limit(ul: Optional[dict[str, Any]]) -> Optional[dict[str, Any]
 
 def _agent_usage_limit(doc: dict[str, Any], *, cmd: Optional[str], email: Optional[str]) -> Optional[dict[str, Any]]:
     """Classify if this agent is currently in a usage-limited state from probe, routine backoff, or latest run."""
-    from backend.usage_limit import classify_usage_limit
+    from backend.usage_limit import classify_usage_limit, recorded_time
 
     agent_id = str(doc.get("id") or "")
     provider_hint = cmd or (doc.get("engine") or {}).get("model_id") or agent_id
@@ -72,7 +72,9 @@ def _agent_usage_limit(doc: dict[str, Any], *, cmd: Optional[str], email: Option
 
     if isinstance(last_probe, dict):
         if last_probe.get("ok") is False:
-            ul = classify_usage_limit(last_probe, email=email, provider=provider_hint)
+            ul = classify_usage_limit(
+                last_probe, email=email, provider=provider_hint, now=recorded_time(last_probe.get("at")),
+            )
             if ul is not None:
                 return _public_usage_limit(ul)
         elif last_probe.get("ok") is True and isinstance(last_probe.get("at"), str):
@@ -123,7 +125,10 @@ def _agent_usage_limit(doc: dict[str, Any], *, cmd: Optional[str], email: Option
                     and (st.get("last_error") or st.get("error"))
                 )
             ):
-                ul = classify_usage_limit(st, email=email, provider=provider_hint or "hermes")
+                ul = classify_usage_limit(
+                    st, email=email, provider=provider_hint or "hermes",
+                    now=recorded_time(completion.get("at")) or recorded_time(st.get("last_run_at")),
+                )
                 if ul is not None:
                     return _public_usage_limit(ul)
     except Exception:
@@ -184,11 +189,14 @@ def _agent_status(doc: dict[str, Any], *, fresh: bool, cached_only: bool) -> dic
 def _refill(doc: dict[str, Any]) -> None:
     """이 편 자신의 로그인 확인(공식 상태 명령이나 선언 프로브 하나)을 돌려 캐시를 채우고 계정 중복을 정리한다. 뒤 계산(`_refresh_status`)의 몫이다. 모델 목록을 읽지
     않는다 - 그 목록은 다른 CLI 의 확인까지 기다려, 하나가 느리면 모든 편의 답이 함께 늦었다(D864)."""
-    from backend import usage
+    from backend import availability, usage
 
     with read_scope.scope():
         snap = agent_status_mod.snapshot(doc, purpose="preflight")
         email = usage.agent_identity(doc).get("email")
+    # 뒤 확인이 끝나면 다음 표시 읽기가 15초 표시 캐시를 기다리지 않고 새 답을 바로 본다(D927)
+    with availability._probe_locks_guard:
+        availability._display_cache.clear()
     _settle_account(doc, {}, snap, email, fresh=False, cached_only=False)
 
 
@@ -250,6 +258,29 @@ def _described(doc: dict[str, Any], *, fresh: bool, cached_only: bool,
     return out, snap, ident.get("email")
 
 
+def _cached_duplicate_outcome(doc: dict[str, Any], account_store: Any) -> Optional[dict[str, Any]]:
+    """캐시된 화면 읽기에서 중복 영수증을 찾는다 - `.identity` 폴더에 파일이 없으면 편마다 폴더 검증을 되풀이하지 않는다(D927)."""
+    aid = doc.get("id")
+    recent = account_store.recent_duplicate_outcome(aid)
+    if recent is not None:
+        return recent
+
+    def _has_identity_files() -> bool:
+        if account_store._REJECTED_FALLBACK:
+            return True
+        folder = account_store.directory() / ".identity"
+        try:
+            return any(p.name.endswith(".json") for p in folder.iterdir())
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
+    if not read_scope.once(("roster_api.has_identity_files", str(storage.root())), _has_identity_files):
+        return None
+    return account_store.recovered_duplicate_outcome(doc)
+
+
 def _settle_account(doc: dict[str, Any], out: dict[str, Any], snap: agent_status_mod.AgentStatus, email: Optional[str],
                     *, fresh: bool, cached_only: bool) -> None:
     """계정 고유성을 칸에 얹는다. 화면 읽기가 아니면 확인된 중복 등록을 여기서 정리한다 - 등록이 바뀔 수 있어 앞에서 읽어 둔 것을 쓰지 않는다."""
@@ -273,7 +304,7 @@ def _settle_account(doc: dict[str, Any], out: dict[str, Any], snap: agent_status
 
     if snap.logged_in is True:
         if cached_only:
-            recent = account_store.duplicate_outcome(doc) if isinstance(aid, str) else None
+            recent = _cached_duplicate_outcome(doc, account_store) if isinstance(aid, str) else None
             if recent is not None:
                 show_duplicate(recent)
             else:
@@ -309,7 +340,7 @@ def _settle_account(doc: dict[str, Any], out: dict[str, Any], snap: agent_status
     elif isinstance(aid, str):
         if not cached_only:
             account_store.retry_rejected_receipts(doc)
-        recent = account_store.duplicate_outcome(doc)
+        recent = _cached_duplicate_outcome(doc, account_store) if cached_only else account_store.duplicate_outcome(doc)
         if recent is not None:
             show_duplicate(recent)
         elif snap.logged_in is None and account_store.is_pending_signin(aid):
@@ -482,6 +513,89 @@ def roster_agent_models(agent_id: str):
         raise HTTPException(404, "Agent not found")
 
 
+_BULK_STATUS_MAX_IDS = 200
+
+
+def _duplicate_removed_status(agent_id: str) -> Optional[dict[str, Any]]:
+    from backend.accounts import store as account_store
+
+    recent = account_store.recent_duplicate_outcome(agent_id)
+    if recent is None:
+        return None
+    return {
+        "id": agent_id,
+        "installed": True,
+        "logged_in": False,
+        "duplicate_of": recent["duplicate_of"],
+        "duplicate_removed": recent["removed"],
+        **({"duplicate_disabled": True} if recent.get("disabled") else {}),
+        **({"cleanup_pending": True} if recent.get("cleanup_pending") else {}),
+        **({"duplicate_removal_failed": True} if recent.get("removal_failed") else {}),
+    }
+
+
+def _bulk_status_one(doc: dict[str, Any], *, cached_only: bool, opened: bool) -> dict[str, Any]:
+    """한 편의 화면 상태를 기다리지 않고 캐시로 읽는다(D927) - 단건 라우트와 같은 모양, 같은 규칙."""
+    if cached_only and not opened:
+        return _cached_status(doc, _status_refresh.get(str(doc.get("id") or "")), _first_answer_missing(doc))
+    missing, ref = _status_due(doc, opened=opened)
+    return _cached_status(doc, ref, missing)
+
+
+@router.get("/registry/roster/statuses")
+async def roster_agent_statuses(ids: str = "", cached_only: bool = False, opened: bool = False):
+    """에이전트 여럿의 화면 상태를 한 번에 읽는다(D927).
+
+    첫 답을 기다리지 않는다(`checking: true`, `logged_in: null`). 비-HTTP 편은 모두 `_screen_reads` 한 차례와
+    `read_scope` 하나를 나누어 모델 목록 · 최근 실행 · 로스터를 한 번만 읽는다. 한 편이 깨져도 `failed` 에
+    이름만 남고 나머지는 그대로 답한다. `fresh` 는 받지 않고, 한 번에 최대 `_BULK_STATUS_MAX_IDS` 편까지다."""
+    raw_ids = [part.strip() for part in (ids or "").split(",") if part.strip()]
+    if len(raw_ids) > _BULK_STATUS_MAX_IDS:
+        raise HTTPException(400, f"At most {_BULK_STATUS_MAX_IDS} agent ids per request")
+    unique_ids = list(dict.fromkeys(raw_ids))
+    if not unique_ids:
+        return {"statuses": {}, "missing": [], "failed": []}
+
+    def read_non_http() -> tuple[dict[str, dict[str, Any]], list[str], list[str], list[tuple[str, dict[str, Any]]]]:
+        statuses: dict[str, dict[str, Any]] = {}
+        missing: list[str] = []
+        failed: list[str] = []
+        http_docs: list[tuple[str, dict[str, Any]]] = []
+        with read_scope.scope():
+            for aid in unique_ids:              # 물은 편의 문서만 읽는다 - 목록을 먼저 읽으면 묻지 않은 계정의 등록 문서까지 열린다
+                try:
+                    doc = roster.agent_in_scope(aid)
+                    if doc is None:
+                        dup = _duplicate_removed_status(aid)
+                        if dup is not None:
+                            statuses[aid] = dup
+                        else:
+                            missing.append(aid)
+                        continue
+                    if doc.get("runtime") in roster.HTTP_RUNTIMES:
+                        http_docs.append((aid, doc))
+                        continue
+                    statuses[aid] = _bulk_status_one(doc, cached_only=cached_only, opened=opened)
+                except Exception:  # noqa: BLE001 — 한 편이 깨져도 나머지 편을 망치지 않는다
+                    failed.append(aid)
+        return statuses, missing, failed, http_docs
+
+    statuses, missing, failed, http_docs = await _screen_reads.run(read_non_http)
+    if http_docs:
+        async def _read_http(aid: str, doc: dict[str, Any]) -> tuple[str, Optional[dict[str, Any]], bool]:
+            try:
+                return aid, await asyncio.to_thread(_bulk_status_one, doc, cached_only=cached_only, opened=opened), True
+            except Exception:  # noqa: BLE001 — HTTP 편 하나가 실패해도 나머지는 살린다
+                return aid, None, False
+
+        for aid, status, ok in await asyncio.gather(*(_read_http(aid, doc) for aid, doc in http_docs)):
+            if ok and status is not None:
+                statuses[aid] = status
+            else:
+                failed.append(aid)
+    return {"statuses": statuses, "missing": missing, "failed": failed}
+
+
 @router.get("/registry/roster/{agent_id}/status")
 async def roster_agent_status(agent_id: str, fresh: bool = False, cached_only: bool = False, opened: bool = False):
     # 경로는 그대로다 — `fresh` 는 쿼리 매개변수라 라우트 골든이 안 바뀐다(S7). `opened` 는 사람이 화면을 열거나 창으로 돌아와서 한 읽기다(화면의 1분 읽기가 아니다, D864).
@@ -490,16 +604,9 @@ async def roster_agent_status(agent_id: str, fresh: bool = False, cached_only: b
     # 스레드풀 자리를 쥐지 않는다(차가운 편 수십 개가 다른 동기 라우트를 굶기지 않게) - 파일 읽기 · 계산은 화면 읽기의 줄(`_screen_reads`)이 이어서 한다.
     doc = await _screen_reads.run(lambda: roster.get_agent(agent_id))
     if doc is None:
-        from backend.accounts import store as account_store
-
-        recent = account_store.recent_duplicate_outcome(agent_id)
-        if recent is not None:
-            return {"id": agent_id, "installed": True, "logged_in": False,
-                    "duplicate_of": recent["duplicate_of"],
-                    "duplicate_removed": recent["removed"],
-                    **({"duplicate_disabled": True} if recent.get("disabled") else {}),
-                    **({"cleanup_pending": True} if recent.get("cleanup_pending") else {}),
-                    **({"duplicate_removal_failed": True} if recent.get("removal_failed") else {})}
+        dup = _duplicate_removed_status(agent_id)
+        if dup is not None:
+            return dup
         raise HTTPException(404, "Agent not found")
     # 설치 표의 다시 읽기는 화면용 캐시만 읽고 뒤에서 채우는 작업도 시작하지 않는다. 이미 도는 확인이 있으면 그렇다고 말해, 화면이 그 답을 이어 읽는다. 사람이 창으로 돌아온
     # 읽기(`opened`)만 확인을 깨운다 - 터미널에서 로그인하고 돌아온 때다(D864).
@@ -652,6 +759,15 @@ def _refresh_status(doc: dict[str, Any], *, urgent: bool, every: float = _STATUS
     return ref
 
 
+def _probe_command(doc: dict[str, Any], merged: dict[str, Any]) -> Optional[str]:
+    """선언 프로브의 실행 명령 이름 — `storage.list_models` 를 부르지 않고 `engine.command` 와 표시용 `merged` 에서만 읽는다(D927)."""
+    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+    for raw in (engine.get("command"), merged.get("command")):
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return None
+
+
 def _first_answer_missing(doc: dict[str, Any]) -> bool:
     """이 편의 캐시에 아직 쓸 만한 답이 없는가 - 물어야 할 공식 상태(Claude Code · Codex, `_official_asks`)의 답이 없거나 `_OFFICIAL_MAX_STALE` 를 넘겼다,
     선언된 인증 프로브의 답이 없거나 표시 상한을 넘겼다, WSL 검사가 한 번도 안 돌았다. 낡았지만 상한 안의 답은 거짓이다(그 값을 내고 뒤에서 다시 잰다).
@@ -670,6 +786,9 @@ def _first_answer_missing(doc: dict[str, Any]) -> bool:
     merged = _probe_entry(doc)
     if availability._probe_decl(merged) is None:
         return False
+    cmd = _probe_command(doc, merged)
+    if not cmd or not harness_catalog.installed_path(cmd):
+        return False                                   # 깔리지 않은 CLI 는 프로브를 띄울 수 없어 첫 답을 기다리지 않는다(D927)
     answer = availability.cached_probe_answer(merged)
     return answer is None or answer[0] >= availability._AUTH_PROBE_MAX_STALE
 
@@ -730,6 +849,59 @@ async def screen_status_async(doc: dict[str, Any], *, wait: float = 0.0, opened:
             return _cached_status(doc, ref, missing)
 
     return await _screen_read(doc, read)
+
+
+def warm_display_checks(docs: Optional[list[dict[str, Any]]] = None) -> frozenset[str]:
+    """표시용 화면 읽기가 식거나 빈 로그인 · WSL 확인을 보았을 때 뒤 확인을 대상마다 한 번씩만 깨운다(D927).
+
+    호출자 스레드를 기다리게 하지 않는다. 이미 깬 선언 프로브의 공유 열쇠를 돌려주어
+    모델 목록(`registry_models`)이 같은 명령을 두 번 띄우지 않게 한다."""
+    from backend import agent_catalog, availability
+    from backend.accounts import identity as account_identity
+
+    items = roster.list_agents() if docs is None else docs
+    seen_official: set[tuple[str, Optional[str]]] = set()
+    seen_probes: set[str] = set()
+    warmed_wsl = False
+    for doc in items:
+        if not isinstance(doc, dict) or doc.get("enabled") is False or doc.get("runtime") in roster.HTTP_RUNTIMES:
+            continue
+        if (doc.get("engine") or {}).get("wsl_distro"):
+            if not warmed_wsl and agent_catalog.cached_detections() is None:
+                warmed_wsl = True
+                _refresh_status(doc, urgent=True)
+            continue
+        if agent_status_mod.official_asks(doc):
+            target = account_identity.target(doc, include_cursor=True)
+            if target is not None and target not in seen_official:
+                seen_official.add(target)
+                cached = account_identity.for_agent(doc, cached_only=True)
+                stale = (
+                    cached is None
+                    or agent_status_mod._official_age(cached) >= account_identity._ttl(target[0], cached)
+                )
+                if stale:
+                    _refresh_status(
+                        doc,
+                        urgent=agent_status_mod.official_due(doc) or agent_status_mod.official_view(doc)[0] != "ok",
+                    )
+            continue
+        merged = _probe_entry(doc)
+        decl = availability._probe_decl(merged)
+        if decl is None:
+            continue
+        cmd = _probe_command(doc, merged)
+        if not cmd or not harness_catalog.installed_path(cmd):
+            continue
+        shared = availability._shared_key(*decl)
+        if shared in seen_probes:
+            continue
+        seen_probes.add(shared)
+        answer = availability.cached_probe_answer(merged)
+        ttl = availability._AUTH_PROBE_LATE_TTL if shared in availability._probe_late else availability._AUTH_PROBE_TTL
+        if answer is None or answer[0] >= ttl:
+            _refresh_status(doc, urgent=answer is None or answer[0] >= availability._AUTH_PROBE_MAX_STALE)
+    return frozenset(seen_probes)
 
 
 @router.put("/registry/roster/{agent_id}/yolo")

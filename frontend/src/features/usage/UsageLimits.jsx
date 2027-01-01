@@ -4,8 +4,11 @@ import AgentAvatar from '../../components/AgentAvatar.jsx'
 import { SkeletonLines } from '../../components/Skeleton.jsx'
 import { UsageBar } from '../../components/UsageParts.jsx'
 import { ErrorState } from '../../components/ui/index.js'
-import { formatResetDuration, isExhausted, percentText, PROBLEM_LABEL, resetMs, severityOf, spendText, UNKNOWN_TEXT } from '../../lib/usageBar.js'
+import { formatResetDuration, isExhausted, percentText, PROBLEM_HINT, PROBLEM_LABEL, resetMs, severityOf, spendText, UNKNOWN_TEXT } from '../../lib/usageBar.js'
 import { ageText, limitTone } from './usageModel.js'
+
+const HINT_BY_LABEL = Object.fromEntries(Object.entries(PROBLEM_LABEL).map(([k, label]) => [label, PROBLEM_HINT[k]]))
+const WARN_LABELS = new Set([PROBLEM_LABEL['plan-inactive'], PROBLEM_LABEL.refused, PROBLEM_LABEL['limit-reached']])
 
 const COLUMNS = 'grid items-center gap-x-2.5 gap-y-1.5 text-xs grid-cols-[minmax(6.5rem,max-content)_minmax(1.5rem,1fr)_2.25rem_6.5rem] max-sm:grid-cols-[5.5rem_minmax(1.5rem,1fr)_2.25rem_3.25rem]'
 
@@ -62,7 +65,8 @@ function Account({ row, now }) {
         ) : row.expired ? (
           <span data-testid={`usage-popover-unknown-${row.id}`} className="ml-auto shrink-0 text-lg font-medium text-dim" title={row.state.label}>{UNKNOWN_TEXT}</span>
         ) : (
-          <span className={`ml-auto shrink-0 text-xs ${['empty', 'waiting'].includes(row.state.kind) ? 'text-dim' : row.state.label === PROBLEM_LABEL.unavailable ? 'text-err' : 'text-ink'}`}>
+          <span className={`ml-auto shrink-0 text-xs ${['empty', 'waiting'].includes(row.state.kind) ? 'text-dim' : row.state.label === PROBLEM_LABEL.unavailable ? 'text-err' : WARN_LABELS.has(row.state.label) ? 'font-medium text-warn' : 'text-ink'}`}
+            title={HINT_BY_LABEL[row.state.label] || undefined}>
             {row.state.label}
           </span>
         )}

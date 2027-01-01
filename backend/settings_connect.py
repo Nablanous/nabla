@@ -141,11 +141,11 @@ def _clean_value(value: Any) -> str:
 
 
 def _slot(name: Any) -> dict[str, Any]:
-    """열쇠 구멍(`api_keys.slots()`) 하나 — 키 이름으로 쓸 수 없거나 구멍이 아니면 404 `NOT_A_SLOT`."""
+    """키링 칸 하나. 키 이름으로 쓸 수 없거나 칸이 없으면 404 `NOT_A_SLOT`."""
     from backend import api_keys, credentials
 
     if isinstance(name, str) and credentials.is_env_name(name):
-        for slot in api_keys.slots():
+        for slot in api_keys.secure_slots():
             if slot.get("env") == name:
                 return slot
     raise ConnectError(NOT_A_SLOT, 404)

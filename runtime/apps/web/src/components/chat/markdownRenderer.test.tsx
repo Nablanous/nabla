@@ -1,6 +1,8 @@
 import {
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS,
+  CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
+  CHAT_USER_MARKDOWN_REMARK_PLUGINS,
 } from "@nabla-engine/shared/markdownPipeline";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
@@ -18,6 +20,31 @@ describe("createMarkdownRenderer", () => {
     rehypePlugins: CHAT_MARKDOWN_REHYPE_PLUGINS,
     components: {},
     urlTransform,
+  });
+
+  it.each([
+    ["document", CHAT_MARKDOWN_REMARK_PLUGINS],
+    ["reply", CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
+    ["user", [...CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS, ...CHAT_USER_MARKDOWN_REMARK_PLUGINS]],
+  ] as const)("closes emphasis before Korean particles in a %s", (_, remarkPlugins) => {
+    const renderMessage = createMarkdownRenderer({
+      remarkPlugins: [...remarkPlugins],
+      rehypePlugins: CHAT_MARKDOWN_REHYPE_PLUGINS,
+      components: {},
+      urlTransform,
+    });
+    const html = (text: string) => renderToStaticMarkup(renderMessage(text));
+    expect(html('**"네가 해"**라고만 하세요')).toBe(
+      "<p><strong>&quot;네가 해&quot;</strong>라고만 하세요</p>",
+    );
+    expect(html("**“네가 해”**라고만")).toContain("<strong>“네가 해”</strong>라고만");
+    expect(html("**저장(Save)**을 누르세요")).toContain("<strong>저장(Save)</strong>을");
+    expect(html("**끝났습니다.**라고 나옵니다")).toContain("<strong>끝났습니다.</strong>라고");
+    expect(html("**`코드`**를 봅니다")).toMatch(/<strong><code[^>]*>코드<\/code><\/strong>를/);
+    expect(html("**[링크](https://a.b)**를")).toContain("링크</a></strong>를");
+    expect(html('*"기울임"*은')).toContain("<em>&quot;기울임&quot;</em>은");
+    expect(html("**Save.**then")).toBe("<p>**Save.**then</p>");
+    expect(html("`**저장(Save)**을`")).toContain("**저장(Save)**을</code>");
   });
 
   it.each([

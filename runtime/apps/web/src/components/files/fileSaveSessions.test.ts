@@ -40,6 +40,7 @@ function setup() {
     confirm,
     readUnsaved: () => state.unsaved,
     showSaveError,
+    showClosedConflict: vi.fn(),
     clearSaveError,
   });
   const writes = () => persist.mock.calls.map(([written, contents]) => [written, contents]);

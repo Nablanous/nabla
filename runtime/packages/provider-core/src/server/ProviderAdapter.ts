@@ -242,6 +242,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     runOrdinal: PositiveInt,
     status: Schema.Literals(["completed", "interrupted", "cancelled"]),
     failure: Schema.Null,
+    /** Nabla: the person's instance on which the agent's session completed its turn. */
+    accountInstanceId: Schema.optional(ProviderInstanceId),
     reason: Schema.optional(Schema.String),
     threadDisposition: Schema.Literals(["reusable", "broken"]),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
@@ -260,6 +262,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     threadDisposition: Schema.Literals(["reusable", "broken"]),
     /** Child turns outlive root failure and report their own terminals; otherwise open children settle. */
     childTurnsContinue: Schema.optional(Schema.Literal(true)),
+    /** Nabla: the CLI named the reason itself: it has no record of the conversation to resume. */
+    conversationMissing: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),
 ]);
@@ -612,6 +616,8 @@ export interface ProviderAdapterV2TurnInput {
   readonly providerTurnOrdinal: number;
   readonly restartContinuationOfRunId?: RunId;
   readonly resume?: true;
+  /** The message that resumed the turn. `message` is then an empty stand-in that names no one. */
+  readonly resumedBy?: ProviderAdapterV2TurnMessage;
   readonly attemptId: RunAttemptId;
   readonly rootNodeId: NodeId;
   readonly providerThread: OrchestrationV2ProviderThread;

@@ -22,11 +22,13 @@ const DIGEST = routine('morning-digest', 'Morning digest')
 const REVIEW = routine('release-review', 'Release review', { owner: { agent_id: 'codex' }, enabled: true })
 const IMPORTED = routine('imported', 'Hermes daily', { runner: undefined, owner: { agent_id: 'hermes' },
   source: { job_id: 'daily', profile: 'work', paused_by_nabla: false }, run: { profile: 'work' } })
-const listPath = (url) => url.pathname === '/api/automations/routines'
+// Inbox 의 물음 조회는 같은 경로를 쓰지만 루틴 목록을 읽는 주기에 들지 않는다.
+const listPath = (url) => url.pathname === '/api/automations/routines' && !url.searchParams.has('decisions')
 
 async function fixtures(page, routines = [DIGEST], imported = [], agents = { roster: ROSTER }) {
   const state = { routines: structuredClone(routines), imported: structuredClone(imported) }
   await stubAgentsTab(page, agents)
+  await page.route('**/api/automations/routines?decisions=pending', route => route.fulfill({ json: { questions: [] } }))
   await page.route(listPath, (route) => route.fulfill({ json: { routines: state.routines } }))
   await page.route('**/api/hermes-import/status', (route) => route.fulfill({ json: { routines: state.imported } }))
   return state

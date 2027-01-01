@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Stream from "effect/Stream";
 
+import { withoutEndedSideWakes } from "../nabla/sideWakes.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
@@ -88,7 +89,7 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
-        const latestRun = records.runs
+        const latestRun = withoutEndedSideWakes(records.runs)
           .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
           .reduce<(typeof records.runs)[number] | undefined>(
             (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),

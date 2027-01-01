@@ -29,6 +29,7 @@ import { useEscape } from '../../lib/useEscape.js'
 import { extensionSlot } from '../../lib/extensions.js'
 import { useFeature } from '../../lib/features.js'
 import { useKeepAwake } from '../../lib/keepAwake.js'
+import { lastSeen } from '../../lib/lastSeen.js'
 import { lazyComponent } from '../../lib/lazyComponent.jsx'
 import { Shown } from '../../lib/paneShown.js'
 import { KeepAwakeSettings } from '../app/KeepAwake.jsx'
@@ -41,14 +42,25 @@ import QuickWindowRow from '../../features/quick-window/QuickWindowRow.jsx'
 const SECTION_LOADING = <div className="space-y-3 py-2" data-testid="settings-section-loading"><Skeleton className="h-20 w-full rounded-xl" /></div>
 const lazySection = (load, opts = {}) => lazyComponent(load, { fallback: SECTION_LOADING, ...opts })
 
+const loadPrivacySection = () => import('./PrivacySection.jsx')
+const loadNotificationChannels = () => import('../NotificationChannels.jsx')
+const loadMemory = () => import('../../tabs/Memory.jsx')
+const loadMemoryAutomation = () => import('../../features/memory/MemoryAutomation.jsx')
+const loadSettingsParts = () => import('./SettingsParts.jsx')
+
+/** 한가한 시간에 Settings › Memory · Notifications · Privacy 코드만 미리 읽어 둔다(D927) */
+export function preloadSettingsChunks() {
+  return [loadMemory, loadMemoryAutomation, loadSettingsParts, loadNotificationChannels, loadPrivacySection]
+}
+
 const ConnectApps = lazySection(() => import('../../features/connect-apps/ConnectApps.jsx'))
 const ApprovalSettings = lazySection(() => import('../ApprovalSettings.jsx'))
 const SpendSettings = lazySection(() => import('../SpendSettings.jsx'))
-const PrivacySection = lazySection(() => import('./PrivacySection.jsx'))
+const PrivacySection = lazySection(loadPrivacySection)
 const NewReport = lazySection(() => import('./ReportDialog.jsx'))
-const NotificationChannels = lazySection(() => import('../NotificationChannels.jsx'))
-const Memory = lazySection(() => import('../../tabs/Memory.jsx'))
-const MemoryAutomation = lazySection(() => import('../../features/memory/MemoryAutomation.jsx'))
+const NotificationChannels = lazySection(loadNotificationChannels)
+const Memory = lazySection(loadMemory)
+const MemoryAutomation = lazySection(loadMemoryAutomation)
 const ConnectionKeys = lazySection(() => import('../../features/connections/ConnectionKeys.jsx'))
 const BrowserSettings = lazySection(() => import('../../features/browser/BrowserSettings.jsx'))
 const AgentIdentities = lazySection(() => import('../../features/agent-hub/AgentIdentities.jsx'))
@@ -57,7 +69,6 @@ const WakeSettings = lazySection(() => import('../../features/wake/WakeSettings.
 const ConnectSettings = lazySection(() => import('../../features/agent-hub/connect/ConnectSettings.jsx'))
 const RuntimePage = lazySection(() => import('../../features/chat/RuntimePage.jsx'))
 const ConnectSection = lazySection(() => import('./ConnectSection.jsx'))
-const loadSettingsParts = () => import('./SettingsParts.jsx')
 const Appearance = lazySection(loadSettingsParts, { pick: (m) => m.Appearance })
 const AgentNotes = lazySection(loadSettingsParts, { pick: (m) => m.AgentNotes })
 const MemoryEmbeddingSettings = lazySection(loadSettingsParts, { pick: (m) => m.MemoryEmbeddingSettings })
@@ -234,9 +245,9 @@ function AccountSection({ member, role }) {
 }
 
 // 절 안의 여러 비동기 묶음이 첫 읽기를 끝낼 때까지 한꺼번에 감췄다가 한 번에 보인다 - 위 묶음이 늦게 서며 아래 단추를 밀지 않게 한다.
-// 묶음은 모두 `hidden` 아래에 마운트되어 병렬로 읽으므로 추가 호출이나 직렬 지연을 만들지 않는다. 묶음 하나가 답하지 않아도 절은 선다(`useHold`).
-function useSectionReady(needed) {
-  const [done, setDone] = useState(() => new Set())
+// 이미 `lastSeen` 에 답이 있는 묶음은 첫 렌더부터 완료로 세어 다시 열 때 뼈대 없이 곧바로 선다(D927).
+function useSectionReady(needed, initialDone = []) {
+  const [done, setDone] = useState(() => new Set(initialDone))
   const mark = useCallback((key) => {
     setDone((prev) => (prev.has(key) ? prev : new Set([...prev, key])))
   }, [])
@@ -244,7 +255,7 @@ function useSectionReady(needed) {
 }
 
 function NotificationsSection({ engine, frame }) {
-  const [ready, mark] = useSectionReady(['channels'])
+  const [ready, mark] = useSectionReady(['channels'], lastSeen.has('settings:notifications') ? ['channels'] : [])
   return (
     <>
       {!ready && SECTION_LOADING}
@@ -287,7 +298,14 @@ function MemorySection({ account, member, active, onClose, TeamMemory }) {
     !account && !member && 'notes',
     TeamMemory && 'team',
   ].filter(Boolean)
-  const [ready, mark] = useSectionReady(needed)
+  const initialDone = [
+    lastSeen.has('settings:memory-status') && lastSeen.has('settings:memory-settings') && 'memory',
+    lastSeen.has('settings:memory-embeddings') && 'embeddings',
+    lastSeen.has('settings:memory-settings') && 'automation',
+    lastSeen.has('settings:memory-core-blocks') && 'notes',
+    lastSeen.has('settings:team-memory-scopes') && 'team',
+  ].filter(Boolean)
+  const [ready, mark] = useSectionReady(needed, initialDone)
   return (
     <section id="settings-memory" data-testid="settings-memory" className="space-y-5">
       {!ready && SECTION_LOADING}

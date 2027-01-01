@@ -37,6 +37,7 @@ import { collectStreamAsString } from "@nabla-engine/provider-core/server/snapsh
 import * as NetService from "@nabla-engine/shared/Net";
 import { AgentScope } from "@nabla-engine/shared/AgentScope";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
+import { lowerAgentProcessPriority } from "@nabla-engine/shared/nablaProcessPriority";
 import { compareSemverVersions, parseSemver } from "@nabla-engine/shared/semver";
 import { resolveSpawnCommand } from "@nabla-engine/shared/shell";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
@@ -649,6 +650,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             }),
         ),
       );
+    lowerAgentProcessPriority(child.pid);
 
     // Signals the server's own group and force-kills only what outlives the grace,
     // so a group that exits promptly does not hold up the scope that closes it.
@@ -769,14 +771,14 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     const url = readyOption.value;
     const version = yield* (
       input.verify?.(url) ??
-        verifyOpenCodeServerVersion(
-          createOpenCodeSdkClient({
-            baseUrl: url,
-            directory: input.directory,
-            ...(serverPassword !== undefined ? { serverPassword } : {}),
-          }),
-          input.environment,
-        )
+      verifyOpenCodeServerVersion(
+        createOpenCodeSdkClient({
+          baseUrl: url,
+          directory: input.directory,
+          ...(serverPassword !== undefined ? { serverPassword } : {}),
+        }),
+        input.environment,
+      )
     );
 
     return {

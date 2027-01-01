@@ -1,6 +1,10 @@
-// Nabla: the app icon is the Nabla mark on a white plate, like Nabla's own favicons.
-import appIconUrl from "../../../../assets/nabla/nabla-web-apple-touch-180.png";
+import { EngineWordmark } from "./EngineWordmark";
 
 export function EngineAppIcon(props: { readonly className?: string }) {
-  return <img src={appIconUrl} alt="" className={props.className} />;
+  return (
+    <EngineWordmark
+      aria-hidden="true"
+      className={`scale-[0.88] text-foreground ${props.className ?? ""}`}
+    />
+  );
 }

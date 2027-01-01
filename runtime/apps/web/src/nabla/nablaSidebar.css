@@ -176,13 +176,22 @@
   box-shadow: none;
 }
 
-/* Two lines where a third has nothing to add: a personal agent's row, and a team's own chat. */
+/* Fewer where a line has nothing to add: a personal agent's row, a team's own chat, and a chat
+   titled like the agent that answers in it. */
 :root[data-nabla-look] [data-nabla-thread-item][data-nabla-two-lines] {
   contain-intrinsic-size: auto 52px;
 }
 
 :root[data-nabla-look] [data-nabla-two-lines] > [data-nabla-thread-row] {
   height: 52px;
+}
+
+:root[data-nabla-look] [data-nabla-thread-item][data-nabla-one-line] {
+  contain-intrinsic-size: auto 44px;
+}
+
+:root[data-nabla-look] [data-nabla-one-line] > [data-nabla-thread-row] {
+  height: 44px;
 }
 
 :root[data-nabla-look] [data-nabla-thread-row][data-selected="true"] {
@@ -214,7 +223,8 @@
   line-height: 1.125rem;
 }
 
-/* An unread thread's title is bold and in full ink. */
+/* An unread thread's title, or the name that stands for it, is bold and in full ink. */
+:root[data-nabla-look] [data-nabla-row-agent][data-unread="true"],
 :root[data-nabla-look] [data-nabla-row-title][data-unread="true"] {
   font-weight: 600;
   color: var(--nabla-head, var(--sidebar-foreground));

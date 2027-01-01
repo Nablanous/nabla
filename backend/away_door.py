@@ -94,7 +94,8 @@ def key_name(row: Any) -> str | None:
     return None if model_catalog.env_name_problem(name) else name
 
 
-def models() -> list[dict[str, Any]]:
+def models(ids: set[str] | None = None) -> list[dict[str, Any]]:
     """카드가 모델의 이름과 강도를 읽는 이 컴퓨터의 모델 행들. 끝점 주소와 명령은 없고, 사람이 적은 칸은 `sayable` 이 거른다."""
+    rows = storage.list_models() if ids is None else [row for row in storage.list_models() if row.get("id") in ids]
     return sayable([{**only(row, _MODEL), "dynamic_workflow": only(row.get("dynamic_workflow"), ("effort",)),
-                     "api": {**only(row.get("api"), ("format", "model")), "api_key_env": key_name(row.get("api"))}} for row in storage.list_models()])
+                     "api": {**only(row.get("api"), ("format", "model")), "api_key_env": key_name(row.get("api"))}} for row in rows])

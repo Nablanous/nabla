@@ -400,8 +400,11 @@ def _now_iso() -> str:
 
 def model_catalog() -> list[dict[str, Any]]:
     """프로브 없이 정적 `registry/models.json` 에 모델 카탈로그(`registry/model-catalog.json`)를 입혀 읽는다."""
-    rows = read_json(storage.registry_dir() / "models.json", [])
-    return [row for row in model_catalog_mod.project_rows(rows) if isinstance(row, dict)] if isinstance(rows, list) else []
+    # 요청 범위 안의 `storage.read_model_rows()` 투영본을 그대로 나누어 쓴다(D927)
+    try:
+        return storage.read_model_rows()
+    except (OSError, ValueError):
+        return []
 
 
 def runtime_of(entry: dict[str, Any]) -> Any:
@@ -584,6 +587,22 @@ def _source_state(fetched_at: Any, *, stale_hours: float = 48.0) -> str:
         return "unknown"
     age_hours = (now - ts).total_seconds() / 3600.0
     return "fresh" if age_hours <= stale_hours else "stale"
+
+
+def _account_blocked(*carriers: Any) -> str | None:
+    """구독 종료(`plan-inactive`) · 회사 거절(`refused` · `closed.why == 'refused'`)처럼 한도 리셋으로 풀리지 않는 계정 막힘을 판정한다."""
+    for carrier in carriers:
+        if not isinstance(carrier, dict):
+            continue
+        kind = carrier.get("failure_kind")
+        if kind == "plan-inactive":
+            return "plan_inactive"
+        if kind == "refused":
+            return "account_refused"
+        closed = carrier.get("closed")
+        if isinstance(closed, dict) and closed.get("why") == "refused":
+            return "plan_inactive" if closed.get("because") == "plan" else "account_refused"
+    return None
 
 
 def _is_usage_limited(*carriers: Any, now: datetime | None = None) -> tuple[bool, str | None]:
@@ -913,8 +932,12 @@ def _build_capacity_section(
         or (isinstance(account_row, dict) and account_row.get("on_demand") is True)
     )
 
+    blocked = _account_blocked(account_row, provider)
     why: str | None = None
-    if limited:
+    if blocked:
+        state = "exhausted"
+        why = blocked
+    elif limited:
         state = "exhausted"
         why = "usage_limited"
     elif fresh and max_used is not None:
@@ -1740,6 +1763,9 @@ def is_eligible_for_recommendation(
     capacity = profile.get("capacity") if isinstance(profile.get("capacity"), dict) else {}
     cap_state = str(capacity.get("state") or "unknown")
     if cap_state == "exhausted":
+        cap_why = str(capacity.get("why") or "")
+        if cap_why in ("plan_inactive", "account_refused"):
+            return False, cap_why
         return False, "capacity_exhausted"
     if cap_state == "critical":
         return False, "capacity_critical"

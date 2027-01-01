@@ -15,7 +15,7 @@
   걸 수 없어 거절하고, 리더 노드가 격리 하네스면 거절한다(불변식 7).
 - **켜짐.** `Use in chat` 의 기본은 켬이다(`config/engine-agents.json` 에 줄이 없으면 - 설계 어시스턴트와 같다). 위임은 늘 꺼짐이다.
 - **오버레이.** 리더의 soul · 스킬(특화 에이전트일 때) 다음에 리더 노드의 배역과 팀 지휘 절(`instruction_parts`)이 선다. 멤버마다 `delegate_task` 의 대상이 적힌다 -
-  위임을 허락한 특화 에이전트는 그 `nabla-*` instance, 설치된 에이전트는 그 엔진 instance 와 배역이다. 위임을 허락하지 않은 특화 에이전트는 대신 돌리지 않고 사람에게
+  일을 받을 수 있는 특화 에이전트는 그 `nabla-*` instance, 설치된 에이전트는 그 엔진 instance 와 배역이다. 일을 받을 수 없는 특화 에이전트는 대신 돌리지 않고 사람에게
   말하게 한다(엔진의 지침 - 특화 에이전트를 배역으로 흉내 내지 않는다). 팀이 그 멤버에게 둔 격리 하네스 · 네트워크 차단 · 좁은 권한을 Chat 이 지킬 수 없는
   멤버도 대상 대신 그 까닭이다(`_unheld`).
 - **끝난 모델.** 팀 안의 어느 노드든(안에 든 팀과 스웜의 일꾼까지) 은퇴한 모델을 적었으면 팀 실행과 같은 문장으로 거절한다(`_Ended`). 리더의 다른 거절보다 먼저다 -
@@ -192,7 +192,7 @@ def lead_node(struct: dict[str, Any]) -> Optional[dict[str, Any]]:
     if not members:
         return None
     if orchestration.is_pool(struct):
-        want = orchestration.lead_of(struct, roster.get_agent)
+        want = orchestration.lead_of(struct, roster.agent_in_scope)
         return next((n for n in members if n["id"] == want), members[0])
     _, ids, edges = _graph(struct)
     by_id = {n["id"]: n for n in members}
@@ -207,7 +207,7 @@ def team_leads(team_ids: set[str]) -> dict[str, dict[str, str]]:
         if team_id not in team_ids or _malformed(struct) is not None:
             continue
         ref = (lead_node(struct) or {}).get("agent_ref")
-        doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+        doc = roster.agent_in_scope(ref) if isinstance(ref, str) and ref else None
         if doc and doc.get("id") == ref:
             leads[team_id] = {"id": ref, "name": _text(doc.get("name"), 120) or ref}
     return leads
@@ -252,7 +252,7 @@ def _lead_view(node: dict[str, Any], struct: dict[str, Any], rows: dict[str, dic
     view: dict[str, Any] = {"name": "", "driver": None, "home": None, "vendor": None, "model": None, "effort": None, "ceiling": None, "mode_ceiling": None, "soul": None,
                             "skills": [], "disallowed": [], "mcp": {}, "structural": None, "off": False, "notes": []}
     ref = node.get("agent_ref")
-    doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+    doc = roster.agent_in_scope(ref) if isinstance(ref, str) and ref else None
     if not isinstance(doc, dict):
         view["structural"] = _refusal("unknown_lead", "This team's lead has no agent in Agent Hub any more. Choose another lead for the team.")
         return view
@@ -342,7 +342,9 @@ class _Ended:
 
         if self._catalog is None:
             self._catalog = default_model.raw_catalog()
-        flat, _ = composite.flatten_structure(struct, self._team, require_runnable=False, catalog=self._catalog, **how)
+        flat, _ = composite.flatten_structure(
+            struct, self._team, agent_lookup=roster.agent_in_scope, require_runnable=False, catalog=self._catalog, **how
+        )
         return availability.ended_nodes(flat, self.rows)
 
     def refusal(self, struct: dict[str, Any]) -> Optional[dict[str, str]]:
@@ -414,7 +416,7 @@ class _Members:
         from backend.executor.adapters.isolation import ISOLATED
 
         ref = node.get("agent_ref")
-        doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+        doc = roster.agent_in_scope(ref) if isinstance(ref, str) and ref else None
         if not isinstance(doc, dict):
             return None, str(ref or node.get("id")), "its agent is gone from Agent Hub", None, None
         cls = roster.agent_class(doc)
@@ -432,9 +434,7 @@ class _Members:
             if item is None or item.refusal is not None:
                 return None, name, (item.refusal["message"] if item is not None and item.refusal else "chat cannot run it"), None, None
             if chat_harness_agents.only_person(item.summary) is not None:
-                return None, name, "only a person can start it for now", None, None
-            if not item.summary["delegatable"]:
-                return None, name, "its delegation is off. Turn on Allow delegation for it in Agent Hub", None, None
+                return None, name, "only a person can start it because it uses their API key", None, None
             # 모델은 적지 않는다. 엔진이 그때의 것으로 채우고, 계정이 차면 다른 회사로 옮겨 있을 수 있다(D906)
             declared, own, own_mode, instance, model = item.ceiling, item.ceiling, item.summary["runtimeModeCeiling"], item.summary["instanceId"], None
         elif cls == roster.BASE:
@@ -576,7 +576,7 @@ def lead_of(item: EngineAgent) -> Optional[Lead]:
     struct = next((struct for struct in _saved_teams() if item.team is not None and struct["meta"]["id"] == item.team["teamId"]), None)
     node = lead_node(struct) if struct is not None and _malformed(struct) is None else None
     ref = node.get("agent_ref") if node is not None else None
-    doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+    doc = roster.agent_in_scope(ref) if isinstance(ref, str) and ref else None
     return Lead(doc, node, struct) if isinstance(doc, dict) else None
 
 
@@ -592,7 +592,7 @@ def who_else_edits(item: EngineAgent) -> Optional[list[str]]:
     names = []
     for node in orchestration.members_of(struct):
         ref = node.get("agent_ref")
-        doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+        doc = roster.agent_in_scope(ref) if isinstance(ref, str) and ref else None
         if isinstance(doc, dict) and _narrowest(own.get(ref, roster.permission_ceiling(doc)), node.get("permission"),
                                                 policy.get("permission")) not in permissions.READ_ONLY:
             names.append(_text(doc.get("name"), 120) or doc["id"])
@@ -615,7 +615,7 @@ def _faces(members: list[dict[str, Any]], lead: Optional[dict[str, Any]]) -> lis
     out = []
     for node in sorted(members, key=lambda n: n is not lead):
         ref = node.get("agent_ref")
-        doc = roster.get_agent(ref) if isinstance(ref, str) and ref else None
+        doc = roster.agent_in_scope(ref) if isinstance(ref, str) and ref else None
         if isinstance(doc, dict):
             out.append({"agentId": ref, "harness": _harness(doc), **agent_pictures.profile(doc)})
     return out[:_FACES]

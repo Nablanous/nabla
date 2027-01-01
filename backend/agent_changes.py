@@ -109,6 +109,34 @@ def _face(doc: dict) -> dict:
         return {}
 
 
+def _stamps(aid: str, prompt: dict[str, Any]) -> list[int]:
+    paths = [roster.agent_path(aid)]
+    if prompt["file"]:
+        paths.append(safepath.child(agent_specs.souls_dir(), prompt["file"]))
+    return [path.stat().st_mtime_ns for path in paths if path is not None and path.is_file()]
+
+
+def agent_version(doc: dict[str, Any], prompt: dict[str, Any], settings: dict[str, Any]) -> str:
+    """에이전트 한 편의 지금 판 - 로스터 · 지시문 · 파일 시각 · 엔진 설정을 묶는다."""
+    aid = doc["id"]
+    return _hash([repository_edit.version_of(doc), prompt["version"], _stamps(aid, prompt), settings.get(aid)])
+
+
+def is_editable(doc: dict[str, Any]) -> bool:
+    """변경 카드로 고칠 수 있는 편인가."""
+    aid = doc.get("id")
+    return (
+        isinstance(aid, str)
+        and doc.get("source") == roster.USER_SOURCE
+        and not roster.is_studio_form(doc)
+        and doc.get("schema") != roster.SPEC_VERSION
+        and roster.is_specialized(doc)
+        and not doc.get("account")
+        and roster.agent_path(aid) is not None
+        and not agent_specs._text_problems("Name", doc.get("name") or "")
+    )
+
+
 def _row(change: Change, proposed_ms: int, versions: dict | None, structures: list, routines: list, settings: dict,
          begun: bool) -> dict:
     """`begun` 은 이 카드의 승인이 시작했는데 영수증이 없는 때다. 그때 이미 끝낸 줄은 실패가 아니다."""
@@ -139,18 +167,16 @@ def _row(change: Change, proposed_ms: int, versions: dict | None, structures: li
         updated, diff = _edited(doc, prompt, change)
         row["diff"] = diff
     # 제안 뒤 탭을 다시 열어도 그 뒤에 고친 편을 새 제안처럼 받지 않는다.
-    paths = [roster.agent_path(aid)]
-    if prompt["file"]:
-        paths.append(safepath.child(agent_specs.souls_dir(), prompt["file"]))
-    stamps = [path.stat().st_mtime_ns for path in paths if path is not None and path.is_file()]
+    stamps = _stamps(aid, prompt)
     version = repository_edit.version_of(doc)
+    state_ver = _hash([version, prompt["version"], stamps, settings.get(aid)])
     seen = _hash([version, prompt["version"], stamps, settings.get(aid), deps, row.get("removesInstructions"), change.model_dump()])
     if change.action == "edit" and not diff and (begun or aid not in (versions or {})):
         return {**row, "status": "saved" if begun else "unchanged"}
     if any(stamp // 1_000_000 > proposed_ms for stamp in stamps) or versions is not None and versions.get(aid) != seen:
         return {**row, "status": "stale", "reason": _STALE}
     if versions is None:
-        return {**row, "status": "ready", "version": seen}
+        return {**row, "status": "ready", "version": seen, "agentVersion": state_ver}
     if change.action == "remove":
         roster.delete_agent(aid, keep_instructions=not row["removesInstructions"])
         roster_api.invalidate_status_refresh(aid)

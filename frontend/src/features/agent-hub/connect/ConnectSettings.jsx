@@ -27,7 +27,8 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { api } from '../../../api.js'
 import { errorText } from '../../../lib/errorText.js'
 import { displayName, relTime } from '../../../lib/format.js'
-import { agentOuterName, cardUsage, isSpecialized } from '../../../lib/agentCard.js'
+import { accountBlockProblem, agentOuterName, cardUsage, isSpecialized } from '../../../lib/agentCard.js'
+import { accountsOf, billingUrl } from '../../../lib/usageBar.js'
 import { cardName } from '../../../lib/agentRuns.js'
 import { chatChangeFailedLine } from '../../../lib/agentsCopy.js'
 import { openProviders } from '../../../lib/projectNav.js'
@@ -58,8 +59,13 @@ import AccountDependencyDialog from '../../accounts/AccountDependencyDialog.jsx'
 import { orphanNoticeTitle } from '../../accounts/accountDependencyModel.js'
 import { useAccountOrphans } from '../../accounts/useAccountOrphans.js'
 import AddAccountForm from '../../accounts/AddAccountForm.jsx'
+import { openExternalBilling } from '../../accounts/AccountFixButtons.jsx'
 import { LimitLines } from '../../usage/UsageLimits.jsx'
 import { ConnectLogo, ConnectModal, CopyField, ProviderRow } from './ConnectParts.jsx'
+import { useAccessStatus } from '../../../lib/access/accessStatus.js'
+import { resolver } from '../../../lib/agentLogos.js'
+import { localDecisions } from '../../../lib/decisionApis.js'
+import DecisionLimit from './DecisionLimit.jsx'
 import ApiKeyConnect from './ApiKeyConnect.jsx'
 import ApiKeyNextStep from './ApiKeyNextStep.jsx'
 import { classifyCheckResult, supportsAgentNextStep } from './keyNextStepModel.js'
@@ -86,7 +92,7 @@ import { latestContact } from '../../../lib/personalAgent.js'
 import { contactWord, matchingCallerContact, pcHomeCallerEntries, personalAccountSubtitle } from '../personalServices.js'
 import {
   ACCOUNT_HARNESSES, SUBSCRIPTIONS, accountCommand, accountState, accountTitle, addedAccount, apiKeyRows, botCanCall, botLinked, botPill, botRows, botWord, keySourceText, keyWord, listsAccounts, moreAgentRows, otherProviderFacts, otherProviderRows,
-  otherProviderView, otherProviderWord, providerRowState, catalogScopeChecked, remoteAddress, rosterWithAdded, subscriptionFacts, subscriptionRows, subscriptionWord, switchLine, worksInChat, worksInText,
+  otherProviderView, otherProviderWord, providerRowState, catalogScopeChecked, remoteAddress, rosterWithAdded, subscriptionFacts, subscriptionRows, subscriptionWord, switchLine, usageLines, worksInChat, worksInText,
 } from './connectModel.js'
 
 // 검토 전이라 꺼진 실행 선언(Agents 묶음의 `Review` 꼬리와 같은 뜻) - 기본 공급자는 그 묶음에 서지 않으므로 이 줄의 단추가 상세의 Review and enable 로 간다(D705)
@@ -242,12 +248,18 @@ const LOCAL_ENGINE = 'localModel'        // Chat 의 Local Models 엔진(instanc
 const isAdded = (row) => Boolean(row.agentId || row.hasAccounts)
 // 줄 꼴의 항목 - 첫 실행 창과 Settings › API keys 가 쓴다(두 칸 화면은 ProviderPanes 의 상세다)
 const entryRows = (entry) => [(
-  <ProviderRow key={entry.id} testId={entry.testId} agentId={entry.agentId} name={entry.name} meta={entry.meta} logo={entry.logo(28)} flip={entry.flip} action={entry.action}
+  <ProviderRow key={entry.id} testId={entry.testId} agentId={entry.agentId} name={entry.name} meta={entry.meta} metaPrefix={entry.metaPrefix} logo={entry.logo(28)} flip={entry.flip} action={entry.action}
     menu={entry.menu}>{entry.body}</ProviderRow>
 ), ...(entry.after || [])]
 // 첫 실행의 줄에는 ⋯ 가 없다 - 계정 바꾸기 · 폴더 고르기는 Agent Hub 의 일이다
 const firstRunRows = (entry) => entryRows({ ...entry, menu: null })
 const ALL_PARTS = ['subscriptions', 'local', 'others', 'keys', 'bots', 'remote']
+
+// 전용 키는 Decision의 회사, 벤치마크는 서버의 칸 이름으로 로고를 찾는다.
+function ApiKeyLogo({ row, size }) {
+  const id = row.decision?.provider || row.provider || row.env
+  return <ConnectLogo provider={resolver.providerKey(id) === resolver.fallback ? null : id} icon={IconKey} size={size} />
+}
 
 /**
  * `parts` - 그릴 묶음 · `onImportHermes()` - Hermes 가져오기(Agent Hub) ·
@@ -312,9 +324,14 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   const enginesData = engineOn && chatEngines.phase !== 'failed' ? chatEngines.data : null
   const chatOf = (agentId) => (agentId && enginesData ? chatEngineOf(enginesData, agentId) : null)
   const chatChecking = useEngineSettling(enginesOf(enginesData).engines)
-  // 상세가 보이는 구독 한도 - 서버가 이미 읽어 둔 값만 받는다(에이전트의 줄마다 그 계정의 창)
-  const usage = useLiveUsage({ full: false, enabled: panes })
+  // 구독 한도 - 서버가 이미 읽어 둔 캐시만 받는다(두 칸 화면의 Usage · 줄 꼴의 막힘 표시가 같이 읽는다)
+  const usage = useLiveUsage({ full: false, enabled: has('subscriptions') })
   const usageOf = (agentId) => (agentId ? (usage.data?.agents || []).find((entry) => entry.id === agentId) || null : null)
+  const usageAccountById = useMemo(() => new Map(accountsOf(usage.data).map((acct) => [acct.id, acct])), [usage.data])
+  const usageAccountOf = (agentId) => {
+    const aid = usageOf(agentId)?.account_id
+    return aid ? usageAccountById.get(aid) || null : null
+  }
   const localLogin = useLoginWatch({ onConfirmed: () => { if (engineOn) refreshChatEngines() } })
   const loginUi = providerLogin || localLogin
   const notices = useMemo(() => loginUi.receipts.filter((r) => r.context?.surface === 'connect').map((r) => {
@@ -1095,7 +1112,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
             setPanel({ kind: 'key', id: row.env, mode: 'check', token: ++formSeq.current })
             return true
           }
-          if (supportsAgentNextStep(row) && !(sub && has('subscriptions'))) {
+          if (!(decisions && row.decision) && supportsAgentNextStep(row) && !(sub && has('subscriptions'))) {
             setPanel((cur) => {
               if (cur?.kind !== 'key' || cur.id !== row.env || cur.token !== token) return cur
               panelDirty.current = false
@@ -1157,7 +1174,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     const listed = oneList(row)
     const accounts = row.lines.filter((account) => listed || account.account).map((account) => {
       const own = installationStatusFor(account.id, row.harness, account.distro)
-      return { account, status: own, st: accountState(row, account, own, facts) }
+      return { account, status: own, st: accountState(row, account, own, facts, usageAccountOf(account.id)) }
     })
     // 계정이 한 목록으로 서면 켜기와 로그인은 저마다의 줄이 말하고, 공급자에 남는 것은 모두 깔려 있지 않을 때의 설치뿐이다
     const own = providerRowState(row, status, facts)
@@ -1213,18 +1230,28 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
   )
   const specialized = (match) => (roster || []).filter((agent) => isSpecialized(agent) && match(agent)).map((agent) => agentTile(agent, { testId: `connect-agent-${agent.id}` }))
   const agentsRow = (tiles) => tiles.length > 0 && <EquipmentGroup key="agents" faces title="Agents" testId="connect-agents">{tiles}</EquipmentGroup>
-  // `accounts` - `[{ id, title }]`. 계정이 여럿이면 저마다의 한도 위에 그 이름이 선다
+  // `accounts` - `usageLines` 가 받는 꼴. 켜 둔 계정은 하나도 버리지 않는다. 계정이 여럿이면(꺼 둔 것도 센다) 저마다의 이름이 선다
   const usageRow = (accounts) => {
-    const known = accounts.map((account) => {
-      const quota = usageOf(account.id)?.quota
-      return { ...account, windows: quota?.known === true ? quota.all_windows || quota.windows || [] : [] }
-    }).filter((account) => account.windows.length)
-    return known.length > 0 && (
+    const lines = usageLines(accounts, usage.data, Date.now(), { at: usage.at || null })
+    return lines.length > 0 && (
       <BoardRow key="usage" title="Usage" testId="connect-usage">
-        {known.map(({ id, title, windows }) => (
-          <div key={id} className="equip-limits" data-agent-id={id}>
+        {lines.map(({ id, title, windows, stale, fromLastOk, label, reason, note, problem, tip }) => (
+          <div key={id} className="equip-limits" data-agent-id={id} data-testid={`connect-usage-${id}`}>
             {accounts.length > 1 && <h3 className="text-xs text-mut"><PrivateInline text={title} /></h3>}
-            <LimitLines windows={windows} />
+            {windows.length > 0 ? (
+              <>
+                <LimitLines windows={windows} stale={stale} />
+                {fromLastOk && note && (
+                  <div className="text-xs text-dim" title={tip || undefined} data-testid={`connect-usage-age-${id}`}>{note}</div>
+                )}
+              </>
+            ) : (
+              <div className="flex flex-wrap items-baseline gap-x-2 text-xs" data-testid={`connect-usage-state-${id}`}>
+                <span className={problem && problem.kind !== 'unavailable' ? 'font-medium text-warn' : problem ? 'text-err' : 'text-dim'}
+                  title={tip || undefined}>{label}</span>
+                {problem?.kind === 'limit-reached' && reason && <span className="tabular-nums text-dim">{reason}</span>}
+              </div>
+            )}
           </div>
         ))}
       </BoardRow>
@@ -1268,18 +1295,33 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     const step = subscriptionAction(row, left) || (moved?.step === 'switch' && stepButton(row, `${testId}-switch-to`, moved, () => takeSwitchStep(row, 'switch')))
       || (!panes && adding === row.id && stepButton(row, testId, { kind: 'signin', label: 'Sign in' })) || null
     const next = inCard(row, view.state !== 'not-installed', step)
+    const acctUsage = view.state === 'connected' ? usageAccountOf(row.agentId) : null
+    const block = acctUsage ? accountBlockProblem(acctUsage) : null
+    const blockTip = block ? [block.hint, block.reason].filter(Boolean).join(' · ') : ''
+    const blockVendor = acctUsage?.vendor || row.harness || row.id
+    const blockBillingHref = block && (block.kind === 'plan-inactive' || block.kind === 'refused') ? billingUrl(blockVendor) : null
+    const blockAction = !block ? null : blockBillingHref ? (
+      <a href={blockBillingHref} target="_blank" rel="noopener noreferrer"
+        className={panes ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+        title="Open this provider's billing settings in your browser"
+        data-testid={`${testId}-action`}
+        onClick={(e) => openExternalBilling(blockVendor, e)}>Open billing</a>
+    ) : (block.kind === 'login-expired' || block.kind === 'refused') && !commandRuns(row) ? (
+      <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={() => signIn(row)} data-testid={`${testId}-action`}>Sign in again</Button>
+    ) : null
     return {
       id, group: 'subs', testId, listed: Boolean(row.successor) || (detected && view.state !== 'not-installed') || key?.configured === true, agentId: row.agentId, name: row.name, blurb: row.blurb, where: worksInText(row.worksIn),
-      brief: problem ? { word: "Can't start", tone: 'warn', calm: false } : brief, off: view.on === false,
+      brief: problem ? { word: "Can't start", tone: 'warn', calm: false } : block ? { word: block.label, tone: 'warn', calm: false } : brief, off: view.on === false,
       logo: (size) => <ConnectLogo harness={row.harness} service={row.id} size={size} />,
+      metaPrefix: !moved && block ? { text: block.label, tone: 'warn', title: blockTip } : null,
       meta: moved?.title || [modelDisabled ? 'Model disabled' : '', view.meta, teamsOnly?.text, !panes && view.state === 'not-installed' && row.worksIn !== 'chat' && worksInText(row.worksIn)].filter(Boolean).join(' · '),
       about: view.state === 'connected' ? '' : row.blurb,
-      state: { tone: problem ? 'warn' : state.tone, lines: [...(problem ? ["Can't start"] : state.lines), panes && keySource, teamsOnly?.text].filter(Boolean) },
+      state: { tone: problem || block ? 'warn' : state.tone, lines: [...(problem ? ["Can't start"] : block ? [block.label] : []), ...state.lines, panes && keySource, teamsOnly?.text].filter(Boolean) },
       flip: view.on === null ? null : { on: view.on, busy: switching.has(row.id), label: switchLabel(row.name, view.on), testId: `${testId}-switch`,
         set: (next) => { noteFlip(row.agentId); setProviderOn(row, next).then((ok) => { if (!ok && panes) show(id) }) } },
       action: review && onOpenAgent ? (
         <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenAgent(row.agentId)} title={REVIEW_TITLE} data-testid={`${testId}-review`}>Review</Button>
-      ) : next ? null : step,
+      ) : next ? null : step || blockAction,
       menu: panes ? [...(subscriptionMenu(row, view) || []), ...((key && keyMenu(key)) || [])] : null,
       links: settingsLinks(row.agentId, row.name, testId),
       left, reading: view.state === 'checking' || Boolean(row.key && keys === null),
@@ -1295,7 +1337,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
           {panes && view.state === 'connected' && <BillingRow agentId={row.agentId} />}
         </>
       ),
-      ...(panes ? { board: [usageRow([{ id: row.agentId }]), agentsRow([...(key ? keyAgentTiles(key) : []), ...specialized((agent) => agent.harness_id === row.harness)])] }
+      ...(panes ? { board: [usageRow(row.agentId ? [{ id: row.agentId, title: row.name, enabled: !row.removed, state: view.state }] : []), agentsRow([...(key ? keyAgentTiles(key) : []), ...specialized((agent) => agent.harness_id === row.harness)])] }
         : { after: [...accounts.map((one) => accountLine(row, one)), accountsEnd(row, view)] }),
     }
   }
@@ -1319,7 +1361,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
       body: <>{errLine(row.id)}{switchRow(row, view)}{panel?.kind === 'install' && subscriptionPanel(row)}</>,
       board: [
         (lines.length > 0 || end) && <BoardRow key="accounts" title="Accounts" data-lines>{lines}{end}</BoardRow>,
-        usageRow(accounts.map(({ account }) => ({ id: account.id, title: accountTitle(account) }))),
+        usageRow(accounts.map(({ account, st }) => ({ id: account.id, title: accountTitle(account), enabled: account.enabled, listed: true, state: st.state }))),
         agentsRow(specialized((agent) => agent.harness_id === row.harness)),
       ],
     }
@@ -1343,18 +1385,28 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     const variant = alone && !row.successor ? 'primary' : 'secondary'
     const inChat = st.state === 'connected' && chatSignIn(account.id, name)
     const used = !panes && cardUsage(usageOf(account.id))
+    const blockTip = st.block ? [st.block.hint, st.block.reason].filter(Boolean).join(' · ') : ''
+    const metaPrefix = (panes || st.action) && st.block ? { text: st.block.label, tone: 'warn', title: blockTip } : null
     return (
-      <ProviderRow key={`account:${account.id}`} indent={!panes} testId={testId} agentId={account.id} name={name} title={panes ? accountTitle(account) : name} meta={st.meta} flip={flip} menu={menu}
+      <ProviderRow key={`account:${account.id}`} indent={!panes} testId={testId} agentId={account.id} name={name} title={panes ? accountTitle(account) : name} meta={st.meta} metaPrefix={metaPrefix} flip={flip} menu={menu}
         action={needsReview(account.id) && onOpenAgent ? (
           <Button variant={variant} size="sm" onClick={() => onOpenAgent(account.id)} title={REVIEW_TITLE} data-testid={`${testId}-review`}>Review</Button>
         ) : inChat ? (
           <Button variant={variant} size="sm" onClick={inChat.run} data-testid={`${testId}-chat-action`}>{inChat.label}</Button>
+        ) : st.action?.kind === 'billing' ? (
+          <a href={st.action.url} target="_blank" rel="noopener noreferrer"
+            className={variant === 'primary' ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+            title="Open this provider's billing settings in your browser"
+            data-testid={`${testId}-action`}
+            onClick={(e) => openExternalBilling(st.action.vendor, e)}>{st.action.label}</a>
         ) : st.action ? !commandRuns(row) && (
           <Button variant={variant} size="sm" disabled={open} onClick={() => signInTo(row, account)} data-testid={`${testId}-action`}>{st.action.label}</Button>
-        ) : used && (
+        ) : used ? (
           <span className="flex items-center gap-1.5 text-xs tabular-nums text-mut" title={used.title} data-testid={`${testId}-usage`}>
             <UsageBar percent={used.percent} severity={used.severity} track="bg-line" className="w-14 max-sm:hidden" />{used.text}
           </span>
+        ) : !panes && st.block && (
+          <span className="text-xs font-medium text-warn" title={blockTip || undefined} data-testid={`${testId}-usage`}>{st.block.label}</span>
         )}>
         {errLine(`account:${account.id}`)}
         {open && subscriptionPanel(row)}
@@ -1444,7 +1496,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
         <Button variant={panes ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenAgent(row.id)} title={REVIEW_TITLE} data-testid={`${testId}-review`}>Review</Button>
       ) : null,
       menu: otherMenu(row, name, panes ? [] : links),
-      board: panes && row.kind === 'agent' ? [usageRow([{ id: row.id }]), agentsRow(specialized((agent) => row.agent.harness_id && agent.harness_id === row.agent.harness_id && !subHarnesses.has(agent.harness_id)))] : null,
+      board: panes && row.kind === 'agent' ? [usageRow([{ id: row.id, title: name, enabled: row.agent.enabled !== false, state: status?.logged_in === false ? 'signed-out' : null }]), agentsRow(specialized((agent) => row.agent.harness_id && agent.harness_id === row.agent.harness_id && !subHarnesses.has(agent.harness_id)))] : null,
       links,
       body: (
         <>
@@ -1472,7 +1524,7 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     return {
       id: `key-${row.env}`, group: 'keys', testId: `connect-key-${row.env}`, listed: row.configured, name: row.label, blurb: row.blurb,
       brief: trouble ? trouble.brief : keyWord(),
-      logo: (size) => <ConnectLogo provider={row.provider} icon={IconKey} size={size} />,
+      logo: (size) => <ApiKeyLogo row={row} size={size} />,
       meta: source || row.blurb,
       about: row.configured ? '' : row.blurb,
       state: { tone: null, lines: [source].filter(Boolean) },
@@ -1555,7 +1607,11 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
     soloLeft.run()
   }, [solo?.id, soloLeft?.kind])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  const keyEntries = has('keys') ? keyRows.filter((row) => !coveredBy(row.env)).map(keyEntry) : []
+  const { status } = useAccessStatus()
+  const canManageDecisions = localDecisions(status)
+  const decisions = !panes && has('keys') && parts.length === 1
+  const keyEntries = has('keys') ? keyRows.filter((row) => !coveredBy(row.env) && !(decisions && row.decision)).map(keyEntry) : []
+  const decisionRows = decisions ? keyRows.filter((row) => row.decision).sort((a, b) => a.order - b.order) : []
   // 왼쪽 목록의 묶음 - [읽었는가, 항목들]. 아직 읽지 못한 묶음의 앞까지만 세워, 읽는 동안 줄이 늘 아래로만 는다. 못 읽은 묶음은 위의 오류가 말하고 목록은 이어진다.
   // 이미 들인 구독은 설치 표를 기다리지 않는다(잠든 WSL 배포판까지 훑는 표는 몇 초가 걸린다) - 그 등록의 상태가 깔렸는지를 말한다. 표를 읽으면 깔려만 있는 것이 그 아래에 선다
   const tableRead = catalog !== null || catalogPhase === 'unknown'
@@ -1671,6 +1727,28 @@ export default function ConnectSettings({ onKeysChanged, parts = ALL_PARTS, prov
             </details>
           )}
         </>
+      )}
+
+      {decisions && keys && !keysErr && (
+        <Section title="Decision APIs" testId="decision-apis">
+          {decisionRows.map((row) => {
+            const { decision, decisionConfigured } = row
+            const name = decision.destination
+            const open = panel?.kind === 'key' && panel.id === row.env
+            const saved = <span className="text-xs text-mut">{decisionConfigured ? 'Key saved' : 'No key'}</span>
+            return (
+              <ProviderRow key={row.env} name={name} testId={`connect-key-${row.env}`}
+                logo={<ApiKeyLogo row={row} size={28} />}
+                menu={canManageDecisions && decisionConfigured ? keyMenu(row) : null}
+                action={decisionConfigured || !canManageDecisions ? saved : !open && (
+                  <Button size="sm" onClick={() => openKeyPanel(row.env, 'edit')} data-testid={`connect-key-${row.env}-pill`}>Add key</Button>
+                )}>
+                {canManageDecisions && keyPanel({ ...row, label: name })}
+              </ProviderRow>
+            )
+          })}
+          {decisionRows.length ? <DecisionLimit local={canManageDecisions} /> : <div className="settings-row text-sm text-mut">Unavailable on this server</div>}
+        </Section>
       )}
 
       {/* API 키만 그리는 자리(Settings › API keys)는 절 머리가 같은 이름이라 묶음 제목을 되풀이하지 않는다 */}

@@ -1634,9 +1634,22 @@ const make = Effect.gen(function* () {
       const commandId = CommandId.make(request.commandId);
       const threadId = ThreadId.make(rawThreadId);
       const stop = request.stop === true;
-      yield* acceptedBefore(commandId, threadId, stop ? "thread.stop" : "run.interrupt");
+      const replaying = yield* acceptedBefore(
+        commandId,
+        threadId,
+        stop ? "thread.stop" : "run.interrupt",
+      );
       const shell = yield* liveShell(threadId);
       if (stop) {
+        // A caller that names a run may end only that one. Another turn, such as a person's own,
+        // may have begun since the caller looked.
+        if (!replaying && request.runId !== undefined && shell.activeRunId !== request.runId) {
+          return yield* refuse(
+            409,
+            "thread_not_interruptible",
+            `Run ${request.runId} is not the one running.`,
+          );
+        }
         // The thread's Stop button: its running turn, its queue and every task it delegated.
         const stopped = yield* ThreadMessageIntake.dispatchCommand({
           type: "thread.stop",

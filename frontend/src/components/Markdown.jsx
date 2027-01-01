@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkPandocDollarMath from '../lib/pandocDollarMath.js'
@@ -9,7 +10,7 @@ import { IconCheck, IconCopy } from './icons.jsx'
 // 플러그인 목록은 모듈 상수 — 렌더마다 새 배열이면 react-markdown 이 처리기를 새로 짠다.
 // `$` 한 개짜리 수식은 remark-math 가 아니라 Pandoc 규칙의 pandocDollarMath 가 읽는다 — remark-math 는 `$` 두 개 사이를 무조건 수식으로 그려
 // 가격이 두 번 든 문단("$20 … $1.5")이 통째로 수식이 됐다. `$$…$$` 와 블록 수식은 remark-math 가 그대로 맡는다.
-const REMARK_PLUGINS = [remarkGfm, [remarkMath, { singleDollarTextMath: false }], remarkPandocDollarMath]
+const REMARK_PLUGINS = [remarkGfm, remarkCjkFriendly, [remarkMath, { singleDollarTextMath: false }], remarkPandocDollarMath]
 const NO_REHYPE_PLUGINS = []
 
 // KaTeX(JS 와 CSS)는 수식이 있을 수 있는 글(`$` 또는 ```math 울타리)이 처음 그려질 때 받는다. 받는 동안 수식 자리에는 자리표가 서고(원문 코드가 번쩍이지 않는다),

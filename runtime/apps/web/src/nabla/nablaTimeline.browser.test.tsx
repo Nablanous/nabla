@@ -927,6 +927,101 @@ describe("DE4 Nabla timeline invariants (embedded vs standalone)", () => {
     expect(onOpenProviderSetup).toHaveBeenCalledWith("claudeAgent");
   });
 
+  it("names the failed account before the time for both refusals and limits", async () => {
+    using stack = new DisposableStack();
+    setupEmbedded(stack, true);
+    const second = ProviderInstanceId.make("hub-claude-2");
+    const name = "Claude Code (Regional Planning and International Research Collaboration)";
+    const refusal =
+      "This account cannot use the selected model. Ask your organization to check your plan.";
+    const history = threadWithHistory("Accounts", 3, {
+      instanceId: CLAUDE,
+      model: "claude-opus-4-6",
+    });
+    const failures = [
+      { class: "usage_limit", message: "Limit reached.", code: "api_error_429" },
+      {
+        class: "provider_error",
+        message: refusal,
+        code: "api_error_403",
+        accountInstanceId: second,
+      },
+      { class: "provider_error", message: "Sign in and try again.", code: "api_error_401" },
+    ] as const;
+    const thread: FakeThread = {
+      ...history,
+      runs: history.runs.map((run, index) => ({
+        ...run,
+        status: "failed",
+        ...(index === 1
+          ? {
+              providerInstanceId: LONG_TURN,
+              modelSelection: { ...run.modelSelection, instanceId: LONG_TURN },
+            }
+          : {}),
+      })),
+      items: history.items.map((item, index) =>
+        item.type !== "assistant_message"
+          ? item
+          : {
+              ...item,
+              type: "error",
+              status: "failed",
+              providerTurnId: ProviderTurnId.make(`failed-${index}`),
+              failure: { ...failures[Math.floor(index / 2)]!, retryable: false },
+            },
+      ),
+    };
+    stack.use(
+      installFakeEnvironment([thread], {
+        providers: [
+          { ...CLAUDE_PROVIDER, auth: { status: "unauthenticated" } },
+          { ...CLAUDE_PROVIDER, instanceId: second, displayName: name },
+          LONG_TURN_PROVIDER,
+        ],
+      }),
+    );
+    appAtomRegistry.refresh(
+      serverEnvironment.configProjection({ environmentId: ENVIRONMENT_ID, input: {} }),
+    );
+    await page.viewport(1280, 900);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const refused = page.getByRole("group", { name: refusal });
+    await expect.element(refused).toBeVisible();
+    await expect.element(refused.getByText(name)).toBeVisible();
+    await expect.element(refused.getByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+    const limit = page.getByRole("group", { name: "Usage limit reached." });
+    await expect.element(limit.getByText("Claude Code (Account 1)")).toBeVisible();
+    const expired = page.getByRole("group", { name: "Sign in and try again." });
+    await expect.element(expired.getByRole("button", { name: "Sign in" })).toBeVisible();
+    for (const width of [1280, 375]) {
+      await page.viewport(width, 900);
+      await expect.element(refused.getByText(name)).toBeVisible();
+      await document.fonts.ready;
+      for (const row of [limit, refused, expired]) {
+        const element = row.element();
+        const account = element.querySelector("[data-nabla-failure-account]")!;
+        const time = account.nextElementSibling!;
+        const reason = element.querySelector("[data-nabla-work-what]")!;
+        const bounds = element.getBoundingClientRect();
+        for (const part of [reason, account, time]) {
+          const rect = part.getBoundingClientRect();
+          expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+          expect(rect.right).toBeLessThanOrEqual(bounds.right);
+          expect(part.scrollWidth).toBeLessThanOrEqual(part.clientWidth);
+        }
+        const label = account.getBoundingClientRect();
+        const text = reason.getBoundingClientRect();
+        expect(label.right).toBeLessThanOrEqual(time.getBoundingClientRect().left);
+        expect(text.right <= label.left || text.bottom <= label.top).toBe(true);
+      }
+    }
+  });
+
   it("a failed turn's message shows once, and a notice leads back to it from off screen", async () => {
     using stack = new DisposableStack();
     setupEmbedded(stack, true);

@@ -28,6 +28,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { HttpRouter, HttpServerRequest } from "effect/http";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -41,11 +43,16 @@ import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderRepl
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "../provider/ProviderInstanceRegistryMutator.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as EmbedTicket from "./EmbedTicket.ts";
+import { NablaAccountRoom } from "./NablaAccountRoom.ts";
 import * as NablaAgentDirectory from "./NablaAgentDirectory.ts";
 import * as NablaAgentRegistry from "./NablaAgentRegistry.ts";
 import * as NablaConfig from "./NablaConfig.ts";
 import * as NablaControlPlane from "./NablaControlPlane.ts";
+import * as NablaEngineApi from "./NablaEngineApi.ts";
+import * as NablaEngineRegistry from "./NablaEngineRegistry.ts";
 import * as NablaNextPlan from "./NablaNextPlan.ts";
 
 const AGENT = ProviderInstanceId.make("nabla-bug_fixer");
@@ -72,6 +79,12 @@ const ACCOUNTS = {
   claudeSecond: { driver: CLAUDE, capabilities: ClaudeProviderCapabilitiesV2 },
 } as const;
 type Account = keyof typeof ACCOUNTS;
+/** The person's own instances, one for each account folder that the agent moves between. */
+const PERSONAL = (Object.keys(ACCOUNTS) as Array<Account>).map(
+  (account) => [ProviderInstanceId.make(account), account] as const,
+);
+/** A second instance of the person's on the first Claude folder, which may sign in another way. */
+const TWIN = ProviderInstanceId.make("claudeTwin");
 
 /** Something that has begun and goes on once the test lets it. */
 interface Hold {
@@ -433,6 +446,7 @@ const withAgentChat = <A, E>(
     | "otherLimit"
   > & {
     readonly nextPlan?: NextPlan;
+    readonly twin?: boolean;
   },
   test: (
     chat: Chat & {
@@ -448,7 +462,9 @@ const withAgentChat = <A, E>(
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
-    const { nextPlan, ...adapterOptions } = options;
+    const { nextPlan, twin, ...adapterOptions } = options;
+    const personal = new Map<ProviderInstanceId, Account>(PERSONAL);
+    if (twin === true) personal.set(TWIN, "claude");
     const cwd = yield* checkpointWorkspace(name);
     const turns = yield* Ref.make<ReadonlyArray<Turn>>([]);
     const closed = yield* Ref.make<ReadonlyArray<Account>>([]);
@@ -481,15 +497,18 @@ const withAgentChat = <A, E>(
             : Effect.fail(
                 new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
               ),
-        list: () => Effect.succeed([AGENT]),
-        getMetadata: () =>
+        list: () => Effect.succeed([AGENT, ...personal.keys()]),
+        getMetadata: (instanceId) =>
           Ref.get(current).pipe(
-            Effect.map(({ account, adapter }) => ({
-              ...ACCOUNTS[account],
-              continuationKey: account,
-              enabled: true,
-              adapter,
-            })),
+            Effect.map((agent) => {
+              const account = personal.get(instanceId) ?? agent.account;
+              return {
+                ...ACCOUNTS[account],
+                continuationKey: account,
+                enabled: true,
+                adapter: agent.adapter,
+              };
+            }),
           ),
       }),
     );
@@ -588,6 +607,54 @@ const withAgentChat = <A, E>(
   });
 
 describe("a chat whose agent moved", () => {
+  it.live("uses the restored account for a turn immediately after lists/read answers", () =>
+    withAgentChat("stand-in-ends", {}, ({ turns, move, send, ended }) =>
+      Effect.gen(function* () {
+        yield* send(1, ON_CODEX);
+        yield* ended(1);
+
+        // The settings watcher has not run yet. Only reconciliation can replace the adapter.
+        const listed = yield* Ref.make<Account>("codex");
+        const routes = NablaEngineApi.layerRoutes.pipe(
+          HttpRouter.provideRequest(
+            Layer.mergeAll(
+              Layer.mock(EmbedTicket.EmbedTicket)({ verifySecret: () => Effect.void }),
+              layerNextPlan(
+                { to: "claude" },
+                {
+                  account: Effect.succeed("codex"),
+                  target: Effect.succeed("claude"),
+                  move: Effect.flatMap(Ref.get(listed), move),
+                },
+              ),
+              ServerSettings.layerTest({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+              Layer.mock(NablaAgentRegistry.NablaAgentRegistry)({
+                sync: Ref.set(listed, "claude"),
+              }),
+              Layer.mock(NablaEngineRegistry.NablaEngineRegistry)({ sync: Effect.void }),
+              Layer.mock(NablaEngineRegistry.NablaRunningInstances)({}),
+            ),
+          ),
+        );
+        const handler = yield* HttpRouter.toHttpEffect(routes);
+        const request = HttpServerRequest.fromWeb(
+          new Request("http://127.0.0.1/api/nabla/lists/read", { method: "POST" }),
+        ).modify({ remoteAddress: Option.some("127.0.0.1") });
+        const response = yield* handler.pipe(
+          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+        );
+        assert.equal(response.status, 200);
+        yield* send(2, ON_CLAUDE);
+        yield* ended(2);
+        assert.deepEqual(
+          (yield* turns).map((turn) => turn.account),
+          ["codex", "claude"],
+        );
+      }).pipe(Effect.scoped),
+    ),
+  );
+
   it.live("goes on in a new conversation with its history, and finds the old one again", () =>
     withAgentChat("moved-agent", {}, ({ orchestrator, turns, move, send, ended }) =>
       Effect.gen(function* () {
@@ -914,6 +981,30 @@ describe("a chat whose plan reached its limit", () => {
     ),
   );
 
+  it.live("attributes answers on a busy session to the account that opened it", () => {
+    const answers: Array<ProviderInstanceId | undefined> = [];
+    return withAgentChat("answer-after-move", { background: true }, ({ move, send, ended }) =>
+      Effect.gen(function* () {
+        yield* move("claude");
+        yield* send(1, ON_CLAUDE);
+        yield* ended(1);
+        yield* move("claudeSecond");
+        yield* send(2, ON_CLAUDE);
+        yield* ended(2);
+        const opened = ProviderInstanceId.make("claude");
+        assert.deepEqual(answers, [opened, opened]);
+      }),
+    ).pipe(
+      Effect.provideService(NablaAccountRoom, {
+        turnEnded: ({ event }) =>
+          Effect.sync(() => {
+            if (event.status === "completed") answers.push(event.accountInstanceId);
+          }),
+        closedFor: Effect.succeed(() => undefined),
+      }),
+    );
+  });
+
   it.live("reports the account of the session that opened before a manual move", () => {
     const requests: Array<NablaNextPlanRequest> = [];
     return withAgentChat(
@@ -982,6 +1073,53 @@ describe("a chat whose plan reached its limit", () => {
           }),
       );
     },
+  );
+
+  it.live.each([
+    {
+      name: "names the account a failed turn ran on, also after another chat moved the agent",
+      twin: false,
+      accounts: ["claude", "claude"],
+    },
+    {
+      name: "names no account on a failure when two instances share its folder",
+      twin: true,
+      accounts: [undefined, undefined],
+    },
+  ])("$name", ({ twin, accounts }) =>
+    withAgentChat(
+      `failed-account-${twin}`,
+      {
+        background: true,
+        limitedRunOrdinal: 1,
+        otherLimit: 2,
+        twin,
+        nextPlan: { to: "claudeSecond" },
+      },
+      ({ orchestrator, turns, move, send, ended, otherChat }) =>
+        Effect.gen(function* () {
+          yield* move("claude");
+          const other = yield* otherChat;
+          yield* other.send(1, ON_CLAUDE);
+          yield* other.ended(1);
+          yield* send(1, ON_CLAUDE);
+          yield* ended(2);
+          // The agent is on the second account now, and this chat still on the first.
+          yield* other.send(2, ON_CLAUDE);
+          yield* other.ended(3);
+
+          assert.equal((yield* turns)[3]?.account, "claude");
+          const failures = yield* Effect.forEach([threadId, otherThreadId], (id) =>
+            Effect.map(orchestrator.getThreadProjection(id), ({ turnItems }) =>
+              turnItems.flatMap((item) => (item.type === "error" ? [item.failure] : [])),
+            ),
+          );
+          assert.deepEqual(
+            failures.flat().map((failure) => failure.accountInstanceId as string | undefined),
+            accounts,
+          );
+        }),
+    ),
   );
 
   it.effect("keeps a provider wake on the busy session after another chat moves", () =>

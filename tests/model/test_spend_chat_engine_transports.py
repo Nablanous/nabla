@@ -91,8 +91,7 @@ BEFORE = {
     ("agent-wrong-driver", "cli"): ("refuse", "subscription", "unknown_agent", "This chat instance does not belong to that specialized agent.", None, None),
     ("agent-above-ceiling", "cli"): ("refuse", "subscription", "runtime_mode_above_ceiling",
                                      "Reviewer may run with at most auto-accept-edits access, and this chat asked for full-access.", None, None),
-    ("agent-started-by-agent", "cli"): ("refuse", "subscription", "not_delegatable", "Only a person can start Reviewer.",
-                                        "Turn on Allow delegation for this agent in Agent Hub to let other agents use it.", None),
+    ("agent-started-by-agent", "cli"): ("allow", "subscription", None, None, None, "adm"),
     ("delegatable-subagent", "cli"): ("allow", "subscription", None, None, None, "adm"),
     ("disabled-agent", "cli"): ("refuse", "subscription", "disabled", "Turn on Use in chat for this agent in Agent Hub to use it in chat.", None, None),
     ("unknown-agent", "cli"): ("refuse", "subscription", "unknown_agent", "Nabla has no specialized agent with this id.", None, None),
@@ -118,6 +117,13 @@ def test_a_transport_outside_the_table_is_refused_before_any_agent_rule(agents, 
     for (scenario, phase, _), value in snapshot((transport,)).items():
         code = "door_unavailable" if scenario == "door-closed" else spend_chat_engine.TRANSPORT_NOT_ADMITTED
         assert value[:3] == ("refuse", "metered", code) and value[5] is None, (scenario, phase, value)
+
+
+@pytest.mark.parametrize("instance", ["nabla-helper", "nabla-unknown"])
+def test_a_specialized_agent_cannot_use_another_or_unknown_instance(agents, instance):
+    req, _ = _request("agent", "turn.start", "cli")
+    got = spend_chat_engine.decide({**req, "instanceId": instance})
+    assert (got["decision"], got["ticket"], got["reason"]["code"]) == ("refuse", None, "unknown_agent")
 
 
 def test_adding_a_word_to_the_transport_table_does_not_open_it(agents, monkeypatch):

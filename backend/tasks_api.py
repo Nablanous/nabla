@@ -486,11 +486,14 @@ def make_router(manager: Any) -> APIRouter:
         def rows() -> dict[str, Any]:
             found = tasks.list_connections()
             narrow = {row["id"]: connection_reach.limits(row) for row in found if not row.get("revoked_at")}
-            contacts = connection_contact.last_contacts([row["id"] for row in found if isinstance(row.get("id"), str)])
+            ids = [row["id"] for row in found if isinstance(row.get("id"), str)]
+            contacts = connection_contact.last_contacts(ids)
+            checks = connection_contact.check_stats(ids)
             return {
                 "connections": [team_compat.connection_response(row) for row in found],
                 "limits": {key: value for key, value in narrow.items() if value},
                 "contacts": contacts,
+                "checks": checks,
             }
 
         return {**await asyncio.to_thread(rows), "remote_mcp": await asyncio.to_thread(settings_connect.remote_mcp)}

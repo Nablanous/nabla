@@ -20,6 +20,7 @@ import { errorText } from '../lib/errorText.js'
 import { fmtWhen } from '../lib/format.js'
 import { fullWhen } from '../lib/fullWhen.js'
 import { useLiveProjects, useLiveRegistry } from '../lib/liveData.js'
+import { lastSeen, onForgetLastSeen } from '../lib/lastSeen.js'
 import { memoryFilter, memoryKeyKind, memoryNature, memoryNatureFilter, memoryPlace, memoryScopeLabel, memoryStatusLabel, savedBy } from '../lib/memoryCopy.js'
 import { SOURCE_TITLE, memorySource, readMemory, resolveMemorySource } from '../lib/memorySource.js'
 import MemoryGraphPanel from '../features/memory/MemoryGraphPanel.jsx'
@@ -632,21 +633,27 @@ function launcherSummary(status, loading) {
 }
 
 export default function Memory({ active = true, agent = '', onLeave = null, onReady = null, children = null }) {
-  const [status, setStatus] = useState(null)
-  const [statusLoading, setStatusLoading] = useState(() => !agent && active)
-  const [statusReady, setStatusReady] = useState(() => Boolean(agent))
-  const [notesReady, setNotesReady] = useState(() => Boolean(agent))
+  const [status, setStatus] = useState(() => (!agent && lastSeen.has('settings:memory-status') ? lastSeen.peek('settings:memory-status') : null))
+  const [statusLoading, setStatusLoading] = useState(() => !agent && active && !lastSeen.has('settings:memory-status'))
+  const [statusReady, setStatusReady] = useState(() => Boolean(agent) || lastSeen.has('settings:memory-status'))
+  const [notesReady, setNotesReady] = useState(() => Boolean(agent) || lastSeen.has('settings:memory-settings'))
   const [modalInitialView, setModalInitialView] = useState(null) // null | 'list' | 'graph'
   const [modalView, setModalView] = useState('list')
   const [openNode, setOpenNode] = useState(null)                 // 지식 그래프에서 들어간 점
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
 
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) {
+      setStatus(null)
+    }
+  }), [])
+
   useEffect(() => {
     if (agent || !active) return undefined
     let live = true
-    setStatusLoading(true)
-    api.memoryStatus()
+    if (!lastSeen.has('settings:memory-status')) setStatusLoading(true)
+    lastSeen.read('settings:memory-status', () => api.memoryStatus(), { scopes: ['local'], force: false })
       .then((st) => {
         if (live && st && typeof st === 'object' && !Array.isArray(st)) setStatus(st)
       })
@@ -733,7 +740,10 @@ export default function Memory({ active = true, agent = '', onLeave = null, onRe
               active={active}
               initialViewMode={modalInitialView}
               autoFocusSearch={modalInitialView === 'list'}
-              onStatusChange={setStatus}
+              onStatusChange={(st) => {
+                setStatus(st)
+                if (st && typeof st === 'object' && !Array.isArray(st)) lastSeen.set('settings:memory-status', st, { scopes: ['local'] })
+              }}
               onViewModeChange={setModalView}
               openNode={openNode}
               onOpenNode={setOpenNode}

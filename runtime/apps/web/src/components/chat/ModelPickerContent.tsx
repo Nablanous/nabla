@@ -17,7 +17,7 @@ import {
   resolveSelectableModel,
   sanitizeLabsFailingEntryName,
 } from "@nabla-engine/shared/model";
-import { useGT } from "gt-react";
+import { useGT } from "../../nabla/lazyGt";
 import { CircleAlertIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { formatProviderUpdateRequiredNotice } from "@nabla-engine/client-runtime/providerUpdateRequiredModels";

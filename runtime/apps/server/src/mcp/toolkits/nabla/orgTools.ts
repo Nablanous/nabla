@@ -231,7 +231,7 @@ const OrgTodosTool = Tool.make("nabla_org_todos", {
 const OrgTodoAddTool = Tool.make("nabla_org_todo_add", {
   ...orgShared,
   description:
-    "Record work you were asked to do, discovered or left for later. An open to-do linked to the same issue or PR is returned. Omit `team` for your team. `nabla_teams_list` lists allowed team ids. `at` defaults to `end`.",
+    "Record assigned, discovered or deferred work. Returns an open to-do already linked to this issue or PR. `at` defaults to `end`.",
   parameters: NablaMcpOrgTodoAddInput,
   success: NablaMcpOrgTodoAddResult,
 })

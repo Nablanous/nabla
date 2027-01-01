@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 from typing import Any, Optional
 
@@ -14,6 +15,17 @@ from _models import load_models
 
 REGISTRY = REPO_ROOT / "registry"
 MODELS = load_models(REGISTRY)
+
+
+def registry_with_claude(folder: Path) -> Path:
+    """에이전트 `claude` 가 등록된 registry. 공개판에는 기본 에이전트가 없어(Q-54) `folder` 에 뜬 사본에 시험의 에이전트를 둔다."""
+    if (REGISTRY / "roster" / "claude.json").is_file():
+        return REGISTRY
+    from _agent_specs import base_doc
+
+    shutil.copytree(REGISTRY, folder)
+    (folder / "roster" / "claude.json").write_text(json.dumps(base_doc("claude", "claude-code")), encoding="utf-8")
+    return folder
 
 
 def node(nid: str, prompt: str = "do the thing", **extra: Any) -> dict[str, Any]:

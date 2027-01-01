@@ -18,8 +18,10 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from backend import (agent_pictures, agent_prompts, api_errors, api_keys, audit, builder_library, builder_templates, chat_engine, chat_engines, connect_own, default_model, functions,
-                     graph_util, ingress, read_scope, repository_edit, roster, roster_api, runs_api, skill_hub, skill_store, storage, studio_tools, text_clean)
+from backend import (agent_changes, agent_pictures, agent_prompts, agent_specs, api_errors, api_keys, app_catalog, app_connections, app_directory, audit, availability, builder_library, builder_templates,
+                     chat_engine, chat_engines, connect_own, default_model, functions, graph_util, ingress, optional_modules, read_scope, repository_edit, roster, roster_api, runs_api,
+                     skill_hub, skill_store, storage, studio_tools, text_clean)
+from backend.automations import store as automations_store
 from backend.away_door import asked_here, holds, in_line, key_name, let_in, models, only, sayable
 
 _ROW = ("agentId", "instanceId", "enabled", "refusal", "baseAgentId", "baseDriver", "model", "permissionCeiling", "runtimeModeCeiling", "delegatable")
@@ -36,19 +38,31 @@ async def agent_hub(request: Request):
     """본인에게만 카드와 Chat 가능 여부를 보인다. 읽는 사이에 승인을 거두면 답도 내주지 않는다."""
     device = asked_here(request)
     let_in(device)
-    result, docs = await asyncio.to_thread(_hub_cards)
-    agents = result["agents"]
-    shown = [docs.get(agent["id"]) for agent in agents]
-    # HTTP 외에는 _screen_reads 한 줄에 선다. 뒤쪽도 읽을 수 있도록 묶음 크기에 따라 한 기한을 정한다.
-    queued = sum(1 for doc in shown if doc and doc.get("enabled") is not False and doc.get("runtime") not in roster.HTTP_RUNTIMES)
-    deadline = asyncio.get_running_loop().time() + min(5.0, 1.0 + 0.1 * queued)
-    statuses = [_hub_status(doc, deadline) for doc in shown]
-    (busy, waiting), *states = await asyncio.gather(_hub_activity(request.app.state.manager), *statuses)
-    for agent, status in zip(agents, states):
+    (busy, waiting), (result, states) = await asyncio.gather(
+        _hub_activity(request.app.state.manager),
+        _cards_and_statuses(),
+    )
+    for agent, status in zip(result["agents"], states):
         aid = agent["id"]
         agent["status"] = status
         agent["busy"] = aid in busy
         agent["waiting"] = aid in waiting
+    let_in(device)
+    return result
+
+
+@router.get("/agent-hub/agents/{agent_id}")
+async def agent_hub_agent(agent_id: str, request: Request):
+    """본인에게만 에이전트 한 편의 상세를 보인다(D923). 읽는 사이에 승인을 거두면 답도 내주지 않는다."""
+    device = asked_here(request)
+    let_in(device)
+    result, doc = await asyncio.to_thread(_hub_agent_detail, agent_id)
+    deadline = asyncio.get_running_loop().time() + 1.0
+    (busy, waiting), status = await asyncio.gather(_hub_activity(request.app.state.manager), _hub_status(doc, deadline))
+    aid = result["agent"]["id"]
+    result["agent"]["status"] = status
+    result["agent"]["busy"] = aid in busy
+    result["agent"]["waiting"] = aid in waiting
     let_in(device)
     return result
 
@@ -77,6 +91,58 @@ async def _hub_activity(manager: Any) -> tuple[set[str], set[str]]:
     return busy, waiting
 
 
+def _format_hub_status(status: dict[str, Any]) -> dict[str, Any]:
+    if status.get("checking") or status.get("error"):
+        return {}
+    out = {key: status[key] for key in ("installed", "logged_in", "uniqueness_verified") if isinstance(status.get(key), bool)}
+    if status.get("duplicate_of"):
+        out["duplicate_of"] = True
+    if status.get("key") == "missing":
+        out["key"] = "missing"
+    source = ((status.get("snapshot") or {}).get("auth") or {}).get("source")
+    if source in ("endpoint_key", "harness_key"):
+        out["snapshot"] = {"auth": {"source": source}}
+    ready = status.get("readiness") or {}
+    if ready.get("state") in ("ready", "offline", "failing"):
+        out["readiness"] = {"state": ready["state"]}
+        if ready.get("reason_code") in ("model_disabled", "model_ended", "model_unavailable"):
+            out["readiness"]["reason_code"] = ready["reason_code"]
+    return out
+
+
+def _hub_cards_and_cli_statuses() -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
+    """카드 목록과 비-HTTP 상태를 같은 `read_scope` 한 차례로 읽어 로스터 · 모델 목록을 두 번 짓지 않는다(D927)."""
+    with read_scope.scope():
+        result, docs = _hub_cards()
+        shown = [docs.get(agent["id"]) for agent in result["agents"]]
+        states: list[dict[str, Any]] = [{} for _ in shown]
+        http_items: list[tuple[int, dict[str, Any]]] = []
+        for idx, doc in enumerate(shown):
+            if not doc or doc.get("enabled") is False:
+                continue
+            if doc.get("runtime") in roster.HTTP_RUNTIMES:
+                http_items.append((idx, doc))
+                continue
+            try:
+                states[idx] = _format_hub_status(roster_api._bulk_status_one(doc, cached_only=False, opened=False))
+            except Exception:  # noqa: BLE001 - 한 편의 오류가 다른 카드를 막지 않는다
+                pass
+        return result, states, http_items
+
+
+async def _cards_and_statuses() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """카드와 상태를 한 차례 `_screen_reads` 로 읽고 HTTP 편만 따로 잰다(D927)."""
+    result, states, http_items = await roster_api._screen_reads.run(_hub_cards_and_cli_statuses)
+    if http_items:
+        lane_deadline = asyncio.get_running_loop().time() + 1.0
+
+        async def _read_http(idx: int, doc: dict[str, Any]) -> None:
+            states[idx] = await _hub_status(doc, lane_deadline)
+
+        await asyncio.gather(*(_read_http(idx, doc) for idx, doc in http_items))
+    return result, states
+
+
 async def _hub_status(doc: dict[str, Any] | None, lane_deadline: float) -> dict[str, Any]:
     """카드 판정에 쓰는 값만 새로 짓는다. 중복 계정의 id, 키 이름, 사유 문장은 싣지 않는다."""
     if not doc or doc.get("enabled") is False:
@@ -88,22 +154,7 @@ async def _hub_status(doc: dict[str, Any] | None, lane_deadline: float) -> dict[
         else:
             async with asyncio.timeout_at(lane_deadline):
                 status = await roster_api.screen_status_async(doc)
-        if status.get("checking") or status.get("error"):
-            return {}
-        out = {key: status[key] for key in ("installed", "logged_in", "uniqueness_verified") if isinstance(status.get(key), bool)}
-        if status.get("duplicate_of"):
-            out["duplicate_of"] = True
-        if status.get("key") == "missing":
-            out["key"] = "missing"
-        source = ((status.get("snapshot") or {}).get("auth") or {}).get("source")
-        if source in ("endpoint_key", "harness_key"):
-            out["snapshot"] = {"auth": {"source": source}}
-        ready = status.get("readiness") or {}
-        if ready.get("state") in ("ready", "offline", "failing"):
-            out["readiness"] = {"state": ready["state"]}
-            if ready.get("reason_code") in ("model_disabled", "model_ended", "model_unavailable"):
-                out["readiness"]["reason_code"] = ready["reason_code"]
-        return out
+        return _format_hub_status(status)
     except Exception:  # noqa: BLE001 - 한 편의 상태를 읽지 못하면 모델만 보인다
         return {}
 
@@ -173,10 +224,9 @@ def _hub_team(row: dict[str, Any], docs: dict[str, Any], teams: dict[str, str]) 
     return {"name": teams[row["meta"]["id"]], "members": members}
 
 
-@read_scope.scoped
-def _hub_cards() -> tuple[dict[str, Any], dict[str, Any]]:
-    # 홈은 특화 에이전트(Studio 폼 포함)와 설계 도우미만이다. 엔진 목록에는 팀을 대표하는 줄도 있어 그대로 쓰지 않는다.
-    items = {item.agent_id: item for item in chat_engine.engine_agents()}
+def _hub_cards_body() -> tuple[dict[str, Any], dict[str, Any]]:
+    # 홈은 특화 에이전트(Studio 폼 포함)와 설계 도우미만이다. 버릴 팀 엔진 행은 아예 짓지 않는다(D927).
+    items = {item.agent_id: item for item in chat_engine.engine_agents(include_teams=False)}
     docs = {doc["id"]: doc for doc in roster.list_agents() if roster._ID_RE.fullmatch(doc["id"])}
     agents = [_hub_agent(item.doc, item) for item in items.values() if item.assistant is not None]
     agents.extend(_hub_agent(doc, items.get(aid)) for aid, doc in docs.items() if roster.is_specialized(doc))
@@ -190,6 +240,223 @@ def _hub_cards() -> tuple[dict[str, Any], dict[str, Any]]:
     rows = storage.list_structures()
     names = {row["meta"]["id"]: _hub_text(row["meta"].get("name")) or "Team" for row in rows}
     return {"agents": agents, "teams": [_hub_team(row, docs, names) for row in rows]}, docs
+
+
+@read_scope.scoped
+def _hub_cards() -> tuple[dict[str, Any], dict[str, Any]]:
+    # 표시 읽기라 로그인 프로브를 기다리지 않고 식거나 빈 확인만 뒤에서 한 번 깨운다(D927)
+    with availability.display_reads():
+        result, docs = _hub_cards_body()
+    roster_api.warm_display_checks(list(docs.values()))
+    return result, docs
+
+
+def _sayable_str(value: Any) -> str:
+    if not isinstance(value, str) or "@" in value:
+        return ""
+    clean = sayable(value)
+    return clean if isinstance(clean, str) else ""
+
+
+def _hub_instructions(text: str) -> dict[str, Any]:
+    """D918 미리 보기와 같은 규칙(`agent_specs._text_problems`)으로 지시문을 거른다."""
+    blocked = agent_specs._text_problems("Instructions", text)
+    return {"text": None, "blocked": blocked} if blocked else {"text": text, "blocked": []}
+
+
+def _hub_agent_skills(doc: dict[str, Any], *, editable: bool) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    all_skills = {skill.name: skill for skill in skill_store.list_skills()}
+    attached, seen = [], set()
+    for entry in (doc.get("harness") or {}).get("skills") or []:
+        if not isinstance(entry, str):
+            continue
+        stem = skill_store.stem(entry)
+        if not stem or stem in seen or not skill_store.NAME_RE.fullmatch(stem):
+            continue
+        skill = all_skills.get(stem)
+        if skill is not None and builder_library.is_tool(skill):
+            continue
+        seen.add(stem)
+        attached.append({
+            "id": stem,
+            "name": (_hub_text(skill.title or skill.name) if skill else _hub_text(stem)) or stem,
+            "description": _hub_text(skill.head.get("description") or "") if skill else "",
+        })
+    choices = [
+        {"id": skill.name, "name": _hub_text(skill.title or skill.name) or skill.name, "description": _hub_text(skill.head.get("description") or "")}
+        for skill in all_skills.values()
+        if not skill.draft and not builder_library.is_tool(skill)
+    ] if editable else []
+    return attached, choices
+
+
+def _hub_agent_tools(doc: dict[str, Any]) -> list[dict[str, str]]:
+    out, seen = [], set()
+    for row in studio_tools.for_agent(doc["id"]):
+        tid = _sayable_str(row.get("id"))
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        out.append({"id": tid, "name": _hub_text(row.get("name")) or tid, "description": _hub_text(row.get("description"))})
+    skill_tools = [
+        skill_store.stem(entry)[len(builder_library.PREFIX):]
+        for entry in (doc.get("harness") or {}).get("skills") or []
+        if isinstance(entry, str) and skill_store.stem(entry).startswith(builder_library.PREFIX)
+    ]
+    for raw_id in [*(doc.get("studioToolIds") or []), *skill_tools]:
+        tid = _sayable_str(raw_id)
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        skill = skill_store.load(builder_library.PREFIX + tid)
+        out.append({
+            "id": tid,
+            "name": _hub_text((skill.title if skill else None) or tid) or tid,
+            "description": _hub_text(skill.head.get("description") if skill else ""),
+        })
+    return out
+
+
+def _hub_agent_apps(doc: dict[str, Any], tool_ids: set[str]) -> list[dict[str, str]]:
+    out, seen = [], set()
+    try:
+        connections = app_connections.read(doc["id"]).get("connections") or []
+    except app_connections.AppError:
+        connections = []
+    for conn in connections:
+        if not isinstance(conn, dict) or not (conn.get("enabled") is True or conn.get("state") == "sign_in_needed"):
+            continue
+        app_id = _sayable_str(conn.get("app"))
+        if not app_id or app_id in seen:
+            continue
+        seen.add(app_id)
+        entry = app_catalog.get(app_id) or app_directory.get(app_id)
+        out.append({"id": app_id, "name": _hub_text((entry or {}).get("name") or conn.get("name") or app_id) or app_id})
+    mcp_ids = [sid for sid in (doc.get("harness") or {}).get("mcp") or [] if isinstance(sid, str)]
+    if mcp_ids:
+        server_names: dict[str, str] = {}
+        if optional_modules.present("backend.mcp.registry"):
+            from backend.mcp import registry as mcp_registry
+
+            server_names = {row["id"]: str(row.get("name") or row["id"]) for row in mcp_registry.list_servers(include_state=False) if isinstance(row.get("id"), str)}
+        for raw_sid in mcp_ids:
+            sid = _sayable_str(raw_sid)
+            if not sid or sid in seen or sid in tool_ids or (sid.startswith("studio_") and sid[7:] in tool_ids):
+                continue
+            seen.add(sid)
+            out.append({"id": sid, "name": _hub_text(server_names.get(sid) or sid) or sid})
+    return out
+
+
+def _hub_agent_teams(agent_id: str) -> list[dict[str, str]]:
+    out = []
+    for row in storage.list_structures():
+        try:
+            nodes = [node for node in row["graph"]["nodes"] if isinstance(node, dict) and not functions.is_function(node)]
+        except (AttributeError, KeyError, TypeError):
+            continue
+        if any(node.get("agent_ref") == agent_id or (isinstance(node.get("pool"), list) and agent_id in node["pool"]) for node in nodes):
+            tid = _sayable_str(row["meta"].get("id"))
+            if tid:
+                out.append({"id": tid, "name": _hub_text(row["meta"].get("name")) or "Team"})
+    return out
+
+
+def _hub_agent_routines(agent_id: str) -> list[dict[str, Any]]:
+    out = []
+    for defn in automations_store.list_definitions():
+        owner = defn.get("owner") if isinstance(defn.get("owner"), dict) else {}
+        if owner.get("agent_id") == agent_id:
+            rid = _sayable_str(defn.get("id"))
+            if rid:
+                out.append({"id": rid, "name": _hub_text(defn.get("name")) or rid, "enabled": defn.get("enabled") is True})
+    return out
+
+
+def _hub_permission(doc: dict[str, Any], item: chat_engine.EngineAgent | None) -> str | None:
+    if item is not None:
+        row = (item.own or item).summary
+        mode = row.get("runtimeModeCeiling")
+        if mode == "auto":
+            return "auto"
+        if item.ceiling == "edits" and mode == "approval-required":
+            return "ask"
+        if item.ceiling in chat_engine.CEILINGS:
+            return item.ceiling
+        if mode == "auto-accept-edits":
+            return "edits"
+        if mode == "full-access":
+            return "full"
+    declared = roster.permission_ceiling(doc)
+    if declared:
+        return declared
+    if (doc.get("capabilities") or {}).get("permission") == "unenforced":
+        return "unenforced"
+    return None
+
+
+def _hub_agent_detail_body(agent_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if not roster._ID_RE.fullmatch(agent_id):
+        raise HTTPException(404, "Agent not found")
+    items = {item.agent_id: item for item in chat_engine.engine_agents(include_teams=False)}
+    item = items.get(agent_id)
+    if item is not None and item.assistant is not None:
+        row = (item.own or item).summary
+        agent = {**_hub_agent(item.doc, item), "editable": False}
+        return {
+            "agent": agent,
+            "version": "",
+            "instructions": _hub_instructions(str(item.assistant.instructions or "").strip()),
+            "model": {"id": "", "submodel": _sayable_str(row.get("model")), "effort": _sayable_str(row.get("effort"))},
+            "skills": [],
+            "skill_choices": [],
+            "tools": [],
+            "apps": [],
+            "teams": _hub_agent_teams(agent_id),
+            "routines": _hub_agent_routines(agent_id),
+            "permission": _hub_permission(item.doc, item),
+        }, None
+    doc = roster.agent_in_scope(agent_id)
+    if doc is None or not roster.is_specialized(doc):
+        raise HTTPException(404, "Agent not found")
+    editable = agent_changes.is_editable(doc)
+    agent = {**_hub_agent(doc, item), "editable": editable}
+    if len((agent["picture"] or {}).get("image", "")) > connect_own.ANSWER_MAX * 3 // 4:
+        agent["picture"] = None
+    prompt = agent_prompts.view(doc)
+    settings = chat_engine.read_settings()
+    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+    harness = doc.get("harness") if isinstance(doc.get("harness"), dict) else {}
+    skills, skill_choices = _hub_agent_skills(doc, editable=editable)
+    tools = _hub_agent_tools(doc)
+    apps = _hub_agent_apps(doc, {tool["id"] for tool in tools})
+    return {
+        "agent": agent,
+        "version": agent_changes.agent_version(doc, prompt, settings),
+        "instructions": _hub_instructions(prompt["text"]),
+        "model": {
+            "id": _sayable_str(engine.get("model_id")),
+            "submodel": _sayable_str(engine.get("submodel") or engine.get("model")),
+            "effort": _sayable_str(harness.get("effort")),
+        },
+        "skills": skills,
+        "skill_choices": skill_choices,
+        "tools": tools,
+        "apps": apps,
+        "teams": _hub_agent_teams(agent_id),
+        "routines": _hub_agent_routines(agent_id),
+        "permission": _hub_permission(doc, item),
+    }, doc
+
+
+@read_scope.scoped
+def _hub_agent_detail(agent_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    # 표시 읽기라 로그인 프로브를 기다리지 않고 식거나 빈 확인만 뒤에서 한 번 깨운다(D927)
+    with availability.display_reads():
+        result, doc = _hub_agent_detail_body(agent_id)
+    if doc is not None:
+        roster_api.warm_display_checks([doc])
+    return result, doc
 
 
 # ── 카드가 고르게 할 것 ───────────────────────────────────────────────────────────────

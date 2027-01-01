@@ -353,6 +353,6 @@ def test_engine_claude_usage_flows_to_usage_api_and_agent_kit_when_oauth_returns
 
     assert state("claude-2") == state("claude") == ("warning", None)
     listing_with_usage["instances"][-1]["closed"] = {"why": "refused", "until": None}
-    assert state("claude-2") == ("exhausted", "usage_limited") and state("claude") == ("warning", None)
+    assert state("claude-2") == ("exhausted", "account_refused") and state("claude") == ("warning", None)
     del listing_with_usage["instances"][-1]["closed"]
     assert state("claude-2") == ("warning", None)

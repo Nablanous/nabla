@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from backend import model_catalog as mc
-from backend import agent_profiles, assignment, availability, harness_acp, model_tasks, pricing, spend_gate, storage
+from backend import agent_profiles, assignment, availability, harness_acp, model_discovery, model_tasks, pricing, single, spend_gate, storage
 
 from _models import load_models
 from _paths import REPO_ROOT
@@ -252,15 +252,15 @@ def test_the_2026_10_28_price_research_is_in_the_catalog():
     assert DOC["updated"] >= "2026-10-28"
     # 비어 있던 xAI 줄(함께 채운 grok-build-0.1 은 2026-11-19 에 끝났다)
     assert _triple(_api_price("xai-api", "grok-4.3")) == (1.25, 0.2, 2.5)
-    # Gemini 캐시 단가 - 다섯은 Google 공식 페이지, 공식 페이지에서 내려간 둘은 cursor.com(보조 출처)이라 확인 못 한 칸으로 남는다
+    # 기본 단가는 이전 기록에도 쓴다. 3.7과 3.5는 Developer API 표에 캐시 단가가 따로 없다.
     cached = {m: _api_price("gemini-api", m)["cached_input"] for m in (
         "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3.7-flash",
         "gemini-3.5-flash")}
     assert cached == {"gemini-3.8-flash": 0.075, "gemini-3.6-flash": 0.075, "gemini-3.5-flash-lite": 0.03, "gemini-3.1-pro-preview": 0.2,
                       "gemini-3.1-flash-lite": 0.025, "gemini-3.7-flash": 0.075, "gemini-3.5-flash": 0.15}
+    price = _api_price("gemini-api", "gemini-3.5-flash")
+    assert price["sources"] == [CURSOR_DOCS] and price["note"].startswith("Secondary source")
     for model in ("gemini-3.7-flash", "gemini-3.5-flash"):
-        price = _api_price("gemini-api", model)
-        assert price["sources"] == [CURSOR_DOCS] and price["note"].startswith("Secondary source"), model
         assert "price" in _combo(DOC, "nabla-api", "gemini-api", model)["unverified"], model
     for model in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite"):
         assert _api_price("gemini-api", model)["sources"] == ["https://ai.google.dev/gemini-api/docs/pricing"], model
@@ -373,6 +373,43 @@ def test_the_claude_api_starts_on_the_current_sonnet_at_the_same_price():
     assert new["price"]["cached_input"] < old["price"]["cached_input"]
 
 
+@pytest.mark.parametrize("rid", ["grok-cli", "grok-acp"])
+def test_grok_beta_only_after_the_cli_lists_it(rid):
+    name = "grok-5-beta"
+    before = mc.Catalog({**DOC, "combos": [c for c in DOC["combos"] if c["model"] != name]})
+    original = mc.project_row(next(r for r in RAW_ROWS if r["id"] == rid), before)
+    base = ROWS[rid]
+    assert base == original
+    normal = "Available models:\n  * grok-4.7 (default)\n"
+    model_discovery.note_grok_models(normal)
+    assert model_discovery.apply_discovery([base]) == model_discovery.with_new_models([base]) == [original]
+
+    model_discovery.note_grok_models(normal + f"  - {name}\n")
+    [row] = model_discovery.apply_discovery([base])
+    assert row["submodels"] == [*original["submodels"], name]
+    assert row["submodel_labels"] == {**original["submodel_labels"], name: "Grok 5 Beta"}
+    levels = ["low", "medium", "high", "max"]
+    assert row["submodel_efforts"] == {**original["submodel_efforts"], name: levels}
+    assert agent_profiles.model_default_effort(row, name, single.supported_efforts(row, name)) == "medium"
+    facts = row["catalog"]["combos"][name]
+    assert (facts["effort_default"], facts["context"], facts["images"]) == ("medium", 576_000, True)
+    assert name not in ROWS["grok-api"]["submodels"]
+    assert mc.billing_class(row, name) == "subscription" and mc.outside_plan(row, name) is None
+    assert storage.validate_model_entry(row, projected=True) == []
+    assert model_discovery.with_new_models([base]) == [row]
+
+    def first(entry):
+        agent = {"id": "grok", "name": "Grok Build", "runtime": "cli", "enabled": True, "engine": {"model_id": rid}}
+        snapshot = agent_profiles.snapshot_data(agents=[agent], models=[{**entry, "available": True, "enabled": True}], usage_snapshot={"agents": []})
+        return assignment.recommend_route(task_kind="coding", snapshot=snapshot, persist_cache=False)["choice"]["submodel"]
+
+    assert first(row) == first(original) == row["cli_model"] == "grok-4.7"
+    assert row.get("default_submodel") == original.get("default_submodel")
+    model_discovery.note_grok_models(normal)
+    assert model_discovery.apply_discovery([base]) == [original]
+    assert base == original
+
+
 def test_composer_runs_inside_the_grok_plan_and_says_what_is_not_known():
     c = _combo(DOC, "grok", "xai-subscription", "composer-2.5")
     assert (c["label"], c["context"], c["efforts"], c["price"], c["verified"]) == ("Composer 2.5", 200_000, None, None, "2026-12-26")
@@ -389,7 +426,7 @@ def test_composer_runs_inside_the_grok_plan_and_says_what_is_not_known():
 
 #: 이 조사가 더하거나 바꾼 단가 - 출처 URL 과 확인한 날을 들어야 한다(찾지 못했다고 적은 o3 · o4-mini 딥 리서치는 아래에서 따로 잰다)
 CHANGED = [("xai-api", m) for m in ("grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3")] + [
-    ("gemini-api", m) for m in ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash",
+    ("gemini-api", m) for m in ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash",
                                 "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview")] + [
     ("gemini-research", "deep-research-preview-04-2026"), ("gemini-research", "deep-research-max-preview-04-2026"),
     ("anthropic-api", "claude-sonnet-5-5"), ("anthropic-api", "claude-haiku-5-5"),
@@ -406,7 +443,8 @@ PRICES_2026_12_27 = {
     ("openrouter-api", "openai/gpt-6-luna"): ((0.1, 0.01, 0.5), (0.2, 0.02, 0.75)),
 }
 CHECKED = [(*key, "2026-10-28") for key in CHANGED] + [(*key, "2026-12-27") for key in (
-    *PRICES_2026_12_27, ("sakana-api", "fugu-ultra-v1.1"), ("sakana-api", "fugu-ultra-v1.0"))]
+    *PRICES_2026_12_27, ("sakana-api", "fugu-ultra-v1.1"), ("sakana-api", "fugu-ultra-v1.0"))] + [
+    ("gemini-api", "gemini-3.7-flash", "2027-01-01")]
 
 
 @pytest.mark.parametrize("endpoint,model,day", CHECKED)
@@ -523,10 +561,13 @@ def test_the_projected_rows_carry_the_announced_price_steps():
     assert pricing.cost_usd(gemini, tokens, submodel="gemini-4-argon", at=december - timedelta(seconds=1)) == 12.0
     assert pricing.cost_usd(gemini, tokens, submodel="gemini-4-argon", at=december) == 24.0
     new_year = datetime(2027, 1, 1, tzinfo=UTC)
-    for sub in (None, "gemini-3.8-flash", "gemini-3.6-flash"):                                                   # 3.8 Flash 는 행의 기본 모델이다
+    for sub in (None, "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"):                              # 3.8 Flash 는 행의 기본 모델이다
         assert pricing.cost_usd(gemini, tokens, submodel=sub, at=new_year - timedelta(seconds=1)) == 4.5, sub
         assert pricing.cost_usd(gemini, tokens, submodel=sub, at=new_year) == 9.0, sub
     cached = {"input": 1_000_000, "cached": 1_000_000, "output": 0}
+    assert pricing.cost_usd(gemini, cached, submodel="gemini-3.7-flash", at=new_year - timedelta(seconds=1)) == 0.075
+    assert pricing.cost_usd(gemini, cached, submodel="gemini-3.7-flash", at=new_year) == 0.15
+    assert pricing.cost_usd(gemini, {"input": 1_000_000}, submodel="gemini-3.7-flash", at=new_year) == 1.5
     assert pricing.cost_usd(gemini, cached, submodel="gemini-3.6-flash", at=new_year) == 0.15                   # 캐시 단가도 단계가 바꾼다
     assert pricing.table_for(gemini, "gemini-4-argon", at=december)["input_per_mtok"] == 4.0
 
@@ -667,6 +708,7 @@ def test_ordinary_key_variable_names_pass(name):
     (lambda d: d["combos"][0].update(context=0), "context"),
     (lambda d: d["combos"][0].update(thinking="maybe"), "thinking"),
     (lambda d: d["combos"][0].update(images="png"), "images"),
+    (lambda d: d["combos"][0].update(discovery_only="false"), "discovery_only"),
     (lambda d: d["endpoints"]["anthropic-api"].update(image_tokens=0), "image_tokens"),
     (lambda d: d["endpoints"]["anthropic-api"].update(image_tokens="4784"), "image_tokens"),
     (lambda d: d["combos"][0].update(unverified=["vibes"]), "unverified"),
@@ -769,6 +811,7 @@ IMAGE_INPUT = {
     "gemini-api": {"gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview",
                    "gemini-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"},
     "xai-api": {"grok-4.7"},
+    "xai-subscription": {"grok-5-beta"},
     "deepseek-openai": {"deepseek-flash"},
     "sakana-api": {"sakana-namazu-v1.0"},                                     # 2026-12-26 모델 문서: "Supported (URL and base64)"
 }

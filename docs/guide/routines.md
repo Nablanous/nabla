@@ -83,6 +83,8 @@ You can use parts of the request in the task: `{{body.issue.title}}`, `{{headers
 
 **Webhook options** has filters, a signature check and ways to skip repeats. **All requests** shows the last 50 and what came of each one.
 
+With **Add decision**, a [Decision tool](skills.md#decision-tools) reads a part of each request first. On **Yes** the routine runs, on **No** it skips the request, and on **Unsure** it asks you in Inbox. You turn on such a routine at the computer where it runs. **Run now** does not ask the tool.
+
 Anyone who has the address can start the routine, so keep it as safe as a password. **New address** makes another one, and the old one stops working at once.
 
 ## Give it to a team
@@ -113,6 +115,7 @@ Your jobs in Hermes stay as they are until you pause them. **Rollback · resume 
 
 ## Good to know
 
+- To see the routines of another of your computers, pick that computer in **Routines**. You can turn them on or off and run them from there. See [Your computers](computers.md#work-on-the-other-computer).
 - Routines run while Nabla is open and the computer is awake. After a break, Nabla catches up on the latest missed run only. A webhook request that comes while the computer is off is lost.
 - A run in Chat stops when it reaches its time limit. The time it waits for you does not count.
 - A routine does not start again while its last run is still at work.

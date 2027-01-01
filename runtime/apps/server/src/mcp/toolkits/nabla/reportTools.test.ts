@@ -676,6 +676,10 @@ it.effect(
       yield* reports.sync;
       expect(reports.enabled()).toBe(false);
       expect(reports.reviewEnabled()).toBe(true);
+      const grant = reports.listingGrant("review");
+      expect(grant).toBeDefined();
+      yield* reports.sync;
+      expect(reports.listingGrant("review")).toBe(grant);
       expect(yield* visible()).toEqual([true, true, true]);
 
       // Outside OAuth and linked computers never see them even on an admin engine.
@@ -708,6 +712,7 @@ it.effect(
       server.settings = "ask";
       server.review = true;
       yield* reports.sync;
+      expect(reports.listingGrant("review")).not.toBe(grant);
       expect(yield* visible()).toEqual([true, true, true]);
       server.settings = "missing";
       yield* reports.sync;

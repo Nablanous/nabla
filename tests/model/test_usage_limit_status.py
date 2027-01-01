@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -113,6 +114,106 @@ def test_parse_reset_time_handles_epoch_iso_relative_and_unknown():
     assert res_unknown is not None
     assert res_unknown["resets_at"] is None
     assert parse_reset_time("HTTP 429: Too Many Requests", now=fixed_now) is None
+
+
+def _use_local_zone(monkeypatch, zone):
+    local = ZoneInfo(zone)
+
+    def offset_at(at):
+        wall = at.astimezone(local) if at.tzinfo else at.replace(tzinfo=local)
+        return timezone(wall.utcoffset())
+
+    monkeypatch.setattr("backend.usage_limit._local_timezone", offset_at, raising=False)
+
+
+@pytest.mark.parametrize("zone", ["Asia/Seoul", "America/New_York", "UTC"])
+@pytest.mark.parametrize("message, expected", [
+    ("You’ve hit your usage limit for gpt-6.3-astra. Switch to another model now, or try again at "
+     "Jan 8th, 2027 10:25 AM.", datetime(2027, 1, 8, 10, 25)),
+    ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+     "https://chatgpt.com/settings/usage to purchase more credits or try again at 7:20 PM.",
+     datetime(2027, 1, 1, 19, 20)),
+    ("You’ve hit your usage limit. Upgrade to Plus to continue using Codex "
+     "(https://chatgpt.com/explore/plus), or try again at Jan 8th, 2027 10:25 AM.",
+     datetime(2027, 1, 8, 10, 25)),
+    ("You’ve hit your usage limit. To get more access now, send a request to your admin or try again "
+     "at 7:20 PM.", datetime(2027, 1, 1, 19, 20)),
+    ("You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits "
+     "or try again at Jan 8th, 2027 10:25 AM.", datetime(2027, 1, 8, 10, 25)),
+    ("You’ve hit your usage limit. Try again at 7:20 PM.", datetime(2027, 1, 1, 19, 20)),
+    ("You’ve hit your usage limit. Try again at Jul 8th, 2027 10:25 AM.", datetime(2027, 7, 8, 10, 25)),
+])
+def test_codex_local_reset(monkeypatch, zone, message, expected):
+    _use_local_zone(monkeypatch, zone)
+    now = datetime(2027, 1, 1, 1, tzinfo=timezone.utc)
+    info = classify_usage_limit(message, provider="codex", now=now)
+    assert info["resets_at"] == expected.replace(tzinfo=ZoneInfo(zone)).isoformat()
+
+
+def test_codex_sentence_is_not_called_claude():
+    for message in ("You’ve hit your usage limit. Try again at 7:20 PM.",
+                    "You’ve hit your usage limit for gpt-6.3-astra. Switch to another model now, or try again at "
+                    "Jan 8th, 2027 10:25 AM."):
+        assert classify_usage_limit(message)["provider"] == "generic"
+    message = "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage or try again at 7:20 PM."
+    assert classify_usage_limit(message)["provider"] == "codex"
+
+
+@pytest.mark.parametrize("year", ["0001", "1960", "9999"])
+def test_a_year_the_pc_cannot_convert_does_not_raise(year):
+    message = f"You’ve hit your usage limit. Try again at Dec 31st, {year} 11:25 PM."
+    assert parse_reset_time(message).startswith(f"{year}-12-31T23:25:00")
+
+
+def test_local_reset_rollover_and_explicit_times(monkeypatch):
+    _use_local_zone(monkeypatch, "America/New_York")
+    now = datetime(2027, 3, 14, 4, tzinfo=timezone.utc)  # 뉴욕은 서머타임 시작 전날 밤
+    assert parse_reset_time("resets 7:20 PM", now=now) == "2027-03-14T19:20:00-04:00"
+    assert parse_reset_time("resets 7:20 PM UTC", now=now) == "2027-03-14T19:20:00+00:00"
+    assert parse_reset_time("resets Mar 14 at 7:20 PM KST", now=now) == "2027-03-14T19:20:00+09:00"
+    assert parse_reset_time("resets 2027-03-14T19:20:00", now=now) == "2027-03-14T19:20:00+00:00"
+    assert parse_reset_time("resets in 2h 30m", now=now) == "2027-03-14T06:30:00+00:00"
+
+
+@pytest.mark.parametrize("message, kind, reset", [
+    ("You've hit your session limit · resets 2pm (Asia/Seoul)", "five_hour_limit", "2027-01-01T14:00:00+09:00"),
+    ("You've hit your Opus limit · resets Jan 3, 10pm (Asia/Seoul)", "weekly_limit", "2027-01-03T22:00:00+09:00"),
+    ("You've hit your Sonnet limit · resets Jan 3 at 10pm (Asia/Seoul)", "weekly_limit", "2027-01-03T22:00:00+09:00"),
+    ("You've hit your Fable limit · resets Jan 3, 10pm (Asia/Seoul)", "weekly_limit", "2027-01-03T22:00:00+09:00"),
+    ("You've reached your Fable limit for this week", "weekly_limit", None),
+    ("You've hit your monthly spend limit", "usage_limit", None),
+    ("You’ve reached your Haiku limit", "weekly_limit", None),
+    ("You have hit your Mythos limit", "weekly_limit", None),
+    ("You have reached your Nova Max limit for this week", "weekly_limit", None),
+    ("You’ve hit your Nova limit · resets 2pm (Asia/Seoul)", "weekly_limit", "2027-01-01T14:00:00+09:00"),
+])
+def test_claude_plan_limit_sentences(message, kind, reset):
+    info = classify_usage_limit(message, now=datetime(2027, 1, 1, 1, tzinfo=timezone.utc))
+    assert info is not None
+    assert (info["provider"], info["kind"], info["resets_at"]) == ("claude", kind, reset)
+
+
+@pytest.mark.parametrize("message", [
+    "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
+    "You hit your spend cap set by the owner of your workspace.",
+])
+def test_codex_workspace_spend_cap(message):
+    info = classify_usage_limit(message, now=datetime(2027, 1, 1, tzinfo=timezone.utc))
+    assert info is not None
+    assert (info["provider"], info["kind"]) == ("codex", "usage_limit")
+
+
+@pytest.mark.parametrize("message", [
+    "You've reached your context window limit",
+    "You've hit your breakpoint limit while debugging the session",
+    "You've hit your file size limit",
+    "You've hit your Nova Max limit",
+    "You've hit your Nova limit while debugging · resets 2pm",
+    "recursion limit reached",
+    "api: spend limit reached (daily cap)",
+])
+def test_non_plan_limit_sentences(message):
+    assert classify_usage_limit(message, now=datetime(2027, 1, 1, tzinfo=timezone.utc)) is None
 
 
 def test_connected_account_email_is_included_when_known_and_omitted_when_unknown():

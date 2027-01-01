@@ -465,8 +465,8 @@ def list_models() -> list[dict[str, Any]]:
     from backend.availability import display_only, enrich_models
 
     def read() -> list[dict[str, Any]]:
-        p = registry_dir() / "models.json"
-        return enrich_models(model_catalog.project_rows(_read_json(p))) if p.exists() else []
+        rows = read_model_rows()
+        return enrich_models(rows) if rows else []
 
     # 표시용 읽기 범위(D642 - 낡은 프로브 값을 받는다)의 목록은 판정용과 다른 열쇠에 기억한다 - 같은 요청 범위의 판정이 그 목록을 받지 않게
     return read_scope.once("storage.list_models:display" if display_only() else "storage.list_models", read)
@@ -476,12 +476,17 @@ def read_model_rows() -> list[dict[str, Any]]:
     """`models.json` 행 + 카탈로그 투영 — 가용성 · 발견 계산이 **없는** 읽기(프로브를 안 띄우는 경로의 공용 문). 파일이 없으면 빈 목록,
     못 읽거나 모양이 틀리면 예외(`list_models` 와 같다). 객체가 아닌 행은 건너뛴다."""
     p = registry_dir() / "models.json"
-    if not p.exists():
-        return []
-    rows = _read_json(p)
-    if not isinstance(rows, list):
-        raise ValueError("registry/models.json format error (not a list)")
-    return [r for r in model_catalog.project_rows(rows) if isinstance(r, dict)]
+
+    def _load() -> list[dict[str, Any]]:
+        if not p.exists():
+            return []
+        rows = _read_json(p)
+        if not isinstance(rows, list):
+            raise ValueError("registry/models.json format error (not a list)")
+        return [r for r in model_catalog.project_rows(rows) if isinstance(r, dict)]
+
+    # 요청 범위 안에서 카탈로그 투영을 한 번만 돌리고 얕은 사본을 돌려준다(D927)
+    return [dict(r) for r in read_scope.once(("storage.read_model_rows", str(p)), _load)]
 
 
 def _drop_unlisted_successors(row: dict[str, Any]) -> dict[str, Any]:
@@ -1820,14 +1825,15 @@ def get_run(run_id: str) -> Optional[dict[str, Any]]:
     f = _find_run_file(run_id)
     doc = _read_run_doc(f) if f else None
     if isinstance(doc, dict):
-        from backend.usage_limit import USAGE_LIMITED_STATUS, classify_usage_limit, run_usage_limit
+        from backend.usage_limit import USAGE_LIMITED_STATUS, classify_usage_limit, recorded_time, run_usage_limit
 
+        recorded_at = recorded_time(doc.get("timestamp"))
         if "usage_limit" in doc:
             sanitized_ul = _sanitize_public_usage_limit(doc.get("usage_limit"))
             if sanitized_ul is not None:
                 doc["usage_limit"] = sanitized_ul
         else:
-            ul = _sanitize_public_usage_limit(run_usage_limit(doc))
+            ul = _sanitize_public_usage_limit(run_usage_limit(doc, now=recorded_at))
             if ul is not None:
                 doc["status_detail"] = USAGE_LIMITED_STATUS
                 doc["usage_limit"] = ul
@@ -1839,7 +1845,7 @@ def get_run(run_id: str) -> Optional[dict[str, Any]]:
                 if sanitized_ex_ul is not None:
                     ex["usage_limit"] = sanitized_ex_ul
             elif ex.get("status") not in ("ok", "completed"):
-                ex_ul = _sanitize_public_usage_limit(classify_usage_limit(ex))
+                ex_ul = _sanitize_public_usage_limit(classify_usage_limit(ex, now=recorded_at))
                 if ex_ul is not None:
                     ex["status_detail"] = USAGE_LIMITED_STATUS
                     ex["usage_limit"] = ex_ul

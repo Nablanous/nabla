@@ -9,6 +9,7 @@ import {
   completeCodexTurnTokenUsage,
   getCodexTurnAccumulator,
   makeCodexTurnTokenUsageState,
+  runningCodexTurnTokenUsage,
 } from "./CodexTurnTokenUsage.ts";
 
 const breakdown = (input: number, cached: number, output: number) => ({
@@ -36,6 +37,12 @@ describe("billable native turn usage", () => {
       "turn",
       update(breakdown(1030, 515, 108), breakdown(20, 10, 6)),
     );
+    // Reading a running turn leaves its counts for its end.
+    expect(runningCodexTurnTokenUsage(state, "turn")).toMatchObject({
+      usageStatus: "partial",
+      inputTokens: 30,
+      outputTokens: 8,
+    });
     expect(completeCodexTurnTokenUsage(state, "turn", true)).toEqual({
       usageStatus: "complete",
       usageScope: "main_agent",

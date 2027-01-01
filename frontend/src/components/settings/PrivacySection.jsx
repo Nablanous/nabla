@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
 import { canReview, reportCards, statusWord } from '../../features/chat/reportCards.js'
-import { readStore } from '../../features/engine-chat/readStore.js'
 import { useAccessStatus } from '../../lib/access/accessStatus.js'
+import { useLastSeen } from '../../lib/useLastSeen.js'
 import SegTabs from '../SegTabs.jsx'
 import Skeleton from '../Skeleton.jsx'
 import { Button, EmptyState, ErrorState, useAsk } from '../ui/index.js'
@@ -19,23 +19,25 @@ async function readReports() {
   return { share, waiting: rows.filter((r) => r.status === 'waiting'), history: rows.filter((r) => r.status === 'sent' || r.status === 'queued') }
 }
 
+const PRIVACY_SCOPES = ['local']
+
 export default function PrivacySection({ active }) {
   const { status: access } = useAccessStatus()
   const writable = canReview(access)
-  const store = useMemo(() => readStore(readReports), [])
-  const { data, phase } = useSyncExternalStore(store.subscribe, store.snapshot)
+  // 마지막으로 본 보고 설정·목록을 기억해 다시 열면 뼈대 없이 선다(D927)
+  const { data, error: loadError, reload } = useLastSeen('settings:privacy-reports', readReports, {
+    enabled: active,
+    scopes: PRIVACY_SCOPES,
+  })
   const [opened, setOpened] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const { askConfirm, askEl } = useAsk()
   useEffect(() => {
-    if (active) void store.refresh(true)
-  }, [active, store])
-  useEffect(() => {
     if (!active || !data?.history.some((row) => row.status === 'queued')) return
-    const timer = setTimeout(() => store.refresh(true, { quiet: true }), 5000)
+    const timer = setTimeout(() => { void reload({ force: true }) }, 5000)
     return () => clearTimeout(timer)
-  }, [active, store, data])
+  }, [active, reload, data])
 
   async function change(mode) {
     if (!writable || busy || mode === data.share.reports) return
@@ -46,7 +48,7 @@ export default function PrivacySection({ active }) {
       if (mode) await api.setReportMode(mode)
       else await api.deleteReports()
       reportCards.refresh()
-      await store.refresh(true, { quiet: true })
+      await reload({ force: true })
     } catch {
       setError(mode ? "Couldn't save settings" : "Couldn't delete reports")
     } finally {
@@ -54,7 +56,7 @@ export default function PrivacySection({ active }) {
     }
   }
 
-  if (phase === 'failed') return <ErrorState title="Couldn't load reports" onRetry={() => store.refresh(true)} />
+  if (loadError && !data) return <ErrorState title="Couldn't load reports" onRetry={() => void reload({ force: true })} />
   if (!data) return <Skeleton testId="loading-reports" className="h-20 w-full rounded-lg" />
   const { share, waiting, history } = data
   const options = modes.filter((m) => m.value !== 'auto' || share.usage?.offered === true)
@@ -107,7 +109,7 @@ export default function PrivacySection({ active }) {
       </div>
       {opened && active && <ReportDialog id={opened} onClose={() => {
         setOpened(null)
-        void store.refresh(true, { quiet: true })
+        void reload({ force: true })
       }} />}
       {askEl}
     </div>

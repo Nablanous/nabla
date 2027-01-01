@@ -32,8 +32,9 @@ function AccountRow({ agent, envName, busy, change, status: st, usageRow, accoun
   // 로그인 줄 - 메일은 가린 글이고(D703) 줄의 툴팁에는 싣지 않는다. 개인 계정의 조직 이름은 `<메일>'s Organization` 꼴이라 조직도 문장째 가린다
   const signedIn = st?.logged_in === true && st.uniqueness_verified !== false && !st.duplicate_of
   const org = signedIn && st.org ? <PrivateInline text={` (${st.org})`} /> : null
+  const vendor = account?.vendor || agent.account?.vendor || agent.harness_id || null
   const problem = accountProblem(account)
-  const actions = fixActions({ problem, loggedIn: st?.logged_in ?? null, loginAvailable: !!st?.login_available,
+  const actions = fixActions({ problem, vendor, loggedIn: st?.logged_in ?? null, loginAvailable: !!st?.login_available,
     relinkable: agent.relinkable === true })
   const rawLabel = agent.title || agent.account?.label || agent.name || agent.id
   const safeName = agentOuterName(agent.name || agent.account?.label, agent.id)
@@ -70,7 +71,7 @@ function AccountRow({ agent, envName, busy, change, status: st, usageRow, accoun
             {envName}=<PrivateInline text={agent.account.config_dir} /></p>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-        <AccountFixButtons id={agent.id} actions={actions} busy={busy} changing={changing}
+        <AccountFixButtons id={agent.id} vendor={vendor} actions={actions} busy={busy} changing={changing}
           onLogin={onLogin} onToggleChange={() => setChanging(!changing)} onRetry={() => refreshUsage(true)} />
         {agent.default && <span className="status-text">Default</span>}
         <Switch checked={agent.enabled} disabled={busy} aria-label={`${safeName} account enabled`}

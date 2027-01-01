@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-25",
+  "updated": "2027-01-01",
   "policy": "Logos come only from official brand or press kits, the owner's own published repositories, or Simple Icons (CC0). Files are committed unmodified, except where the owner asked for a change that the logo's own terms or note record, and drawn from the app bundle; nothing is loaded from the network. Where none of those exists, the icon the owner publishes on its own site may stand in as a provisional vendor-site source; where not even that was found the previous icon is kept and marked kept-current or placeholder. Personal agents whose owner supplied an avatar image show that image (basis owner). Apps in the Apps catalog use the same sources; an app without one shows a letter monogram. Expert tools use the same sources; a tool without one keeps the line icon.",
   "fallback": "generic",
   "ids": {
@@ -65,6 +65,10 @@
       "ollama": "ollama",
       "sakana": "sakana",
       "openrouter": "openrouter",
+      "perplexity": "perplexity",
+      "typesafe": "typesafe",
+      "liquid": "liquid",
+      "AA_API_KEY": "artificial-analysis",
       "mistral": "mistral",
       "cursor": "cursor",
       "local": "local-models"
@@ -2020,10 +2024,62 @@
       "retrieved": "2026-12-23",
       "replaceWith": "A brand kit from Upstage, if it publishes one (searched URLs: MANIFEST.md, 'Searches')."
     },
+    "perplexity": {
+      "name": "Perplexity",
+      "basis": "simple-icons",
+      "tone": "mono",
+      "scale": 0.93,
+      "files": {
+        "mark": "mark/perplexity.svg"
+      },
+      "sha256": {
+        "mark/perplexity.svg": "57220c29378ce5e615e7244d2fdfcf5a44fad40dad81a99f2e0e4260c726ca74"
+      },
+      "url": "https://github.com/simple-icons/simple-icons/blob/16.35.0/icons/perplexity.svg",
+      "license": "CC0-1.0 (Simple Icons 16.35.0, no separate license entry)",
+      "terms": "Perplexity retains its trademark. Used unmodified in the theme ink to identify the provider.",
+      "retrieved": "2027-01-01"
+    },
+    "typesafe": {
+      "name": "TypeSafe",
+      "basis": "vendor-repo",
+      "tone": "pair",
+      "scale": 1,
+      "files": {
+        "light": "image/typesafe-light.svg",
+        "dark": "image/typesafe-dark.svg"
+      },
+      "sha256": {
+        "image/typesafe-light.svg": "743420982f55e64f9e91d33dcda1c1364bf3b48aac75775440280205336dd30b",
+        "image/typesafe-dark.svg": "105c6495d3de33ed082b2fc61c1f01fee47c2f3d88bd9aec555cc537ea354c8d"
+      },
+      "url": "https://github.com/typesafe-ai/n8n-nodes-typesafe-ai/blob/ee25052e4ea5d0c25bd7a598f0a495812f0d2e62/nodes/TypeSafeAi/typeSafeAi.svg",
+      "license": "MIT (Copyright (c) 2026 TypeSafe AI, see THIRD_PARTY_LICENSES.md)",
+      "terms": "The marks belong to TypeSafe AI. Both official variants are used unmodified only to identify the provider.",
+      "retrieved": "2027-01-01",
+      "note": "Dark variant: https://github.com/typesafe-ai/n8n-nodes-typesafe-ai/blob/ee25052e4ea5d0c25bd7a598f0a495812f0d2e62/nodes/TypeSafeAi/typeSafeAi.dark.svg"
+    },
+    "artificial-analysis": {
+      "name": "Artificial Analysis",
+      "basis": "brand-kit",
+      "tone": "color",
+      "scale": 0.9,
+      "files": {
+        "mark": "image/artificial-analysis.svg"
+      },
+      "sha256": {
+        "image/artificial-analysis.svg": "e8da4cc643f98fb6f3cd8c6239d43a26f7eef92ce9aaa9371b1b8ebff4492291"
+      },
+      "url": "https://artificialanalysis.ai/img/brand-kit/icon.svg",
+      "license": "Artificial Analysis Media / Brand Kit usage guidelines (https://artificialanalysis.ai/brand-kit/)",
+      "terms": "Use the official symbol unchanged with clear space, contrast and no effects. It identifies Artificial Analysis only and implies no endorsement.",
+      "retrieved": "2027-01-01"
+    },
     "liquid": {
       "name": "Liquid AI",
       "basis": "vendor-site",
       "tone": "png",
+      "scale": 1,
       "flip": "dark",
       "files": {
         "mark": "image/liquid-icon.png"
@@ -2033,7 +2089,7 @@
       },
       "url": "https://www.liquid.ai/apple-icon.png",
       "license": "None published: the file is the icon Liquid AI serves on its own site",
-      "terms": "Provisional source (see MANIFEST.md, 'Provisional'). The 180 x 180 site icon of https://www.liquid.ai, on a transparent background. Shown unmodified only to identify the model; the mark belongs to Liquid AI.",
+      "terms": "Provisional source (see MANIFEST.md, 'Provisional'). The 180 x 180 site icon of https://www.liquid.ai, on a transparent background. Shown unmodified only to identify the provider and its models. The mark belongs to Liquid AI.",
       "retrieved": "2026-12-23",
       "replaceWith": "A brand kit or SVG logo from Liquid AI, if it publishes one (searched URLs: MANIFEST.md, 'Searches').",
       "note": "A plain black drop, so the dark theme draws it inverted (`flip`)."

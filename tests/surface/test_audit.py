@@ -361,3 +361,162 @@ def test_audit_text_redacts_unicode_whitespace_case_expansion_and_nested_keys(tm
     assert "secret-tok-123" not in doc["actor"]["summary"]
     assert "<redacted>" in doc["actor"]["ts"]
     assert audit.flush(timeout=10)
+
+
+def _seed_multiday_audit(root):
+    """여러 날에 걸친 감사 원장과 최대 2분 늦게 덧붙인 줄을 만든다."""
+    from datetime import datetime, timezone
+
+    folder = root / "audit"
+    folder.mkdir(parents=True, exist_ok=True)
+    # (날짜, 시각 오프셋 분, 추가 필드) — 일부 줄은 최대 2분까지 뒤섞어 늦은 작성자를 흉내 낸다
+    days = [
+        ("2026-10-09", datetime(2026, 10, 9, 22, 0, tzinfo=timezone.utc), 40),
+        ("2026-10-10", datetime(2026, 10, 10, 22, 0, tzinfo=timezone.utc), 40),
+        ("2026-10-11", datetime(2026, 10, 11, 8, 0, tzinfo=timezone.utc), 80),
+    ]
+    agents = ("alpha", "beta")
+    kinds = ("tool", "run_start", "node_start", "tool")
+    for day_str, start, count in days:
+        entries = []
+        for i in range(count):
+            ts = (start + timedelta(minutes=i)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            entries.append({
+                "ts": ts,
+                "kind": kinds[i % len(kinds)],
+                "agent": agents[i % len(agents)],
+                "run_id": f"run-{day_str[-2:]}-{i % 3}",
+                "node": "worker#0" if i % 4 == 0 else "worker",
+                "categories": ["delete"] if i % 5 == 0 else ["read"],
+                "summary": f"{day_str}-{i:03d}",
+            })
+        # 인접한 2분 이내 범위에서 일부 줄을 뒤로 밀어(최대 2분 뒤섞임) 덧붙인다
+        for idx in range(5, len(entries) - 2, 7):
+            entries[idx], entries[idx + 2] = entries[idx + 2], entries[idx]
+        # 2분 경계 정밀 검증: 정확히 2분 앞선 줄을 뒤에 덧붙인다
+        path = folder / f"{day_str}.jsonl"
+        with path.open("wb") as fh:
+            for row in entries:
+                fh.write((json.dumps(row) + "\n").encode("utf-8"))
+            fh.write(b"{broken-json-line\n")
+
+
+def test_read_early_stop_matches_plain_scan_across_days_filters_and_late_lines(tmp_path):
+    """최대 2분 뒤섞인 여러 날의 원장에서 `early_stop=True` 와 전량 읽기(`early_stop=False`)는 늘 같은 답을 낸다(D927)."""
+    _seed_multiday_audit(tmp_path)
+    cases = [
+        {"limit": 10},
+        {"limit": 51},
+        {"limit": 100},
+        {"limit": 200},
+        {"since": "2026-10-11T09:00:00.000Z", "limit": 51},
+        {"since": "2026-10-11T09:03:00.000Z", "limit": 51},
+        {"since": "2026-10-11T09:15:00.000Z", "limit": 10},
+        {"since": "2026-10-11T09:17:00.000Z", "limit": 51},
+        {"since": "2026-10-11T09:30:00.000Z", "limit": 51},
+        {"since": "2026-10-11", "limit": 51},
+        {"since": "2026-10-10T22:20:00.000Z", "limit": 51},
+        {"since": "2026-10-10T22:20:00.000Z", "until": "2026-10-11T08:30:00.000Z", "limit": 51},
+        {"until": "2026-10-11T08:40:00.000Z", "limit": 15},
+        {"until": "2026-10-10T22:25:00.000Z", "limit": 12},
+        {"since": "2026-10-11T08:50:00.000Z", "agent": "alpha", "limit": 10},
+        {"agent": "beta", "kind": "tool", "limit": 12},
+        {"run": "run-11-1", "limit": 8},
+        {"category": "delete", "since": "2026-10-11T08:20:00.000Z", "limit": 5},
+        {"node": "worker", "until": "2026-10-11T09:05:00.000Z", "limit": 15},
+        {"since": "2026-10-11T12:00:00.000Z", "limit": 51},
+    ]
+    for kwargs in cases:
+        plain = audit.read(data_root=tmp_path, early_stop=False, **kwargs)
+        fast = audit.read(data_root=tmp_path, early_stop=True, **kwargs)
+        assert fast == plain, f"early_stop mismatch for {kwargs}"
+
+    # 2분 넘게 뒤섞인 원장에서는 기본값(`early_stop=False`, `del_quota` 등 판정용)이 모든 줄을 잃지 않는다
+    late_root = tmp_path / "late"
+    folder = late_root / "audit"
+    folder.mkdir(parents=True)
+    for ts, label in (
+        ("2026-10-11T10:10:00.000Z", "target"),
+        ("2026-10-11T09:50:00.000Z", "ten-min-late"),
+        ("2026-10-11T10:05:00.000Z", "newest"),
+    ):
+        atomic_io.append_jsonl(folder / "2026-10-11.jsonl", {"ts": ts, "kind": "tool", "summary": label})
+    assert [r["summary"] for r in audit.read(data_root=late_root, since="2026-10-11T10:00:00.000Z", limit=10)] == [
+        "target",
+        "newest",
+    ]
+
+
+def test_read_early_stop_limits_parsed_lines_and_activity_route_uses_it(tmp_path, monkeypatch):
+    """`early_stop=True` 와 `/api/audit` 은 필요한 구간만 파싱하고 이전 날짜 파일을 열지 않는다(D927)."""
+    from datetime import datetime, timezone
+
+    folder = tmp_path / "audit"
+    folder.mkdir(parents=True)
+    for day_str, start, count in (
+        ("2026-10-09", datetime(2026, 10, 9, 10, 0, tzinfo=timezone.utc), 100),
+        ("2026-10-10", datetime(2026, 10, 10, 10, 0, tzinfo=timezone.utc), 100),
+        ("2026-10-11", datetime(2026, 10, 11, 0, 0, tzinfo=timezone.utc), 400),
+    ):
+        with (folder / f"{day_str}.jsonl").open("wb") as fh:
+            for i in range(count):
+                ts = (start + timedelta(minutes=i)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                fh.write((json.dumps({"ts": ts, "kind": "tool", "summary": f"{day_str}-{i}"}) + "\n").encode("utf-8"))
+
+    real_loads = json.loads
+    real_rev = audit._reverse_lines
+    parsed = 0
+    yielded = 0
+    opened: list[str] = []
+
+    def count_loads(raw, *args, **kwargs):
+        nonlocal parsed
+        parsed += 1
+        return real_loads(raw, *args, **kwargs)
+
+    def track_rev(path):
+        nonlocal yielded
+        opened.append(path.name)
+        for line in real_rev(path):
+            if line:
+                yielded += 1
+            yield line
+
+    monkeypatch.setattr(audit, "_reverse_lines", track_rev)
+
+    # 1) `since` 가 끝에서 1분 전: 전량 읽기는 400줄 파싱, 조기 중단은 10줄 안팎에서 멈춘다
+    since_recent = "2026-10-11T06:38:00.000Z"
+    with monkeypatch.context() as mp:
+        mp.setattr(json, "loads", count_loads)
+        plain_rows = audit.read(data_root=tmp_path, since=since_recent, limit=51, early_stop=False)
+    assert parsed == 400 and yielded == 400 and opened == ["2026-10-11.jsonl"]
+
+    parsed, yielded, opened = 0, 0, []
+    with monkeypatch.context() as mp:
+        mp.setattr(json, "loads", count_loads)
+        fast_rows = audit.read(data_root=tmp_path, since=since_recent, limit=51, early_stop=True)
+    assert fast_rows == plain_rows
+    assert parsed == yielded <= 10 and opened == ["2026-10-11.jsonl"]
+
+    # 2) 새 줄이 없는 `since` 폴링(끝보다 5분 뒤): 첫 줄 하나만 보고 멈춘다
+    parsed, yielded, opened = 0, 0, []
+    with monkeypatch.context() as mp:
+        mp.setattr(json, "loads", count_loads)
+        assert audit.read(data_root=tmp_path, since="2026-10-11T06:45:00.000Z", limit=51, early_stop=True) == []
+    assert parsed == 1 and yielded == 1 and opened == ["2026-10-11.jsonl"]
+
+    # 3) `since` 없이 `limit=10`: 최근 10건 + 2분 여유 + 중단 1줄만 파싱하고 어제 파일은 열지 않는다
+    parsed, yielded, opened = 0, 0, []
+    with monkeypatch.context() as mp:
+        mp.setattr(json, "loads", count_loads)
+        top10 = audit.read(data_root=tmp_path, limit=10, early_stop=True)
+    assert len(top10) == 10 and parsed == yielded <= 20 and opened == ["2026-10-11.jsonl"]
+
+    # 4) Activity 탭 라우트(`GET /api/audit`)가 `early_stop=True` 로 읽어 400줄을 다 파싱하지 않는다
+    monkeypatch.setenv("NABLA_ROOT", str(tmp_path))
+    with TestClient(create_app()) as client:
+        yielded, opened = 0, []
+        res = client.get(f"/api/audit?since={since_recent}&limit=51")
+        assert res.status_code == 200
+        assert [r["summary"] for r in res.json()["items"]] == [r["summary"] for r in plain_rows]
+        assert yielded <= 10 and opened == ["2026-10-11.jsonl"]

@@ -30,6 +30,7 @@ import * as EffectAcpErrors from "@nabla-engine/effect-acp/errors";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
 import * as EffectAcpProtocol from "@nabla-engine/effect-acp/protocol";
 import { resolveSpawnCommand } from "@nabla-engine/shared/shell";
+import { lowerAgentProcessPriority } from "@nabla-engine/shared/nablaProcessPriority";
 import {
   AgentScope,
   AgentScopeThreadId,
@@ -1538,6 +1539,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           }),
       ),
     );
+  lowerAgentProcessPriority(child.pid);
 
   // Detached children can keep stdout open, delaying protocol termination.
   if (scopeUnit !== undefined) {

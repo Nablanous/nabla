@@ -26,9 +26,10 @@ import json
 import os
 import re
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Optional
 
@@ -72,12 +73,76 @@ class Snapshot:
 
 
 @dataclass
+class _ChatStats:
+    """일별 요약 캐시 안의 채팅 턴 누적 칸(D927)."""
+    turns: int = 0
+    tokens: int = 0
+    unknown_turns: int = 0
+    floor_turns: int = 0
+    relay_turns: int = 0
+    free: int = 0
+    last_at: Optional[str] = None
+
+    def add(self, *, tokens: Optional[int], floor: bool, relayed: bool, at: Optional[str]) -> None:
+        self.turns += 1
+        if tokens is None:
+            self.unknown_turns += 1
+        else:
+            self.tokens += tokens
+        if floor:
+            self.floor_turns += 1
+        if relayed:
+            self.relay_turns += 1
+        else:
+            self.free += 1
+        if at and (self.last_at is None or at > self.last_at):
+            self.last_at = at
+
+
+@dataclass
+class _LocalDayBucket:
+    """감사 파일 하나에서 같은 로컬 달력일로 묶인 집계 조각(D927)."""
+    plain_totals: _ChatStats = field(default_factory=_ChatStats)
+    plain_by_agent: dict[tuple[Optional[str], Optional[str], Optional[str]], _ChatStats] = field(default_factory=dict)
+    plain_by_model: dict[tuple[Optional[str], bool], _ChatStats] = field(default_factory=dict)
+    plain_by_project: dict[tuple[Optional[str], Optional[str]], _ChatStats] = field(default_factory=dict)
+    plain_threads: set[str] = field(default_factory=set)
+    linked_turns: list[dict[str, Any]] = field(default_factory=list)
+    relay_entries: list[tuple[Optional[str], Optional[str], float, Optional[str]]] = field(default_factory=list)
+    has_relayed_turn: bool = False
+
+
+@dataclass
+class _DayRollup:
+    """일별 감사 파일 하나의 파생 요약 캐시(D927). 파일 stat 이 바뀌면 `_Day` 와 함께 갈린다."""
+    tz_sig: tuple[Any, ...]
+    platform_ids: frozenset[str]
+    has_engine: bool
+    last_relay_model: Optional[str]
+    lineage_parents: dict[str, str]
+    lineage_team_agents: dict[str, str]
+    buckets: dict[str, _LocalDayBucket]
+    day_ref: "_Day"
+
+
+@dataclass
+class WindowRollups:
+    """기간 조회 한 번이 쓰는 일별 요약 묶음과 창 밖 계보 · 보고 여부(D927)."""
+    rollups: list[_DayRollup]
+    lineage_parents: dict[str, str]
+    lineage_team_agents: dict[str, str]
+    has_engine: bool
+    relay_model: Optional[str]
+
+
+@dataclass
 class _Day:
     stat: os.stat_result
     offset: int                  # 마지막 LF 바로 뒤. 끝에 남은 글은 다음 조회에서 다시 읽는다.
     checksum: Any                # offset 까지의 SHA-256 상태. 덧붙일 때는 복사본만 갱신한다.
     complete: Snapshot
     tail: Snapshot
+    rollup: Optional[_DayRollup] = None
 
 
 @dataclass
@@ -86,6 +151,10 @@ class _Ledger:
     record_lock: threading.Lock = field(default_factory=threading.Lock)
     days: dict[str, _Day] = field(default_factory=dict)
     seen: Optional[set[str]] = None
+    # 창 밖 오래된 일별 파일의 작은 계보 · 보고 여부 · 마지막 중계 모델 캐시(D927 - 파일 (ino, size, mtime_ns) 로 키잉)
+    older_lineage: dict[str, tuple[tuple[int, int, int], dict[str, str], dict[str, str]]] = field(default_factory=dict)
+    older_has_engine: dict[str, tuple[tuple[int, int, int], bool]] = field(default_factory=dict)
+    older_relay_model: dict[str, tuple[tuple[int, int, int], Optional[str]]] = field(default_factory=dict)
 
 
 _lock = threading.Lock()
@@ -475,18 +544,260 @@ def _read_day(path: Path, old: Optional[_Day]) -> _Day:
     return _Day(stat, offset, checksum, complete, tail)
 
 
-def snapshot(data_root: Optional[Path] = None) -> Snapshot:
-    """보존 창을 오래된 날부터 읽는다. 같은 뿌리의 조회끼리만 캐시를 공유하고 기록은 기다리지 않는다."""
+def _stat_sig(st: os.stat_result) -> tuple[int, int, int]:
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _tz_sig() -> tuple[Any, ...]:
+    return (time.tzname, time.timezone, time.altzone)
+
+
+def _is_team_agent(agent_id: Optional[str]) -> bool:
+    if not isinstance(agent_id, str) or not agent_id:
+        return False
+    name = agent_id.removeprefix(chat_engine.NABLA_INSTANCE_PREFIX)
+    return name.startswith(("squad--", "team--"))
+
+
+def _prune_ledger(ledger: _Ledger, keep: set[str]) -> None:
+    for store in (ledger.days, ledger.older_lineage, ledger.older_has_engine, ledger.older_relay_model):
+        for name in set(store) - keep:
+            del store[name]
+
+
+def _turn_dict(doc: dict[str, Any]) -> Optional[dict[str, Any]]:
+    payload = doc["payload"]
+    stamp = payload.get("completed_at") or payload.get("started_at") or doc.get("ts")
+    try:
+        moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    local = moment.astimezone()
+    day = local.date().isoformat()
+    return {
+        "date": day,
+        "at": moment.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "agent_id": None if doc.get("agent_id") == BASIC_AGENT else doc.get("agent_id"),
+        "instance": payload.get("instance"),
+        "driver": payload.get("driver"),
+        "model": payload.get("model"),
+        "effort": payload.get("effort") if isinstance(payload.get("effort"), str) and payload.get("effort") else None,
+        "status": payload.get("status") if isinstance(payload.get("status"), str) and payload.get("status") else None,
+        "seconds": _number(payload.get("seconds")),
+        "tokens_total": payload.get("tokens_total"),
+        "floor": bool(payload.get("floor")),
+        "project_key": doc.get("project_key"),
+        "project_id": payload["project_id"] if _PROJECT_ID.fullmatch(str(payload.get("project_id") or "")) else None,
+        "thread_id": payload.get("thread_id"),
+        "parent_thread_id": payload.get("parent_thread_id"),
+        "connection": doc.get("connection") if isinstance(doc.get("connection"), str) and doc.get("connection") else None,
+        "subagent": bool(payload.get("subagent")),
+    }
+
+
+def _day_rollup(day: _Day, platform_ids: frozenset[str]) -> _DayRollup:
+    """`_Day` 하나를 로컬 날짜별 요약으로 접어 캐시한다(D927). 같은 파일의 다음 조회는 행을 다시 풀지 않는다."""
+    tz = _tz_sig()
+    cached = day.rollup
+    if cached is not None and cached.tz_sig == tz and cached.platform_ids == platform_ids:
+        return cached
+    buckets: dict[str, _LocalDayBucket] = {}
+    lineage_parents: dict[str, str] = {}
+    lineage_team_agents: dict[str, str] = {}
+    engine_rows = (*day.complete.engine, *day.tail.engine)
+    for doc in engine_rows:
+        turn = _turn_dict(doc)
+        if turn is None:
+            continue
+        tid = turn["thread_id"]
+        pid = turn["parent_thread_id"]
+        aid = turn["agent_id"]
+        is_team = _is_team_agent(aid)
+        if isinstance(tid, str) and tid:
+            if isinstance(pid, str) and pid and tid not in lineage_parents:
+                lineage_parents[tid] = pid
+            if is_team and tid not in lineage_team_agents:
+                lineage_team_agents[tid] = aid
+        bucket = buckets.setdefault(turn["date"], _LocalDayBucket())
+        relayed = aid in platform_ids and turn["driver"] == "codex"
+        if relayed:
+            bucket.has_relayed_turn = True
+        if is_team or (isinstance(pid, str) and pid):
+            bucket.linked_turns.append(turn)
+        else:
+            if isinstance(tid, str) and tid:
+                bucket.plain_threads.add(tid)
+            tokens, floor, at = turn["tokens_total"], turn["floor"], turn["at"]
+            bucket.plain_totals.add(tokens=tokens, floor=floor, relayed=relayed, at=at)
+            akey = (aid, turn["instance"], turn["connection"])
+            bucket.plain_by_agent.setdefault(akey, _ChatStats()).add(tokens=tokens, floor=floor, relayed=relayed, at=at)
+            mkey = (turn["model"], relayed)
+            bucket.plain_by_model.setdefault(mkey, _ChatStats()).add(tokens=tokens, floor=floor, relayed=relayed, at=at)
+            pkey = (turn["project_id"], turn["project_key"])
+            bucket.plain_by_project.setdefault(pkey, _ChatStats()).add(tokens=tokens, floor=floor, relayed=relayed, at=at)
+
+    last_relay_model: Optional[str] = None
+    for doc in (*day.complete.relay, *day.tail.relay):
+        detail = doc["detail"]
+        model = detail.get("model")
+        if isinstance(model, str) and model:
+            last_relay_model = model
+        usd = _number(detail.get("usd"))
+        ld = _local_day(doc.get("ts"))
+        if usd is not None and ld is not None:
+            bucket = buckets.setdefault(ld[0], _LocalDayBucket())
+            bucket.relay_entries.append((
+                doc.get("agent") if isinstance(doc.get("agent"), str) else None,
+                model if isinstance(model, str) else None,
+                usd,
+                ld[1],
+            ))
+
+    rollup = _DayRollup(
+        tz_sig=tz,
+        platform_ids=platform_ids,
+        has_engine=bool(engine_rows),
+        last_relay_model=last_relay_model,
+        lineage_parents=lineage_parents,
+        lineage_team_agents=lineage_team_agents,
+        buckets=buckets,
+        day_ref=day,
+    )
+    day.rollup = rollup
+    return rollup
+
+
+def _older_file_lineage(path: Path, ledger: _Ledger) -> tuple[dict[str, str], dict[str, str]]:
+    """창 밖 오래된 날 파일에서 스레드→부모 · 스레드→팀의 작은 연결만 뽑아 캐시한다(D927)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return {}, {}
+    sig = _stat_sig(st)
+    day_hit = ledger.days.get(path.name)
+    if day_hit is not None and _stat_sig(day_hit.stat) == sig and day_hit.rollup is not None:
+        return day_hit.rollup.lineage_parents, day_hit.rollup.lineage_team_agents
+    cached = ledger.older_lineage.get(path.name)
+    if cached is not None and cached[0] == sig:
+        return cached[1], cached[2]
+    parents: dict[str, str] = {}
+    teams: dict[str, str] = {}
+    span_bytes = SPAN_PREFIX.encode()
+    try:
+        with path.open("rb") as stream:
+            st = os.fstat(stream.fileno())
+            sig = _stat_sig(st)
+            for line in stream:
+                if span_bytes not in line:
+                    continue
+                if b"parent_thread_id" not in line and b"squad--" not in line and b"team--" not in line:
+                    continue
+                doc = _engine_row(line)
+                if doc is None:
+                    continue
+                payload = doc["payload"]
+                tid = payload.get("thread_id")
+                if not isinstance(tid, str) or not tid:
+                    continue
+                pid = payload.get("parent_thread_id")
+                if isinstance(pid, str) and pid and tid not in parents:
+                    parents[tid] = pid
+                aid = None if doc.get("agent_id") == BASIC_AGENT else doc.get("agent_id")
+                if _is_team_agent(aid) and tid not in teams:
+                    teams[tid] = aid
+    except OSError:
+        return {}, {}
+    ledger.older_lineage[path.name] = (sig, parents, teams)
+    return parents, teams
+
+
+def _file_has_engine(path: Path, ledger: _Ledger) -> bool:
+    """창 밖 파일에 엔진 보고 줄이 하나라도 있는지 빠르게 확인하고 파일 stat 으로 캐시한다(D927)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    sig = _stat_sig(st)
+    day_hit = ledger.days.get(path.name)
+    if day_hit is not None and _stat_sig(day_hit.stat) == sig:
+        return bool(day_hit.complete.engine or day_hit.tail.engine)
+    cached = ledger.older_has_engine.get(path.name)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    span_bytes = SPAN_PREFIX.encode()
+    found = False
+    try:
+        with path.open("rb") as stream:
+            st = os.fstat(stream.fileno())
+            sig = _stat_sig(st)
+            for line in stream:
+                if span_bytes in line and _engine_row(line) is not None:
+                    found = True
+                    break
+    except OSError:
+        return False
+    ledger.older_has_engine[path.name] = (sig, found)
+    return found
+
+
+def _file_last_relay_model(path: Path, ledger: _Ledger) -> Optional[str]:
+    """창 밖 파일에서 마지막 Del 중계 모델 이름을 찾아 파일 stat 으로 캐시한다(D927)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    sig = _stat_sig(st)
+    day_hit = ledger.days.get(path.name)
+    if day_hit is not None and _stat_sig(day_hit.stat) == sig:
+        for doc in reversed((*day_hit.complete.relay, *day_hit.tail.relay)):
+            model = doc["detail"].get("model")
+            if isinstance(model, str) and model:
+                return model
+        return None
+    cached = ledger.older_relay_model.get(path.name)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    relay_bytes = RELAY_KIND.encode()
+    model: Optional[str] = None
+    try:
+        with path.open("rb") as stream:
+            st = os.fstat(stream.fileno())
+            sig = _stat_sig(st)
+            for line in stream:
+                if relay_bytes not in line:
+                    continue
+                doc = _relay_row(line)
+                if doc is None:
+                    continue
+                cand = doc["detail"].get("model")
+                if isinstance(cand, str) and cand:
+                    model = cand
+    except OSError:
+        return None
+    ledger.older_relay_model[path.name] = (sig, model)
+    return model
+
+
+def snapshot(data_root: Optional[Path] = None, *, since_day: Optional[str] = None,
+             until_day: Optional[str] = None) -> Snapshot:
+    """감사 파일을 오래된 날부터 읽는다. `since_day` · `until_day` 를 주면 그 날짜 범위의 파일만 읽는다(D927).
+    같은 뿌리의 조회끼리만 캐시를 공유하고 기록은 기다리지 않는다."""
     root = _root(data_root)
     audit.flush(timeout=1.0)
     ledger = _ledger(root)
     result = Snapshot()
     with ledger.scan_lock:
         try:
-            files = _audit_files(root)
+            all_files = _audit_files(root)
         except OSError:
             return result
         cache = ledger.days
+        files = [
+            path for path in all_files
+            if (not since_day or path.stem >= since_day) and (not until_day or path.stem <= until_day)
+        ]
         for path in files:
             try:
                 day = cache[path.name] = _read_day(path, cache.get(path.name))
@@ -494,9 +805,145 @@ def snapshot(data_root: Optional[Path] = None) -> Snapshot:
                 continue
             result.extend(day.complete)
             result.extend(day.tail)
-        for name in set(cache) - {path.name for path in files}:
-            del cache[name]
+        _prune_ledger(ledger, {path.name for path in all_files})
     return result
+
+
+def window_rollups(start: str, end: str, *, platform_ids: frozenset[str],
+                   data_root: Optional[Path] = None) -> WindowRollups:
+    """Usage 기간 `[start, end]` 에 필요한 날 파일(`start - 1d` ~ `end + 1d`)만 읽고 일별 요약 캐시를 돌려준다(D927).
+
+    창 밖의 오래된 파일은 평소에는 열지 않는다. 창 안의 위임 차례가 아직 풀리지 않은 부모 스레드를 가리키거나,
+    창 안에 보고가 없어 전체 보고 여부를 확인할 때, 또는 중계 턴이 있는데 창 안에 중계 줄이 없을 때만
+    가장 최근 파일부터 거슬러 올라가 필요한 만큼만 읽고 작은 연결을 기억한다."""
+    root = _root(data_root)
+    audit.flush(timeout=1.0)
+    since_day = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
+    until_day = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+    ledger = _ledger(root)
+    with ledger.scan_lock:
+        try:
+            all_files = _audit_files(root)
+        except OSError:
+            return WindowRollups([], {}, {}, False, None)
+        _prune_ledger(ledger, {path.name for path in all_files})
+        cache = ledger.days
+        now_utc = datetime.now(timezone.utc).date()
+        live_days = {now_utc.isoformat(), (now_utc - timedelta(days=1)).isoformat()}
+        window_files = [
+            path for path in all_files
+            if (since_day <= path.stem <= until_day) or (path.stem >= since_day and path.stem in live_days)
+        ]
+        window_names = {path.name for path in window_files}
+        rollups: list[_DayRollup] = []
+        for path in window_files:
+            try:
+                day = cache[path.name] = _read_day(path, cache.get(path.name))
+            except OSError:
+                continue
+            rollups.append(_day_rollup(day, platform_ids))
+
+        # 창 안의 계보를 먼저 합친다
+        parents: dict[str, str] = {}
+        team_agents: dict[str, str] = {}
+        for r in rollups:
+            for tid, pid in r.lineage_parents.items():
+                parents.setdefault(tid, pid)
+            for tid, aid in r.lineage_team_agents.items():
+                team_agents.setdefault(tid, aid)
+
+        # 창 안의 위임 차례가 아직 팀에 닿지 않은 부모를 가리킬 때만 오래된 파일을 최신부터 역순으로 훑는다
+        def unresolved() -> set[str]:
+            need: set[str] = set()
+            for r in rollups:
+                for ld, b in r.buckets.items():
+                    if not (start <= ld <= end):
+                        continue
+                    for t in b.linked_turns:
+                        for seed in (t.get("thread_id"), t.get("parent_thread_id")):
+                            cur = seed
+                            seen_walk: set[str] = set()
+                            while isinstance(cur, str) and cur and cur not in seen_walk:
+                                seen_walk.add(cur)
+                                if cur in team_agents:
+                                    break
+                                nxt = parents.get(cur)
+                                if nxt is None:
+                                    if cur != t.get("thread_id") or t.get("parent_thread_id") is not None:
+                                        need.add(cur)
+                                    break
+                                cur = nxt
+            return need
+
+        if unresolved():
+            older_files = [path for path in all_files if path.stem < since_day]
+            scanned: list[tuple[str, dict[str, str], dict[str, str]]] = []
+            for path in reversed(older_files):
+                o_parents, o_teams = _older_file_lineage(path, ledger)
+                if o_parents or o_teams:
+                    scanned.append((path.name, o_parents, o_teams))
+                    for tid, pid in o_parents.items():
+                        parents.setdefault(tid, pid)
+                    for tid, aid in o_teams.items():
+                        team_agents.setdefault(tid, aid)
+                    if not unresolved():
+                        break
+            if scanned:
+                # 오래된 날이 먼저 이기도록(`TeamTurns.observe` 의 첫 기록 우선) 시간순으로 다시 합친다
+                merged_p: dict[str, str] = {}
+                merged_t: dict[str, str] = {}
+                for _, o_p, o_t in sorted(scanned, key=lambda item: item[0]):
+                    for tid, pid in o_p.items():
+                        merged_p.setdefault(tid, pid)
+                    for tid, aid in o_t.items():
+                        merged_t.setdefault(tid, aid)
+                for tid, pid in parents.items():
+                    merged_p.setdefault(tid, pid)
+                for tid, aid in team_agents.items():
+                    merged_t.setdefault(tid, aid)
+                parents, team_agents = merged_p, merged_t
+
+        # 전체 보고 여부: 창 안에 엔진 보고가 하나라도 있으면 오래된 파일을 열지 않는다
+        has_engine = any(r.has_engine for r in rollups)
+        if not has_engine:
+            has_engine = any(bool(d.complete.engine or d.tail.engine) for d in cache.values())
+        if not has_engine:
+            for path in reversed(all_files):
+                if path.name in window_names:
+                    continue
+                if _file_has_engine(path, ledger):
+                    has_engine = True
+                    break
+
+        # 마지막 중계 모델: 창 안에 중계 턴이 있을 때만 구한다
+        need_relay_model = any(
+            b.has_relayed_turn
+            for r in rollups
+            for ld, b in r.buckets.items()
+            if start <= ld <= end
+        )
+        found_relay_model: Optional[str] = None
+        if need_relay_model:
+            for r in reversed(rollups):
+                if r.last_relay_model:
+                    found_relay_model = r.last_relay_model
+                    break
+            if found_relay_model is None:
+                for path in reversed(all_files):
+                    if path.name in window_names:
+                        continue
+                    cand = _file_last_relay_model(path, ledger)
+                    if cand:
+                        found_relay_model = cand
+                        break
+
+        return WindowRollups(
+            rollups=rollups,
+            lineage_parents=parents,
+            lineage_team_agents=team_agents,
+            has_engine=has_engine,
+            relay_model=found_relay_model,
+        )
 
 
 def rows(data_root: Optional[Path] = None) -> list[dict[str, Any]]:
@@ -615,6 +1062,16 @@ def record(conn: dict[str, Any], body: Any, *, data_root: Optional[Path] = None)
             raise EngineError(503, "not_recorded", "Nabla could not write this turn's usage to its ledger")
         seen.add(span)
     engine_threads.turn_moved()                                     # 차례가 끝났다 - 보고 있는 방이 상태와 마지막 답을 곧바로 다시 읽는다(D766)
+    if req["status"] == "completed" and started is not None:
+        from backend import chat_next_plan
+
+        chat_next_plan.note_completed_turn(
+            req["instanceId"],
+            driver=req["driver"],
+            agent_id=req["agentId"],
+            started_at=started,
+            data_root=root,
+        )
     return {"recorded": True}
 
 
@@ -622,31 +1079,13 @@ def iter_turns(start: Optional[str], end: Optional[str], *, data_root: Optional[
                source: Optional[Snapshot] = None) -> Iterator[dict[str, Any]]:
     """기간(로컬 달력일, 양끝 포함) 안의 엔진 턴 - 화면 집계의 원료. 날짜는 턴이 끝난 시각(없으면 행의 시각)을 이 컴퓨터의 시간대로 읽는다."""
     for doc in (source or snapshot(data_root)).engine:
-        payload = doc["payload"]
-        stamp = payload.get("completed_at") or payload.get("started_at") or doc.get("ts")
-        try:
-            moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-        except ValueError:
+        turn = _turn_dict(doc)
+        if turn is None:
             continue
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        local = moment.astimezone()
-        day = local.date().isoformat()
+        day = turn["date"]
         if (start and day < start) or (end and day > end):
             continue
-        yield {"date": day, "at": moment.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-               "agent_id": None if doc.get("agent_id") == BASIC_AGENT else doc.get("agent_id"),
-               "instance": payload.get("instance"), "driver": payload.get("driver"), "model": payload.get("model"),
-               "effort": payload.get("effort") if isinstance(payload.get("effort"), str) and payload.get("effort") else None,
-               "status": payload.get("status") if isinstance(payload.get("status"), str) and payload.get("status") else None,
-               "seconds": _number(payload.get("seconds")),
-               "tokens_total": payload.get("tokens_total"), "floor": bool(payload.get("floor")),
-               "project_key": doc.get("project_key"),
-               "project_id": payload["project_id"] if _PROJECT_ID.fullmatch(str(payload.get("project_id") or "")) else None,
-               "thread_id": payload.get("thread_id"),
-               "parent_thread_id": payload.get("parent_thread_id"),
-               "connection": doc.get("connection") if isinstance(doc.get("connection"), str) and doc.get("connection") else None,
-               "subagent": bool(payload.get("subagent"))}
+        yield turn
 
 
 def reporting(data_root: Optional[Path] = None) -> bool:

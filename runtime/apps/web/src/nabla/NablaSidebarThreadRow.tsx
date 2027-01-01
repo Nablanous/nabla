@@ -79,7 +79,7 @@ import {
   SIDEBAR_SORTABLE_DRAG_DISABLED,
   type SidebarProviderEntry,
   type SidebarSweepAction,
-} from "../components/sidebar/SidebarThreadRow";
+} from "./sidebarThreadRowSwap";
 import { InlineButton } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
 import { MiddleTruncate } from "../components/ui/middle-truncate";
@@ -110,7 +110,9 @@ import { AgentFace, AgentModelLine } from "./AgentFace";
 import {
   nablaAgentNameForInstance,
   nablaGoneAgentModelName,
+  nablaRowLines,
   nablaRowTeam,
+  nablaRowTitle,
   nablaThreadAgent,
   nablaThreadAgentName,
   type NablaAgentIdentity,
@@ -231,10 +233,11 @@ export function NablaChatRowContent(props: {
   readonly titleBusy?: boolean;
   /** Stands in the title's place while the chat is renamed. */
   readonly titleInput?: ReactNode;
-  /** The quiet line, or null when the two above say it all: the row is `data-nabla-two-lines`. */
+  /** The quiet line, or null when the lines above say it all (`nablaRowLines`). */
   readonly note: ReactNode;
 }) {
   const { end, face, marks, name, note, title, titleBusy = false, titleInput, unread } = props;
+  const alone = titleInput === undefined && !titleBusy && nablaRowTitle(title, name) === null;
   return (
     <>
       <span
@@ -249,6 +252,7 @@ export function NablaChatRowContent(props: {
           <span
             data-testid="nabla-row-agent"
             data-nabla-row-agent=""
+            data-unread={alone && unread ? "true" : undefined}
             className="min-w-0 truncate text-xs leading-4 font-medium"
           >
             {name}
@@ -256,27 +260,29 @@ export function NablaChatRowContent(props: {
           {marks}
           {end}
         </div>
-        <div className="flex min-w-0 items-center gap-1.5">
-          {titleInput ?? (
-            <span
-              data-testid="nabla-row-title"
-              data-nabla-row-title=""
-              data-unread={unread ? "true" : undefined}
-              dir={textDirection(title)}
-              className={cn(
-                "min-w-0 flex-1 truncate font-normal text-sidebar-foreground",
-                titleBusy && "opacity-55",
-              )}
-            >
-              {title}
-            </span>
-          )}
-          {titleBusy ? (
-            <span role="status" className="sr-only">
-              Regenerating title
-            </span>
-          ) : null}
-        </div>
+        {alone ? null : (
+          <div className="flex min-w-0 items-center gap-1.5">
+            {titleInput ?? (
+              <span
+                data-testid="nabla-row-title"
+                data-nabla-row-title=""
+                data-unread={unread ? "true" : undefined}
+                dir={textDirection(title)}
+                className={cn(
+                  "min-w-0 flex-1 truncate font-normal text-sidebar-foreground",
+                  titleBusy && "opacity-55",
+                )}
+              >
+                {title}
+              </span>
+            )}
+            {titleBusy ? (
+              <span role="status" className="sr-only">
+                Regenerating title
+              </span>
+            ) : null}
+          </div>
+        )}
         {note === null ? null : (
           <div
             data-testid="nabla-row-meta"
@@ -323,7 +329,7 @@ export function NablaDraftRow(props: {
   const name =
     instanceId === null ? "New thread" : resolveNablaRowAgentName(instanceId, entry, agent);
   const team = agent?.teamName;
-  const rowTeam = nablaRowTeam(team, title);
+  const rowTeam = nablaRowTeam(team, title, name);
   const namedComputer = !team || remote ? computer : undefined;
   const note =
     rowTeam === null && namedComputer === undefined ? null : (
@@ -343,7 +349,7 @@ export function NablaDraftRow(props: {
     <li
       className="list-none py-0.5"
       data-nabla-thread-item=""
-      data-nabla-two-lines={note === null ? "" : undefined}
+      {...nablaRowLines(nablaRowTitle(title, name) !== null, note !== null)}
     >
       <div
         role="button"
@@ -1021,7 +1027,9 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const computer = props.environmentLabel?.trim() ?? "";
-  const rowTeam = nablaRowTeam(team, thread.title);
+  const rowTeam = nablaRowTeam(team, thread.title, agentDisplayName);
+  const showsTitle =
+    isRenaming || isRegeneratingTitle || nablaRowTitle(thread.title, agentDisplayName) !== null;
   const namesComputer = computer !== "" && (!team || props.isRemoteEnvironment === true);
   const note =
     team &&
@@ -1052,7 +1060,7 @@ const NablaSidebarThreadRow = memo(function NablaSidebarThreadRow(
     <li
       data-thread-item={threadKey}
       data-nabla-thread-item=""
-      data-nabla-two-lines={note === null ? "" : undefined}
+      {...nablaRowLines(showsTitle, note !== null)}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       className={cn("list-none py-0.5", sortable?.isDragging && "relative z-20")}

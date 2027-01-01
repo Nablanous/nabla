@@ -87,6 +87,7 @@ const engine = Effect.fn(function* (...providers: ReadonlyArray<ServerProvider>)
     instanceId: string,
     ended: {
       readonly failure?: Partial<OrchestrationV2ProviderFailure>;
+      readonly accountInstanceId?: ProviderInstanceId;
       /** What the usage check that follows finds; without it the check finds nothing new. */
       readonly thenReads?: Usage;
       readonly model?: string;
@@ -96,23 +97,29 @@ const engine = Effect.fn(function* (...providers: ReadonlyArray<ServerProvider>)
     room.turnEnded({
       instanceId: ProviderInstanceId.make(instanceId),
       event: (ended.failure === undefined
-        ? { type: "turn.terminal", status: "completed", failure: null }
+        ? {
+            type: "turn.terminal",
+            status: "completed",
+            failure: null,
+            accountInstanceId: ended.accountInstanceId,
+          }
         : {
             type: "turn.terminal",
             status: "failed",
             failure: { class: "provider_error", message: "No.", code: null, ...ended.failure },
           }) as Parameters<typeof room.turnEnded>[0]["event"],
-      instance: Effect.sync(() => {
-        looked.push(instanceId);
-        return {
-          snapshot: {
-            refreshUsage: Effect.sync(() => {
-              if (ended.thenReads !== undefined) set(instanceId, { usageLimits: ended.thenReads });
-            }),
-            getSnapshot: Effect.sync(() => listed.find((row) => row.instanceId === instanceId)),
-          },
-        } as unknown as ProviderInstance;
-      }),
+      getInstance: (id) =>
+        Effect.sync(() => {
+          looked.push(id);
+          return {
+            snapshot: {
+              refreshUsage: Effect.sync(() => {
+                if (ended.thenReads !== undefined) set(id, { usageLimits: ended.thenReads });
+              }),
+              getSnapshot: Effect.sync(() => listed.find((row) => row.instanceId === id)),
+            },
+          } as unknown as ProviderInstance;
+        }),
       run: Effect.succeed({
         modelSelection: { instanceId, model: ended.model ?? OPUS },
         startedAt: DateTime.makeUnsafe(ended.startedAt ?? at(0)),
@@ -297,6 +304,50 @@ describe("NablaAccountRoom", () => {
     ),
   );
 
+  it.effect("closes only the account that limited a session opened before an agent moved", () =>
+    run(
+      Effect.gen(function* () {
+        const work = provider("claude-work", { email: WORK }, unread(0));
+        const { closed, ends, set, looked } = yield* engine(
+          work,
+          provider("claude-home", { email: HOME }, unread(0)),
+          provider("nabla-lead", { email: WORK }, unread(0)),
+        );
+        set("nabla-lead", { auth: { status: "authenticated", email: HOME } });
+        yield* ends("nabla-lead", {
+          failure: { ...LIMITED, resetAt: iso(6), accountInstanceId: work.instanceId },
+        });
+        expect(yield* closed("claude-home")).toBeUndefined();
+        expect(yield* closed("nabla-lead")).toBeUndefined();
+        expect(yield* closed("claude-work")).toEqual({ why: "limit", until: at(6) });
+        expect(looked).toEqual([work.instanceId]);
+      }),
+    ),
+  );
+
+  it.effect("only a later answer on the new account clears its refusal", () =>
+    run(
+      Effect.gen(function* () {
+        const work = provider("claude-work", { email: WORK }, unread(0));
+        const home = provider("claude-home", { email: HOME }, unread(0));
+        const { closed, ends, set } = yield* engine(
+          work,
+          home,
+          provider("nabla-lead", { email: WORK }, unread(0)),
+        );
+        set("nabla-lead", { auth: home.auth });
+        yield* ends("nabla-lead", { failure: { ...REFUSED, accountInstanceId: home.instanceId } });
+        const refused = { why: "refused", until: null };
+        expect(yield* closed("claude-home")).toEqual(refused);
+        yield* TestClock.setTime(at(3));
+        yield* ends("nabla-lead", { startedAt: at(2), accountInstanceId: work.instanceId });
+        expect(yield* closed("claude-home")).toEqual(refused);
+        yield* ends("nabla-lead", { startedAt: at(2), accountInstanceId: home.instanceId });
+        expect(yield* closed("claude-home")).toBeUndefined();
+      }),
+    ),
+  );
+
   it.effect("tells accounts apart that no email names", () =>
     run(
       Effect.gen(function* () {
@@ -341,5 +392,66 @@ describe("NablaAccountRoom", () => {
         expect(yield* closed("claude")).toBeUndefined();
       }),
     ),
+  );
+
+  it.effect(
+    "marks Claude plan refusals with because: plan, leaves other 403s without it, and reads old v1 files",
+    () =>
+      run(
+        Effect.gen(function* () {
+          const planMessages = [
+            "Claude Code can't use your Claude subscription, usually because your plan has ended",
+            "Claude Code isn't included in your plan · Upgrade to Pro",
+          ] as const;
+          for (const message of planMessages) {
+            const { closed, ends, restart } = yield* engine(
+              provider("claude", { email: HOME }, unread(0)),
+            );
+            yield* ends("claude", {
+              failure: { code: "api_error_403", message },
+              thenReads: unread(1),
+            });
+            expect(yield* closed("claude")).toEqual({
+              why: "refused",
+              until: null,
+              because: "plan",
+            });
+            yield* restart;
+            expect(yield* closed("claude")).toEqual({
+              why: "refused",
+              until: null,
+              because: "plan",
+            });
+          }
+
+          // Any other 403 carries no `because` key.
+          const { closed, ends } = yield* engine(provider("claude", { email: WORK }, unread(0)));
+          yield* ends("claude", {
+            failure: { code: "api_error_403", message: "Request rejected." },
+            thenReads: unread(1),
+          });
+          const otherRefusal = yield* closed("claude");
+          expect(otherRefusal).toEqual({ why: "refused", until: null });
+          expect(Object.hasOwn(otherRefusal ?? {}, "because")).toBe(false);
+
+          // An old v1 file whose entries have no `because` key still loads cleanly.
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const file = (yield* Path.Path).join(stateDir, NablaAccountRoom.STOPS_FILE);
+          const fileSystem = yield* FileSystem.FileSystem;
+          const stored = JSON.parse(yield* fileSystem.readFileString(file)) as {
+            version: number;
+            stops: Array<Record<string, unknown>>;
+          };
+          const legacy = {
+            version: 1,
+            stops: stored.stops.map(({ because: _dropped, ...rest }) => rest),
+          };
+          yield* fileSystem.writeFileString(file, JSON.stringify(legacy));
+          const reloaded = yield* engine(provider("claude", { email: WORK }, unread(0)));
+          const legacyClosed = yield* reloaded.closed("claude");
+          expect(legacyClosed).toEqual({ why: "refused", until: null });
+          expect(Object.hasOwn(legacyClosed ?? {}, "because")).toBe(false);
+        }),
+      ),
   );
 });

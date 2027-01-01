@@ -5,6 +5,7 @@ import { openRoutine } from '../../lib/projectNav.js'
 import { useRun } from '../../lib/useRun.js'
 import { WORKSPACE_KEYS, useStoredString } from '../../lib/storage.js'
 import { displayName, relTime, statusLabel } from '../../lib/format.js'
+import { assistantCreatorName } from '../../lib/assistantChecks.js'
 import { outerLabel } from '../../lib/privateText.js'
 import { studioError } from '../../lib/studioError.js'
 import { refreshTeams, useLiveBundles } from '../../lib/liveData.js'
@@ -12,13 +13,13 @@ import { useDirtyGuard } from '../../lib/useDirtyGuard.js'
 import { bundleSummary } from '../../lib/teamCopy.js'
 import { teamMembers } from '../../lib/teamMembers.js'
 import { rosterById } from '../../lib/nodeFamily.js'
-import { canConduct, conductorOf, conducts, forgetMembers, isPool, leadLabel, minMembers, poolMembers, setSwarmSetting, specialistsOf, SWARM, teamMode } from '../../lib/orchestration.js'
+import { canConduct, conductorOf, forgetMembers, isPool, leadLabel, minMembers, poolMembers, setSwarmSetting, specialistsOf, SWARM, teamMode } from '../../lib/orchestration.js'
 import { removeNodes } from '../../lib/graphEdit.js'
 import { waitingNodes } from '../../lib/liveState.js'
 import { hasSwarm } from '../../lib/swarm.js'
 import { stateTone } from '../../lib/statusStyle.js'
 import { RepositoryNavigation } from '../../features/repository/navigation.js'
-import { iconMembers, teamReadiness } from '../../features/agent-hub/teamCard.js'
+import { iconMembers } from '../../features/agent-hub/teamCard.js'
 import { useEngineTeamToggle } from '../../features/agent-hub/EngineTeamAccess.jsx'
 import { teamChatEntry } from '../../features/engine-chat/engineChat.js'
 import { openTeamInChat, useEngineAgents, useEngineStatus } from '../../features/engine-chat/engineStatus.js'
@@ -47,21 +48,11 @@ import { Button } from '../ui/index.js'
 import { IconChevronRight, IconPlus, IconUsers } from '../icons.jsx'
 import TeamReview from './TeamReview.jsx'
 import TeamTasks from './TeamTasks.jsx'
+import { teamRunWhyNot } from './teamRunWhyNot.js'
+
+export { teamRunWhyNot }
 
 const NONE = []
-
-export function teamRunWhyNot(doc, roster, teams) {
-  const readiness = teamReadiness(doc.graph, {
-    agents: roster ? rosterById(roster) : null,
-    teams: teams ? Object.fromEntries(teams.map((team) => [team.meta.id, team.meta.name])) : null,
-  })
-  if (readiness.state !== 'ready') return readiness.reason
-  const swarm = teamMode(doc) === SWARM
-  if ((swarm || conducts(doc)) && !canConduct(poolMembers(doc).find((node) => node.id === conductorOf(doc, roster)), roster)) {
-    return `Choose an agent that can ${swarm ? 'coordinate' : 'lead'}`
-  }
-  return ''
-}
 
 function EditRole({ node, onSave, onClose }) {
   const initialTitle = node.role?.title || ''
@@ -244,10 +235,13 @@ export default function TeamDetail({ id, active = true, onBack = null, registry,
   const listed = teams?.find((team) => team.meta?.id === id) || null
   const doc = saved || listed
   const title = displayName(doc?.meta?.name) || id
+  const madeBy = assistantCreatorName(doc?.meta?.created_by)
   const frame = (body, { testId = undefined, actions = null } = {}) => (
     <DetailFrame wide testId={testId} titleAs="h2" titleRef={titleRef} onFocus={focus.track} onBack={onBack} backTestId="team-detail-back"
       face={<TeamIcon members={iconMembers(doc?.graph, rosterById(roster))} size={DETAIL_FACE} />} title={<PrivateInline text={title} />} outerTitle={outerLabel(title, id)}
-      blurb={doc?.meta?.description || ''} actions={actions}>{body}</DetailFrame>
+      blurb={doc?.meta?.description || ''}
+      status={madeBy && <span className="min-w-0 break-words" data-testid="team-detail-made-by"><PrivateInline text={`Made by ${madeBy}`} /></span>}
+      actions={actions}>{body}</DetailFrame>
   )
   if (error) return frame(<StudioError error={error} onRetry={() => setRetry((value) => value + 1)} testId="team-open-error" />)
   if (!saved) return frame(<div role="status" className="space-y-6" data-testid="team-detail-loading">

@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PureWindowsPath
 from typing import Any, Callable, Iterable, Optional
 
-from backend import audit, chat_engine, chat_engines, engine_threads, engine_usage, projects, tracking
+from backend import audit, chat_engine, chat_engines, engine_threads, engine_usage, network_mail, projects, tracking
 from backend.chat_engine import EngineError
 
 ROOTS_MAX = 5                      # 한 프로젝트에서 읽는 클론 폴더의 상한(호출 한 번에 5초까지)
@@ -464,7 +464,7 @@ def message(project: dict[str, Any], thread_id: str, *, text: Any, request_key: 
 
 
 def _asked(thread_id: str, wanted: list[str]) -> dict[str, dict[str, Any]]:
-    """차례를 연 말 `{메시지 id: {text, by}}`. 엔진은 글을 앞에서부터만 준다 - 한 글자씩만 받아 자리를 찾고(훑은 곳을 기억해 다음에는 거기서 잇는다)
+    """차례를 연 말 `{메시지 id: {text, by, from?}}`. 엔진은 글을 앞에서부터만 준다 - 한 글자씩만 받아 자리를 찾고(훑은 곳을 기억해 다음에는 거기서 잇는다)
     그 자리의 글만 다시 읽는다. 한 번 읽은 말은 바뀌지 않는다. 읽지 못하면 있는 것만 준다 - 답은 물은 말 없이도 읽힌다."""
     with _count_lock:
         kept = _asks.pop(thread_id, None) or {"after": -1, "at": {}, "said": {}}
@@ -489,8 +489,14 @@ def _asked(thread_id: str, wanted: list[str]) -> dict[str, dict[str, Any]]:
             items = engine_threads.messages_page(thread_id, after=kept["at"][message] - 1, limit=1, max_chars=ASK_TEXT_MAX)["items"]
             item = items[0] if items and isinstance(items[0], dict) and items[0].get("messageId") == message else {}
             if isinstance(item.get("text"), str) and item["text"].strip():
-                kept["said"][message] = {"text": item["text"].strip() + ("…" if item.get("textTruncated") is True else ""),
-                                         "by": "person" if item.get("createdBy") in (None, "user") else "agent"}
+                by = item.get("createdBy")
+                cut = item.get("textTruncated") is True
+                said = {"text": item["text"].strip() + ("…" if cut else ""), "by": "person" if by in (None, "user") else "agent"}
+                # 다른 대화의 에이전트도 같은 모양의 글을 보낼 수 있다(`engine_thread_send`). 메시지 id 가 메일 id 에서 정해진 것만 Nabla 가 넣은 말이다.
+                mail = network_mail.turn_message(item["text"], truncated=cut) if by == "agent" else None
+                if mail and engine_threads.network_message_id(mail[0]) == message:
+                    said = mail[1]
+                kept["said"][message] = said
     except EngineError:
         pass
     return {message: kept["said"][message] for message in wanted if message in kept["said"]}

@@ -119,23 +119,31 @@ def test_fix_actions_follow_the_problem_and_what_the_screen_can_do(tmp_path):
         ({"status": "error", "failure_kind": "network"}, {"loggedIn": True, **can}),
         ({"status": "error", "failure_kind": "rate-limited"}, {"loggedIn": True, "loginAvailable": False, "relinkable": False}),
         ({"status": "unavailable"}, {}),
+        # 구독 종료(plan-inactive) - 결제 주소가 있는 회사(claude)는 Open billing + Retry, 로그인은 달지 않는다
+        ({"status": "error", "failure_kind": "plan-inactive"}, {"vendor": "claude", "loggedIn": True, **can}),
+        ({"status": "error", "failure_kind": "plan-inactive"}, {"vendor": "kimi", "loggedIn": True, **can}),
+        # 모르는 거절(refused) - Open billing · Sign in again · Change folder · Retry
+        ({"status": "error", "failure_kind": "refused"}, {"vendor": "claude", "loggedIn": True, **can}),
     ]
     data = tmp_path / "cases.json"
     data.write_text(json.dumps(cases), encoding="utf-8")
     out = _run(node, [str(runner), str(ACCOUNT_FIX), str(USAGE_BAR), str(data)])
 
     def shown(actions):
-        return (actions["login"] and actions["loginLabel"] or None, actions["changeFolder"], actions["retry"])
+        return (actions["billingUrl"], actions["login"] and actions["loginLabel"] or None, actions["changeFolder"], actions["retry"])
 
     assert [shown(a) for a in out] == [
-        (None, False, False),
-        ("Sign in", True, False),
-        ("Sign in", False, False),
-        ("Sign in again", True, False),
-        ("Sign in", True, False),
-        ("Sign in", False, False),
-        (None, False, False),
-        (None, False, True),
-        (None, False, True),
-        (None, False, True),
+        (None, None, False, False),
+        (None, "Sign in", True, False),
+        (None, "Sign in", False, False),
+        (None, "Sign in again", True, False),
+        (None, "Sign in", True, False),
+        (None, "Sign in", False, False),
+        (None, None, False, False),
+        (None, None, False, True),
+        (None, None, False, True),
+        (None, None, False, True),
+        ("https://claude.ai/settings/billing", None, False, True),
+        (None, None, False, True),
+        ("https://claude.ai/settings/billing", "Sign in again", True, True),
     ]

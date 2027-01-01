@@ -170,9 +170,10 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     if (toNav && active && (!at || at === document.body || !at.checkVisibility())) (navRef.current?.querySelector('[aria-current="page"]') || navRef.current?.querySelector('button'))?.focus()
   }, [toNav])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 저절로 여는 방 - 이 자리에서 마지막에 보던 방, 없으면 가장 최근에 일이 있던 방(그때만 세션 수의 첫 답을 잠깐 기다린다). 목록만 보이는 좁은 창에서는 열지 않는다
+  // 저절로 여는 방 - 하위 프로젝트 목록(tree.loading)을 기다리지 않고 기억한 방부터 곧바로 연다(D927).
+  // 기억해 둔 방이 하위 프로젝트였으면 하위 목록이 도착한 직후, 사람이 다른 방을 누르기 전에만 그 하위 방으로 맞춘다.
   const memory = lastRoomKey(person, place.id)
-  const free = active && !opened && !loading && !tree?.loading && onCanvas
+  const free = active && !opened && !loading && onCanvas
   const saved = free ? readStored(memory, '') : ''
   const remembered = tree?.children.find((p) => p.id === saved)
   const last = remembered?.parent_id || saved
@@ -184,9 +185,24 @@ function WorkspaceBody({ person, active = true, request = null, onOpenChat = nul
     return () => clearTimeout(timer)
   }, [unsure])
   const auto = free && (!unsure || waited) ? firstRoom(rooms.filter((p) => !hiding.includes(p.project_id)), { last, activity: live.sessions?.projects }) : null
-  useEffect(() => { if (auto) setOpened({ id: auto, child: auto === last ? remembered?.id : null, record: null }) }, [auto, last, remembered?.id])
+  const pendingSub = tree?.loading && saved && !rooms.some((p) => p.project_id === saved) ? saved : null
+  useEffect(() => {
+    if (auto) setOpened({ id: auto, child: auto === last ? remembered?.id : null, record: null, autoFor: pendingSub })
+  }, [auto, last, remembered?.id, pendingSub])
+  const reconcileChild = opened?.autoFor && tree && !tree.loading
+    ? tree.children.find((p) => p.id === opened.autoFor && rooms.some((r) => r.project_id === p.parent_id))
+    : null
+  useEffect(() => {
+    if (reconcileChild) {
+      setOpened({ id: reconcileChild.parent_id, child: reconcileChild.id, record: null })
+    } else if (opened?.autoFor && tree && !tree.loading) {
+      setOpened((cur) => (cur?.autoFor ? { ...cur, autoFor: null } : cur))
+    }
+  }, [reconcileChild, opened?.autoFor, tree?.loading])
   const inPlace = !!opened && !moving && rooms.some((p) => p.project_id === opened.id)
-  useEffect(() => { if (inPlace && !tree?.loading) writeStored(memory, child?.id || opened.id) }, [inPlace, memory, opened?.id, child?.id, tree?.loading])
+  useEffect(() => {
+    if (inPlace && !tree?.loading && !reconcileChild) writeStored(memory, child?.id || opened.id)
+  }, [inPlace, memory, opened?.id, child?.id, tree?.loading, reconcileChild])
   useEffect(() => { if (sharedLost) moveOn(opened.id) }, [sharedLost])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // 바깥에서 온 요청 - 만드는 창이 먼저, 아니면 그 프로젝트. 등록부가 없는 판(404) · 못 읽는 자격(403)이면 열 길이 없다

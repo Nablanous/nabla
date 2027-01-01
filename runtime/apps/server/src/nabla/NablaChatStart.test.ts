@@ -105,6 +105,7 @@ interface Turn {
   readonly status?: OrchestrationV2Run["status"];
   readonly freshContext?: true;
   readonly usageLimitContinuationOfRunId?: RunId;
+  readonly besideConversation?: true;
   readonly message?: Partial<
     Pick<
       OrchestrationV2ConversationMessage,
@@ -192,6 +193,9 @@ const store = Effect.fn("store")(function* (
         ...(turn.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: turn.usageLimitContinuationOfRunId }),
+        ...(turn.besideConversation === undefined
+          ? {}
+          : { besideConversation: turn.besideConversation }),
       },
     });
     yield* apply({
@@ -1227,6 +1231,7 @@ describe("a specialized agent's last chat", () => {
       yield* store(chat("thread-last", { archivedAt: at(20) }), [
         turn("Which branch do we ship?", "`release/2`.", 10),
         turn("Write the notes", "Done, in NOTES.md.", 12),
+        turn("The nightly check ended", "It passed.", 14, { besideConversation: true }),
       ]);
 
       expect(yield* begin()).toEqual({

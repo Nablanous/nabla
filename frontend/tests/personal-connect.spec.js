@@ -2,12 +2,15 @@
 // 연결 열쇠 발급 · 회전 · 수동 등록 · 범위 · CLI 명령 절차가 없으며, MCP URL 과 앱별 원클릭 핸드오프(Grok Bot/Muse 메시지 복사, dot/ChatGPT URL 복사)만
 // 제공한다. 예전 정적 열쇠가 남아 있는 경우에만 `Disconnect legacy key` 로 회수할 수 있다.
 // 연결 API 는 메모리에 상태를 두는 가짜다(agentsTab.js 의 stubConnections) - 실제 연결 · 열쇠 · 에이전트는 건드리지 않는다.
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
-import { CONNECTIONS, ROSTER, STATUSES, stubTeams } from './agentHubFixtures.js'
+import { CONNECTIONS, ROSTER, STATUSES, stubComputerName, stubTeams } from './agentHubFixtures.js'
+import { pickProvider } from './frame.js'
 
 const SHOTS = process.env.NABLA_PERSONAL_CONTACT_SHOTS || ''
+const D926_SHOTS = process.env.NABLA_ASSISTANT_CHECKS_SHOTS || ''
 const ago = (ms) => new Date(Date.now() - ms - 30_000).toISOString()
 const MINUTE = 60_000
 const HOUR = 3_600_000
@@ -322,4 +325,99 @@ test('on the gateway host itself the window has no computer row, since the bot a
   const dialog = await openWindow(page, 'muse')
   await expect(dialog.getByTestId('connect-url')).toHaveText(DEFAULT_URL)
   await expect(dialog.getByTestId('connect-this-computer')).toHaveCount(0)
+})
+
+test('after connecting, the window shows the regular check step with copy and app fact, then updates when checks arrive', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  const calledAt = ago(MINUTE)
+  const rows = {
+    now: [
+      registered('grok-bot', { name: 'Grok Bot', service: 'grok-bot', last_contact_at: calledAt, last_check_at: null, checks_every_seconds: null }),
+      registered('dot', { name: 'Dots', service: 'dot', last_contact_at: calledAt, last_check_at: calledAt, checks_every_seconds: 10800 }),
+      registered('claude-duet', { name: 'Duet', service: 'claude-duet', last_contact_at: calledAt, last_check_at: null, checks_every_seconds: null }),
+      registered('gemini', { name: 'Gemini', service: 'gemini', last_contact_at: calledAt, last_check_at: null, checks_every_seconds: null }),
+    ],
+  }
+  const state = await openHub(page, {
+    personal: () => rows.now,
+    connections: {
+      connections: [conn('grok-bot'), conn('dot', { service: 'chatgpt' }), conn('claude-duet'), conn('gemini')],
+      contacts: { 'grok-bot': calledAt, dot: calledAt, 'claude-duet': calledAt, gemini: calledAt },
+      checks: { dot: { last_check_at: calledAt, checks_every_seconds: 10800 } },
+      remote: { configured: true, url: DEFAULT_URL, source: 'oauth', oauth_connections: ['grok-bot', 'dot', 'claude-duet', 'gemini'] },
+    },
+  })
+  await stubComputerName(page)
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+  await expect(page.getByTestId('personal-agent-card').first()).toBeVisible({ timeout: 15_000 })
+
+  // Grok Bot 연결 직후: 할 말 + 복사 + 앱별 짧은 사실이 서고 Done 은 늘 누를 수 있다
+  let dialog = await openWindow(page, 'grok-bot')
+  await expect(dialog.getByTestId('connect-verified')).toBeVisible()
+  await expect(dialog.getByTestId('connect-check-say')).toHaveText('Say “Open Nabla and set up your regular check”')
+  await expect(dialog.getByTestId('connect-check-note')).toHaveText("In Grok, set Nabla's tools to Always allow")
+  await expect(dialog.getByTestId('connect-done')).toBeEnabled()
+  await dialog.getByTestId('connect-check-copy').click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Open Nabla and set up your regular check')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  if (D926_SHOTS) {
+    mkdirSync(D926_SHOTS, { recursive: true })
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; return document.fonts.ready })
+    await page.screenshot({ path: join(D926_SHOTS, 'connect-after-1280-light.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; return document.fonts.ready })
+    await page.screenshot({ path: join(D926_SHOTS, 'connect-after-390-dark.png'), animations: 'disabled' })
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+  }
+  await page.setViewportSize({ width: 1400, height: 1000 })
+
+  // 첫 정기 확인이 오면 폴링으로 곧바로 `First check received` 로 바뀐다
+  const firstCheckAt = ago(MINUTE)
+  rows.now = rows.now.map((r) => (r.connection === 'grok-bot' ? { ...r, last_check_at: firstCheckAt } : r))
+  state.checks['grok-bot'] = { last_check_at: firstCheckAt, checks_every_seconds: null }
+  await expect(dialog.getByTestId('connect-check-done')).toHaveText('First check received', { timeout: 6000 })
+  await expect(dialog.getByTestId('connect-check-say')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-done')).toBeEnabled()
+  await dialog.getByTestId('connect-done').click()
+  await expect(dialog).toHaveCount(0)
+
+  // 이미 정기 확인이 도는 Dots 는 주기를 말한다
+  dialog = await openWindow(page, 'dot')
+  await expect(dialog.getByTestId('connect-check-done')).toHaveText('Checks Nabla every 3 hours')
+  await dialog.getByTestId('connect-done').click()
+
+  // Duet 은 앱별 주의가 없고, Gemini 는 있다
+  dialog = await openWindow(page, 'claude-duet')
+  await expect(dialog.getByTestId('connect-check-say')).toHaveText('Say “Open Nabla and set up your regular check”')
+  await expect(dialog.getByTestId('connect-check-note')).toHaveCount(0)
+  await dialog.getByTestId('connect-done').click()
+
+  dialog = await openWindow(page, 'gemini')
+  await expect(dialog.getByTestId('connect-check-note')).toHaveText('Gemini asks you before each change')
+  await dialog.getByTestId('connect-done').click()
+})
+
+test('Providers BotOAuth shows the regular check step after connecting and flips when checks arrive', async ({ page }) => {
+  const calledAt = ago(MINUTE)
+  let callers = [{ id: 'grok-seat', name: 'Grok Bot', service: 'grok-bot', last_seen_at: calledAt, last_check_at: null, checks_every_seconds: null, bots: [] }]
+  await openHub(page, { connections: { checks: {} } })
+  await page.route('**/api/agent-catalog*', (r) => r.fulfill({ json: { installed: [], available: [], distros: [], logins: {} } }))
+  await page.route('**/api/settings/api-keys*', (r) => r.fulfill({ json: { keys: [], secure_storage: { available: true, backend: 'windows' } } }))
+  await page.route('**/api/hermes/connect/status*', (r) => r.fulfill({ json: { installed: false, connected: false } }))
+  await page.route('**/api/connect/pc-home/callers', (r) => r.fulfill({ json: { callers, local_connection: { id: 'pc-home' } } }))
+
+  await page.getByTestId('agent-hub-connect-open').click()
+  const grok = await pickProvider(page, 'bot-grok-bot')
+  await expect(grok.getByTestId('bot-verified')).toBeVisible()
+  await expect(grok.getByTestId('bot-check-say')).toHaveText('Say “Open Nabla and set up your regular check”')
+  await expect(grok.getByTestId('bot-check-note')).toHaveText("In Grok, set Nabla's tools to Always allow")
+
+  // 정기 확인이 도착하면 폴링으로 `Checks Nabla every 3 hours` 로 바뀐다
+  callers = [{ ...callers[0], last_check_at: ago(MINUTE), checks_every_seconds: 10800 }]
+  await expect(grok.getByTestId('bot-check-done')).toHaveText('Checks Nabla every 3 hours', { timeout: 6000 })
+  await expect(grok.getByTestId('bot-check-say')).toHaveCount(0)
 })

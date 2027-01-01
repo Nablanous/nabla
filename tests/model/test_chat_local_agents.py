@@ -338,6 +338,7 @@ def test_connected_apps_are_refused_instead_of_left_out(servers, monkeypatch):
     make()
     monkeypatch.setattr(chat_engine_apps, "live_apps", lambda *args: [["filesystem", 1]])
     assert listed()["refusal"]["code"] == "unsupported_fields" and "connected apps" in listed()["refusal"]["message"]
+    assert listed()["delegatable"] is False
 
 
 def test_the_apps_panel_says_why_chat_does_not_carry_apps(servers):
@@ -416,11 +417,12 @@ def test_the_cost_door_lets_the_agent_run_only_its_own_model_on_this_computer(se
     allowed = admit()
     assert (allowed["decision"], allowed["billingClass"]) == ("allow", "local"), allowed
     for changes, code in (({"model": "other:7b"}, "model_not_allowed"), ({"runtimeMode": "full-access"}, "runtime_mode_above_ceiling"),
-                          ({"instanceId": "nabla-other"}, "unknown_agent"), ({"messageCreatedBy": "agent"}, "not_delegatable")):
+                          ({"instanceId": "nabla-other"}, "unknown_agent"), ({"messageCreatedBy": "agent", "model": "other:7b"}, "model_not_allowed")):
         got = admit(**changes)
         assert (got["decision"], (got["reason"] or {}).get("code")) == ("refuse", code), (changes, got)
     assert admit(endpoint="http://192.168.1.20:11434/v1")["decision"] == "refuse"
-    chat_engine.set_switches("writer", {"delegatable": True})
+    assert admit(messageCreatedBy="agent")["decision"] == "allow"
+    chat_engine.set_switches("writer", {"delegatable": False})
     assert admit(messageCreatedBy="agent")["decision"] == "allow"
 
 

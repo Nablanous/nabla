@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import chat_engine, chat_engines, engine_threads, engine_usage, usage_summary
+from backend import chat_engine, chat_engines, engine_threads, engine_usage, storage, usage_summary
 
 from _chat_engine_world import saved_team
 from _usage_api_cost import TODAY, call, make_world, tk, usd, write_run
@@ -22,6 +22,7 @@ from _usage_api_cost import TODAY, call, make_world, tk, usd, write_run
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     root = make_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(storage, "structures_dir", lambda: tmp_path / "structures")     # 지어낸 팀을 이 저장소의 structures/ 에 쓰지 않는다
     engine_usage._reset_for_tests()
     folders = {"C:\\work\\web-app": "proj-web", "C:/work/web-app/sub": "proj-web"}
     monkeypatch.setattr(engine_usage, "project_key", lambda path: folders.get(path) if path else None)            # run 의 작업 폴더

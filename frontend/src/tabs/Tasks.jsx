@@ -19,7 +19,8 @@ import { openBotChatInChat, openEnvironmentInChat, openInChat } from '../feature
 import { openPlace } from '../features/engine-chat/placeOpener.js'
 
 const readPersonal = () => api.taskBoard({ scope: 'personal' })
-const noBoards = () => ({ items: [], loaded: true })
+const PERSONAL_SCOPES = ['tasks', 'local']
+const noBoards = () => ({ items: [], loaded: true, awayLoading: false })
 const useTaskBoards = extensionSlot('team').useTaskBoards || noBoards
 
 function Group({ phase, title, items, rowProps }) {
@@ -44,7 +45,7 @@ export default function Tasks({ active, selected, onSelect, onOpenRun, onOpenTea
   const [earlier, setEarlier] = useState(false)
   const [resultFor, setResultFor] = useState(null)
   const viewing = active && !selected
-  const personal = useBoardSource(viewing && !member, readPersonal, 4000, revision)
+  const personal = useBoardSource(viewing && !member, readPersonal, 4000, revision, '', { cacheKey: 'tasks:personal', scopes: PERSONAL_SCOPES })
   const boards = useTaskBoards(viewing, member, revision, earlier, project)
   const items = [...boards.items, ...(member ? [] : personal.items || [])]
   const { agentOf, teamOf } = useTaskFaces(active && !member, items)
@@ -57,8 +58,8 @@ export default function Tasks({ active, selected, onSelect, onOpenRun, onOpenTea
   const more = list.earlier.length > 0 || boards.older
   const empty = !list.projects.length && !more
   useEffect(() => {
-    if (viewing && ready && !error && !boards.skipped && !list.selected && project) setTaskProject('')
-  }, [viewing, ready, error, boards.skipped, list.selected, project])
+    if (viewing && ready && !boards.awayLoading && !error && !boards.skipped && !list.selected && project) setTaskProject('')
+  }, [viewing, ready, boards.awayLoading, error, boards.skipped, list.selected, project])
 
   if (active && selected) {
     return <TaskDetail key={selected} taskRef={selected} member={member} onBack={() => onSelect(null)} agentOf={agentOf} teamOf={teamOf}
@@ -98,8 +99,9 @@ export default function Tasks({ active, selected, onSelect, onOpenRun, onOpenTea
           {(boards.truncated || personal.truncated) && <p className="text-xs text-mut">Some tasks are not shown</p>}
           {unresolved && <p className="text-xs text-mut" data-testid="tasks-unresolved">{unresolved}</p>}
           {!ready && !items.length ? <SkeletonLines rows={4} label="Loading tasks" testId="tasks-loading" />
-            : empty ? !problem && !boards.skipped && <EmptyState title="No tasks yet" icon={IconTasks} testId="tasks-empty"
-              action={<Button onClick={() => onWorkspace()}>Open Workspace</Button>} />
+            : empty ? (boards.awayLoading ? <SkeletonLines rows={4} label="Loading tasks" testId="tasks-loading" />
+              : !problem && !boards.skipped && <EmptyState title="No tasks yet" icon={IconTasks} testId="tasks-empty"
+                action={<Button onClick={() => onWorkspace()}>Open Workspace</Button>} />)
               : <div key={list.selected} className="space-y-6" data-testid="tasks-groups">
                 <Group phase="working" title="Working" items={list.working} rowProps={rowProps} />
                 <Group phase="todo" title="To do" items={list.todo} rowProps={rowProps} />

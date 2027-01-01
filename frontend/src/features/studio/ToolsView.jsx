@@ -7,6 +7,7 @@ import ToolIcon from '../../components/ToolIcon.jsx'
 import { useSplitBack } from '../../components/layout/SplitView.jsx'
 import { IconPlus } from '../../components/icons.jsx'
 import { Button, useAsk } from '../../components/ui/index.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { refreshRegistry, refreshStudioTools, useLiveMcpServers, useLiveStudioTools } from '../../lib/liveData.js'
 import { studioError } from '../../lib/studioError.js'
 import LibraryView, { useLibraryPick } from './LibraryView.jsx'
@@ -35,17 +36,28 @@ function Start({ onPick }) {
   )
 }
 
-/** 고른 도구의 상세 - 목록에는 없는 글(템플릿 · 서버)을 마저 읽는다. 목록의 판이 바뀌면 다시 읽는다 */
+const toolCacheKey = (id) => (id ? `studio:tool:${id}` : '')
+
+/** 고른 도구의 상세 - 기억한 답을 먼저 내고 목록의 판이 바뀌면 뒤에서 다시 읽는다(D927) */
 function useTool(row) {
-  const [read, setRead] = useState(null)          // { id, tool } | { id, error }
+  const id = row?.id || null
+  const key = toolCacheKey(id)
+  const [read, setRead] = useState(() => (key && lastSeen.has(key) ? { id, tool: lastSeen.peek(key) } : null))
   const [again, setAgain] = useState(0)
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setRead(null)
+  }), [])
   useEffect(() => {
-    if (!row) return undefined
+    if (!id) return undefined
     let stale = false
-    api.studioTools.get(row.id).then((tool) => { if (!stale) setRead({ id: row.id, tool }) }, (err) => { if (!stale) setRead({ id: row.id, error: studioError(err, { doing: 'open the tool' }) }) })
+    const k = toolCacheKey(id)
+    if (lastSeen.has(k)) setRead((cur) => (cur?.id === id ? cur : { id, tool: lastSeen.peek(k) }))
+    lastSeen.read(k, () => api.studioTools.get(id), { scopes: ['local'], force: true })
+      .then((tool) => { if (!stale) setRead({ id, tool }) }, (err) => { if (!stale) setRead({ id, error: studioError(err, { doing: 'open the tool' }) }) })
     return () => { stale = true }
-  }, [row?.id, row?.version, row?.attachedAgentIds?.join('|'), again])  // eslint-disable-line react-hooks/exhaustive-deps
-  return [read && read.id === row?.id ? read : null, () => { setRead(null); setAgain((n) => n + 1) }]
+  }, [id, row?.version, row?.attachedAgentIds?.join('|'), again])  // eslint-disable-line react-hooks/exhaustive-deps
+  const current = read && read.id === id ? read : (key && lastSeen.has(key) ? { id, tool: lastSeen.peek(key) } : null)
+  return [current, () => { setRead(null); setAgain((n) => n + 1) }]
 }
 
 export default function ToolsView({ active, mcpOn, roster, request, onRequestConsumed, confirmLeave, onOpenAgent, onOpenAgents, onOpenServer }) {

@@ -23,7 +23,7 @@ import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
-from backend import chat_engine, chat_engines, engine_usage, pricing, storage, team_turns, usage_api_cost, usage_ledger
+from backend import chat_engine, chat_engines, engine_usage, pricing, read_scope, storage, team_turns, usage_api_cost, usage_ledger
 
 PERIODS = ("today", "7d", "30d", "90d")
 _DAYS = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
@@ -90,6 +90,19 @@ class _Slot:
         self.relay_costs.append(cost)
         if at and (self.last_at is None or at > self.last_at):
             self.last_at = at
+
+    def merge_chat(self, stats: engine_usage._ChatStats) -> None:
+        """일별 캐시가 미리 모아 둔 채팅 턴 통계를 한 번에 더한다(D927)."""
+        self.turns += stats.turns
+        self.chat_turns += stats.turns
+        self.unknown_turns += stats.unknown_turns
+        self.floor_turns += stats.floor_turns
+        self.tokens += stats.tokens
+        self.chat_tokens += stats.tokens
+        self.relay_turns += stats.relay_turns
+        self.free += stats.free
+        if stats.last_at and (self.last_at is None or stats.last_at > self.last_at):
+            self.last_at = stats.last_at
 
     def as_dict(self) -> dict[str, Any]:
         known = self.turns - self.unknown_turns
@@ -165,6 +178,11 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
     start, end = win["start"], win["end"]
     from backend import chat_engine_leads, roster
 
+    with read_scope.scope():
+        return _summary(win, start, end, data_root=data_root, chat_engine_leads=chat_engine_leads, roster=roster)
+
+
+def _summary(win: dict[str, Any], start: str, end: str, *, data_root: Any, chat_engine_leads: Any, roster: Any) -> dict[str, Any]:
     try:
         agents = list(roster.list_agents())
     except Exception:  # noqa: BLE001 - 로스터 한 편의 손상이 조회를 막지 않는다(이름 없이 id 로 나온다)
@@ -227,21 +245,73 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
             add("team", team, {"name": (rec.get("team_name", rec.get("squad_name")) or team) if team else None, "kind": "team" if team else "none"}, **values)
             add("project", project, project_label(project), **values)
 
-    # 엔진 턴 - 보고 하나가 한 턴이다(구독 CLI 라 비용이 없다). Codex 위의 Del 은 중계로 값을 치르므로 구독 턴이 아니다(`relay` - 돈은 아래 중계 줄).
-    # 이름과 그 계정의 에이전트는 이 읽기 하나에 한 번씩만 찾는다(`InstanceReader`). 부모 스레드와 팀 줄도 보존 창을 한 번만 훑어 묶는다
-    source = engine_usage.snapshot(data_root)
-    relay_model = engine_usage.relay_model(source=source)
+    # 엔진 턴 - 요청한 기간과 하루 앞(+1일)의 일별 파일만 읽고, 끝난 날은 요약 캐시를 합친다(D927).
+    # 창 밖에서 시작한 팀 대화의 작은 연결(스레드→팀 · 부모)도 함께 받아 팀 귀속을 그대로 유지한다.
+    win_rollups = engine_usage.window_rollups(start, end, platform_ids=usage_api_cost._PLATFORM_IDS, data_root=data_root)
+    relay_model = win_rollups.relay_model
     instances = chat_engines.InstanceReader()
 
     lineage = team_turns.TeamTurns(saved_team_ids=saved_team_ids, team_names=team_names)
+    for tid, pid in win_rollups.lineage_parents.items():
+        lineage._parents.setdefault(tid, pid)
+    for tid, aid in win_rollups.lineage_team_agents.items():
+        direct_team = lineage.team_of_agent(aid)
+        if direct_team is not None:
+            lineage._direct_team.setdefault(tid, direct_team)
+    linked_threads = set(lineage._direct_team) | set(lineage._parents)
+
+    def basic_agent_entry(instance_raw: Optional[str], connection_raw: Optional[str]) -> tuple[str, dict[str, Any]]:
+        instance = instance_raw or "engine"
+        other = connection_raw if connection_raw not in (None, chat_engine.CONNECTION_ID) else None
+        name = instances.name(instance) or "Chat"
+        owner = None if other else instances.agent(instance)
+        return (
+            "basic:" + instance + (f"@{other}" if other else ""),
+            {"name": f"{name} ({other})" if other else name, "kind": "chat", **({"connection": other} if other else {}),
+             **({"agent_id": owner} if owner else {})},
+        )
+
     turns: list[tuple[dict[str, Any], Optional[tuple[str, str]]]] = []
     seen_saved_teams: set[str] = set()
-    for turn in engine_usage.iter_turns(None, None, source=source):
-        direct = lineage.observe(turn)
-        if start <= turn["date"] <= end:
-            turns.append((turn, direct))
-            if direct is not None and direct[0] in lineage.saved_team_set:
-                seen_saved_teams.add(direct[0])
+
+    for rollup in win_rollups.rollups:
+        for local_day, bucket in rollup.buckets.items():
+            if not (start <= local_day <= end):
+                continue
+            if bucket.plain_threads & linked_threads:
+                # 같은 스레드의 이전 차례가 팀 · 부모를 가졌던 드문 경우만 그날의 원 행을 직접 훑어 100% 맞춘다
+                day_snap = engine_usage.Snapshot(
+                    engine=[*rollup.day_ref.complete.engine, *rollup.day_ref.tail.engine],
+                    relay=[],
+                )
+                for turn in engine_usage.iter_turns(local_day, local_day, source=day_snap):
+                    direct = lineage.observe(turn)
+                    turns.append((turn, direct))
+                    if direct is not None and direct[0] in lineage.saved_team_set:
+                        seen_saved_teams.add(direct[0])
+            else:
+                if bucket.plain_totals.turns:
+                    total.merge_chat(bucket.plain_totals)
+                    if local_day in days:
+                        days[local_day].merge_chat(bucket.plain_totals)
+                    slot_of("team", None, {"name": None, "kind": "none"}).merge_chat(bucket.plain_totals)
+                    for (agent, inst, conn), stats in bucket.plain_by_agent.items():
+                        if agent:
+                            slot_of("agent", agent, {"name": names.get(agent) or chat_engine.gone_agent_name(agent), "kind": "agent"}).merge_chat(stats)
+                        else:
+                            key, label = basic_agent_entry(inst, conn)
+                            slot_of("agent", key, label).merge_chat(stats)
+                    for (raw_model, relayed), stats in bucket.plain_by_model.items():
+                        model = (relay_model or raw_model) if relayed else raw_model
+                        slot_of("model", model or "?", {"name": model or "?", "kind": "model"}).merge_chat(stats)
+                    for (pid, pkey), stats in bucket.plain_by_project.items():
+                        project = project_ids.get(pid or "") or pkey
+                        slot_of("project", project, project_label(project)).merge_chat(stats)
+                for turn in bucket.linked_turns:
+                    direct = lineage.observe(turn)
+                    turns.append((turn, direct))
+                    if direct is not None and direct[0] in lineage.saved_team_set:
+                        seen_saved_teams.add(direct[0])
 
     leads = chat_engine_leads.team_leads(seen_saved_teams) if seen_saved_teams else {}
 
@@ -259,16 +329,8 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
         elif agent:
             add("agent", agent, {"name": names.get(agent) or chat_engine.gone_agent_name(agent), "kind": "agent"}, **values)
         else:
-            # 기본 instance 의 행은 연결마다 따로 선다 - 두 번째 엔진(능력 `chat_engine` 을 가진 다른 연결)의 Codex 가 Nabla 자기 엔진의 Codex 와 섞이지 않게.
-            # 이름은 Workspace Sessions 의 Agent 칸과 같은 하나다 - Nabla 의 표에 없는 instance 는 Agent Hub 가 그리는 엔진 목록의 이름(플랫폼 N7). `agent_id` 는 그 계정으로
-            # 도는 설치된 에이전트다 - 사용량 창이 그 에이전트의 줄에 Chat 의 몫을 더한다
-            instance = turn["instance"] or "engine"
-            other = turn.get("connection") if turn.get("connection") not in (None, chat_engine.CONNECTION_ID) else None
-            name = instances.name(instance) or "Chat"
-            owner = None if other else instances.agent(instance)
-            add("agent", "basic:" + instance + (f"@{other}" if other else ""),
-                {"name": f"{name} ({other})" if other else name, "kind": "chat", **({"connection": other} if other else {}),
-                 **({"agent_id": owner} if owner else {})}, **values)
+            key, label = basic_agent_entry(turn["instance"], turn.get("connection"))
+            add("agent", key, label, **values)
         # 중계의 Del 은 엔진에 Codex 쪽 이름으로 보고된다 - 중계가 부른 카탈로그 이름의 줄에 세워 돈과 한 줄이 되게 한다
         model = (relay_model or turn["model"]) if relayed else turn["model"]
         add("model", model or "?", {"name": model or "?", "kind": "model"}, **values)
@@ -281,17 +343,21 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
         add("project", project, project_label(project), **values)
 
     # Del 의 중계 요청 - 요청 하나가 그 요청이 Del 의 몫에 적은 USD 한 줄이다(중계 자신의 기록, D673). 턴 · 토큰은 더하지 않는다
-    for spent in engine_usage.iter_relay(start, end, source=source):
-        values = {"cost": spent["usd"], "at": spent["at"]}
-        total.spend(**values)
-        if spent["date"] in days:
-            days[spent["date"]].spend(**values)
-        agent = spent["agent_id"] or "del"
-        slot_of("agent", agent, {"name": names.get(agent) or chat_engine.gone_agent_name(agent), "kind": "agent"}).spend(**values)
-        model = spent["model"] or "?"
-        slot_of("model", model, {"name": model, "kind": "model"}).spend(**values)
-        slot_of("team", None, {"name": None, "kind": "none"}).spend(**values)
-        slot_of("project", None, project_label(None)).spend(**values)
+    for rollup in win_rollups.rollups:
+        for local_day, bucket in rollup.buckets.items():
+            if not (start <= local_day <= end):
+                continue
+            for agent_raw, model_raw, usd, at in bucket.relay_entries:
+                values = {"cost": usd, "at": at}
+                total.spend(**values)
+                if local_day in days:
+                    days[local_day].spend(**values)
+                agent = agent_raw or "del"
+                slot_of("agent", agent, {"name": names.get(agent) or chat_engine.gone_agent_name(agent), "kind": "agent"}).spend(**values)
+                model = model_raw or "?"
+                slot_of("model", model, {"name": model, "kind": "model"}).spend(**values)
+                slot_of("team", None, {"name": None, "kind": "none"}).spend(**values)
+                slot_of("project", None, project_label(None)).spend(**values)
 
     breakdown = {}
     for dim in DIMENSIONS:
@@ -301,7 +367,7 @@ def summary(period: Any = "7d", *, today: Optional[date] = None, data_root=None)
     breakdown["squad"] = [{**r, "kind": "squad"} if r["kind"] == "team" else r for r in breakdown["team"]]
     return {"as_of": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "period": {k: win[k] for k in ("id", "start", "end")},
-            "engine": {"reporting": bool(source.engine), "configured": _engine_configured()},
+            "engine": {"reporting": win_rollups.has_engine, "configured": _engine_configured()},
             "basis": {"price": "model_catalog", "chat": "engine_turn_reports", "runs": "run_ledger"},
             "totals": total.as_dict(), "breakdown": breakdown,
             "days": [{"date": day, **days[day].as_dict()} for day in win["days"]]}

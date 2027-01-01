@@ -38,6 +38,7 @@ import { nablaAgentsAtom } from "../nablaAgents";
 import { setNablaEmbedded } from "../nablaEmbedded";
 import { type NablaAgentIconProps, setNablaHost } from "../native/host";
 import type {
+  AgentChangeResult,
   BuilderBase,
   NablaBuilder,
   NablaSwarmHost,
@@ -1065,38 +1066,163 @@ it("saves team-only changes on the chat computer", async () => {
   expect(here.saveTeam).not.toHaveBeenCalled();
 });
 
-it("does not offer a partial approval for mixed changes on another computer", async () => {
-  const there = { ...laptop(), agentChanges: { preview: vi.fn(), decide: vi.fn() } };
-  const { stack } = await openCard("mixed-away", there, {
+it("previews, approves with shown versions, and saves mixed agent and team changes on that computer", async () => {
+  const changes = [
+    { id: "editor", action: "edit", name: "News editor" },
+    { id: "artist", action: "remove" },
+  ] as const;
+  const rows = [
+    { id: "editor", action: "edit", name: "Editor", status: "ready", version: "v-editor" },
+    { id: "artist", action: "remove", name: "Artist", status: "ready", version: "v-artist" },
+  ] as const;
+  const preview = vi.fn(() => reading(ready({ status: "preview", rows } as const)));
+  const decide = vi.fn<NonNullable<NablaBuilder["agentChanges"]>["decide"]>(async () => ({
+    status: "applied",
+    rows: [
+      { id: "editor", action: "edit", name: "News editor", status: "saved" },
+      { id: "artist", action: "remove", name: "Artist", status: "removed" },
+    ],
+  }));
+  const there = { ...laptop(), agentChanges: { preview, decide } };
+  const { stack, here } = await openCard("mixed-away", there, {
     tool: "nabla_change_agents",
-    input: { changes: [{ id: "artist", action: "remove" }], teams: [TEAM] },
+    input: { changes, teams: [TEAM] },
   });
   await using _chat = stack;
-  await expect.element(text("Open on this chat's computer")).toBeVisible();
-  await expect.element(button("Save 1 and remove 1 agent")).not.toBeInTheDocument();
-  await button("Cancel").click();
-  await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
-  expect(there.agentChanges.preview).not.toHaveBeenCalled();
-  expect(there.agentChanges.decide).not.toHaveBeenCalled();
-  expect(there.saveTeam).not.toHaveBeenCalled();
+  await expect.element(text("Saves on Laptop")).toBeVisible();
+  expect(faces.length).toBeGreaterThan(0);
+  expect(faces.every(({ away }) => away === true)).toBe(true);
+  await button("Save 2 and remove 1 agent").click();
+  await vi.waitFor(() =>
+    expect(replies()).toEqual(["✓ saved editor, removed artist, created editors"]),
+  );
+  await expect.element(text("On Laptop")).toBeVisible();
+  expect(decide).toHaveBeenCalledWith(expect.objectContaining({ changes }), {
+    editor: "v-editor",
+    artist: "v-artist",
+  });
+  expect(there.saveTeam).toHaveBeenCalledTimes(1);
+  expect(here.saveTeam).not.toHaveBeenCalled();
 });
 
-it("can cancel an agent change away from the chat computer without a decision request", async () => {
-  const preview = vi.fn<NonNullable<NablaBuilder["agentChanges"]>["preview"]>();
-  const there = { ...approving(), agentChanges: { preview, decide: vi.fn() } };
-  const { stack } = await openCard("changes", there, {
+it("previews, approves with shown versions, and cancels agent changes on that computer", async () => {
+  const changes = [{ id: "editor", action: "edit", name: "News editor" }] as const;
+  const rows = [
+    { id: "editor", action: "edit", name: "Editor", status: "ready", version: "v1" },
+  ] as const;
+  const makeThere = () => ({
+    ...approving(),
+    agentChanges: {
+      preview: vi.fn(() => reading(ready({ status: "preview", rows } as const))),
+      decide: vi.fn<NonNullable<NablaBuilder["agentChanges"]>["decide"]>(async (_plan, versions) =>
+        versions
+          ? {
+              status: "applied",
+              rows: [{ id: "editor", action: "edit", name: "News editor", status: "saved" }],
+            }
+          : { status: "dismissed", rows: [] },
+      ),
+    },
+  });
+  const approved = makeThere();
+  {
+    const { stack } = await openCard("changes-approve", approved, {
+      tool: "nabla_change_agents",
+      input: { changes },
+    });
+    await using _chat = stack;
+    await expect.element(text("Saves on Laptop")).toBeVisible();
+    expect(faces.length).toBeGreaterThan(0);
+    expect(faces.every(({ away }) => away === true)).toBe(true);
+    await button("Save changes").click();
+    await vi.waitFor(() => expect(replies()).toEqual(["✓ saved editor"]));
+    await expect.element(text("On Laptop")).toBeVisible();
+    expect(approved.agentChanges.decide).toHaveBeenCalledWith(
+      expect.objectContaining({ changes }),
+      { editor: "v1" },
+    );
+  }
+  const cancelled = makeThere();
+  {
+    const { stack } = await openCard("changes-cancel", cancelled, {
+      tool: "nabla_change_agents",
+      input: { changes },
+    });
+    await using _chat = stack;
+    await expect.element(text("Saves on Laptop")).toBeVisible();
+    await button("Cancel").click();
+    await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+    await expect.element(text("Cancelled")).toBeVisible();
+    await expect.element(page.getByText(/Laptop/)).not.toBeInTheDocument();
+    expect(cancelled.agentChanges.decide).toHaveBeenCalledWith(
+      expect.objectContaining({ changes }),
+      undefined,
+    );
+  }
+});
+
+it("keeps an older computer's agent change card closed with only Cancel, and shows door refusals", async () => {
+  const localOnly = Object.assign(new Error("Change agents on that computer"), { local: true });
+  for (const [name, there, input] of [
+    [
+      "older-agent",
+      {
+        ...approving(),
+        agentChanges: {
+          preview: vi.fn(() =>
+            reading<AgentChangeResult>({ phase: "failed", data: null, error: localOnly }),
+          ),
+          decide: vi.fn(),
+        },
+      },
+      { changes: [{ id: "editor", action: "remove" }] },
+    ],
+    [
+      "older-mixed",
+      {
+        ...laptop(),
+        agentChanges: {
+          preview: vi.fn(() =>
+            reading<AgentChangeResult>({ phase: "failed", data: null, error: localOnly }),
+          ),
+          decide: vi.fn(),
+        },
+      },
+      { changes: [{ id: "artist", action: "remove" }], teams: [TEAM] },
+    ],
+    ["older-host", laptop(), { changes: [{ id: "artist", action: "remove" }], teams: [TEAM] }],
+  ] as const) {
+    const { stack } = await openCard(name, there, { tool: "nabla_change_agents", input });
+    await using _chat = stack;
+    await expect.element(text("Open on this chat's computer")).toBeVisible();
+    await expect.element(page.getByText(/Laptop/)).not.toBeInTheDocument();
+    await expect.element(button("Remove 1 agent")).not.toBeInTheDocument();
+    await expect.element(button("Save 1 and remove 1 agent")).not.toBeInTheDocument();
+    await button("Cancel").click();
+    await vi.waitFor(() => expect(replies()).toEqual(["Cancelled"]));
+    if ("agentChanges" in there && there.agentChanges) {
+      expect(there.agentChanges.decide).not.toHaveBeenCalled();
+    }
+    expect(there.saveTeam).not.toHaveBeenCalled();
+  }
+
+  const offline = {
+    ...laptop(),
+    agentChanges: {
+      preview: vi.fn(() =>
+        reading<AgentChangeResult>({ phase: "failed", data: null, error: shut(OFF) }),
+      ),
+      decide: vi.fn(),
+    },
+  };
+  const { stack } = await openCard("changes-offline", offline, {
     tool: "nabla_change_agents",
     input: { changes: [{ id: "editor", action: "remove" }] },
   });
   await using _chat = stack;
-  await expect.element(text("Open on this chat's computer")).toBeVisible();
-  await expect.element(button("Remove 1 agent")).not.toBeInTheDocument();
-  await button("Cancel").click();
-  await vi.waitFor(() => expect(replies()).toHaveLength(1));
-  await expect.element(text("Cancelled")).toBeVisible();
-  expect(preview).not.toHaveBeenCalled();
-  expect(there.agentChanges.decide).not.toHaveBeenCalled();
-  expect(there.decideCapability).not.toHaveBeenCalled();
+  await expect.element(text(OFF)).toBeVisible();
+  await expect.element(button("Retry")).toBeVisible();
+  await expect.element(text("Open on this chat's computer")).not.toBeInTheDocument();
 });
 
 it("can't be pressed where Nabla has no way to that computer", async () => {

@@ -21,7 +21,7 @@ const SECTION_TERMS = Object.freeze({
   'connect-apps': 'mcp servers integrations connectors plugins tools',
   approvals: 'ask permission allow deny safety',
   spend: 'budget cost money limit billing price',
-  'api-keys': 'token credentials openai anthropic google deepseek provider pay per use',
+  'api-keys': 'decision APIs daily limit token credentials openai anthropic google deepseek provider pay per use',
   'agent-access': 'mcp connect assistants remote bots tokens',
   memory: 'remember knowledge notes facts',
   power: 'sleep awake battery',

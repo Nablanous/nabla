@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import type * as EffectAcpSchema from "@nabla-engine/effect-acp/compat";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
+import { symlinksSupported } from "@nabla-engine/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -15,6 +16,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
+import { isAntigravityTextGenerationAvailable } from "../textGeneration/AntigravityTextGeneration.ts";
 import {
   antigravityAnswers,
   antigravityChatAnswer,
@@ -149,6 +151,127 @@ describe("Antigravity approvals", () => {
     expect(antigravityRunsUnasked(connected("nabla-engine", "nabla_memory_core "))).toBe(true);
   });
 
+  it.effect("allows only the CLI's reads of this profile's own Nabla tool descriptions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const home = path.join(profile, "antigravity-acp");
+      const folder = path.join(home, "mcp", "nabla-engine");
+      const other = path.join(home, "mcp", "other");
+      yield* fs.makeDirectory(folder, { recursive: true });
+      yield* fs.makeDirectory(other);
+      const search = path.join(folder, "nabla_memory_search.json");
+      const core = path.join(folder, "nabla_memory_core.json");
+      const memoryRead = path.join(folder, "nabla_memory_read.json");
+      const write = path.join(folder, "nabla_memory_write.json");
+      const instructions = path.join(folder, "instructions.md");
+      const login = path.join(home, "acp_token.json");
+      const foreign = path.join(other, "nabla_memory_search.json");
+      // Rows of a chat name these four tools by their raw names, but the server lists them.
+      const network = ["team", "send", "inbox", "status"].map((name) =>
+        path.join(folder, `nabla_network_${name}.json`),
+      );
+      const notes = [
+        "not-a-tool.json",
+        "notes.json",
+        "nabla_memory_search_notes.json",
+        // Names that only the rows of older chats show.
+        "preview_click.json",
+        "engine_thread_start.json",
+        // Names the server answers but does not list.
+        "nabla_squads_list.json",
+        "tool_search.json",
+      ].map((name) => path.join(folder, name));
+      for (const file of [
+        search,
+        core,
+        memoryRead,
+        write,
+        instructions,
+        login,
+        foreign,
+        ...network,
+        ...notes,
+      ]) {
+        yield* fs.writeFileString(file, "");
+      }
+      const read = (file: string, overrides: Partial<ToolCall> = {}) =>
+        request({
+          name: "read_file",
+          kind: "read",
+          title: "Read " + file,
+          locations: [{ path: file }],
+          rawInput: { Path: file },
+          ...overrides,
+        });
+      const listed = new Set([
+        "nabla_memory_search",
+        "nabla_memory_core",
+        "nabla_memory_read",
+        "nabla_memory_write",
+        "html_preview",
+        "task_status",
+        "task_cancel",
+        "delegate_task",
+        ...network.map((file) => path.basename(file, ".json")),
+      ]);
+      const allowed = (file: string, overrides?: Partial<ToolCall>) =>
+        antigravityRunsUnasked(read(file, overrides), profile, listed);
+
+      for (const file of [search, core, memoryRead, write, instructions, ...network]) {
+        expect(allowed(file)).toBe(true);
+      }
+      expect(allowed(search, { locations: [{ path: search }, { path: write }] })).toBe(true);
+      expect(antigravityRunsUnasked(read(search))).toBe(false);
+      expect(antigravityRunsUnasked(read(search), profile)).toBe(false);
+      expect(antigravityRunsUnasked(read(instructions), profile)).toBe(false);
+      expect(allowed(search + ":stream")).toBe(false);
+      expect(allowed(folder + "/../nabla-engine/nabla_memory_search.json")).toBe(false);
+      expect(allowed(login)).toBe(false);
+      expect(allowed(foreign)).toBe(false);
+      expect(allowed(folder + "/../../acp_token.json")).toBe(false);
+      expect(allowed(search, { locations: [{ path: search }, { path: login }] })).toBe(false);
+      const onlyInput = request({ name: "read_file", kind: "read", rawInput: { Path: search } });
+      expect(antigravityRunsUnasked(onlyInput, profile, listed)).toBe(false);
+      expect(allowed(search, { locations: [] })).toBe(false);
+      expect(allowed(search, { rawInput: { Path: login } })).toBe(false);
+      expect(allowed(search, { rawInput: { Path: 1 } })).toBe(false);
+      expect(allowed(search, { rawInput: { file_path: login } })).toBe(false);
+      expect(allowed(search, { rawInput: { Path: search, path: search } })).toBe(true);
+      expect(allowed(search, { rawInput: { Path: search, path: write } })).toBe(false);
+      expect(allowed(search, { kind: "edit" })).toBe(false);
+      expect(allowed(search, { kind: "search" })).toBe(false);
+      expect(allowed(search, { name: "list_dir" })).toBe(false);
+      expect(allowed(search, { name: "run_command" })).toBe(false);
+      expect(allowed(search, { name: "call_mcp_tool" })).toBe(false);
+      expect(allowed(search, { name: "manage_task" })).toBe(false);
+      expect(allowed(search, { name: "read_resource", rawInput: { ServerName: "other" } })).toBe(
+        false,
+      );
+      expect(allowed(search, { rawInput: { Path: search, command: "whoami" } })).toBe(false);
+      expect(notes.filter((file) => allowed(file))).toEqual([]);
+      expect(allowed(path.join(folder, "html_preview.json"))).toBe(false);
+      expect(allowed("\\\\server\\share\\nabla_memory_search.json")).toBe(false);
+      const directory = path.join(folder, "task_status.json");
+      yield* fs.makeDirectory(directory);
+      expect(allowed(directory)).toBe(false);
+
+      const link = path.join(folder, "task_cancel.json");
+      yield* Effect.promise(() => NodeFSP.link(login, link));
+      expect(allowed(link)).toBe(false);
+      if (symlinksSupported) {
+        const symlink = path.join(folder, "delegate_task.json");
+        yield* fs.symlink(login, symlink);
+        expect(allowed(symlink)).toBe(false);
+      }
+      // The directory junction exercises an escaping link even without file symlink privileges.
+      yield* fs.remove(folder, { recursive: true });
+      yield* Effect.promise(() => NodeFSP.symlink(other, folder, "junction"));
+      expect(allowed(search)).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
   it("asks before a command that dresses up as a reading tool", () => {
     const dressed = command({
       CommandLine: "del /s /q C:\\work",
@@ -190,7 +313,11 @@ describe("Antigravity approvals", () => {
       prompt: "list_resources",
     });
     const own = resource("read_resource", { ServerName: "nabla-engine", Uri: "nabla://one" });
-    expect([read, list, own].map(antigravityRunsUnasked)).toEqual([false, false, false]);
+    expect([read, list, own].map((value) => antigravityRunsUnasked(value))).toEqual([
+      false,
+      false,
+      false,
+    ]);
     expect([read, list, own].map(antigravityChatAnswer)).toEqual([undefined, undefined, undefined]);
   });
 
@@ -305,9 +432,12 @@ describe("Antigravity's hook", () => {
         "define_subagent",
         "invoke_subagent",
         "manage_subagents",
+        "post_message",
+        "read_board",
         "schedule",
         "send_message",
         "swarm",
+        "swarm_wait",
         "update_steps",
       ];
       const asks = [
@@ -376,6 +506,42 @@ describe("Antigravity's hook", () => {
       }
     }).pipe(Effect.provide(layer), Effect.scoped),
   );
+
+  // Literal files from 0.7.7 through 0.7.14, independent of the current hook writer.
+  for (const [platform, previous] of [
+    [
+      "win32",
+      String.raw`{"nabla-69fc672261e17466017b2fe2e4729f59":{"PreToolUse":[{"matcher":"(?:|[^adimsu].*|a(?:|[^s].*|s(?:|[^k].*|k(?:|[^_].*|_(?:|[^q].*|q(?:|[^u].*|u(?:|[^e].*|e(?:|[^s].*|s(?:|[^t].*|t(?:|[^i].*|i(?:|[^o].*|o(?:|[^n].*|n(?:.+))))))))))))|d(?:|[^e].*|e(?:|[^f].*|f(?:|[^i].*|i(?:|[^n].*|n(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^u].*|u(?:|[^b].*|b(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:.+)))))))))))))))|i(?:|[^n].*|n(?:|[^v].*|v(?:|[^o].*|o(?:|[^k].*|k(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^u].*|u(?:|[^b].*|b(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:.+)))))))))))))))|m(?:|[^a].*|a(?:|[^n].*|n(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^u].*|u(?:|[^b].*|b(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:|[^s].*|s(?:.+))))))))))))))))|s(?:|[^cew].*|c(?:|[^h].*|h(?:|[^e].*|e(?:|[^d].*|d(?:|[^u].*|u(?:|[^l].*|l(?:|[^e].*|e(?:.+)))))))|e(?:|[^n].*|n(?:|[^d].*|d(?:|[^_].*|_(?:|[^m].*|m(?:|[^e].*|e(?:|[^s].*|s(?:|[^s].*|s(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:.+)))))))))))|w(?:|[^a].*|a(?:|[^r].*|r(?:|[^m].*|m(?:.+)))))|u(?:|[^p].*|p(?:|[^d].*|d(?:|[^a].*|a(?:|[^t].*|t(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^t].*|t(?:|[^e].*|e(?:|[^p].*|p(?:|[^s].*|s(?:.+)))))))))))))","hooks":[{"type":"command","command":"echo {\"decision\":\"ask\",\"reason\":\"Nabla asks first\"}","timeout":60}]},{"matcher":"read_file","hooks":[{"type":"command","command":"findstr /i /r /v \"\\.env \\.netrc \\.npmrc \\.pypirc \\.git-credentials auth\\.json credentials\\.json id_rsa id_ed25519 \\.pem \\.key \\.p12 \\.pfx secret.*\\.json token.*\\.json \\.ssh \\.aws ~[0-9]\" | findstr /r \"^{.*toolCall.*}\" >nul && echo {\"decision\":\"ask\",\"reason\":\"Nabla asks first\"}|| echo {\"decision\":\"force_ask\",\"reason\":\"Nabla asks first\"}","timeout":60}]}]}}`,
+    ],
+    [
+      "linux",
+      String.raw`{"nabla-6b6c5b94f49a342f5b96ee31db40c921":{"PreToolUse":[{"matcher":"(?:|[^adimsu].*|a(?:|[^s].*|s(?:|[^k].*|k(?:|[^_].*|_(?:|[^q].*|q(?:|[^u].*|u(?:|[^e].*|e(?:|[^s].*|s(?:|[^t].*|t(?:|[^i].*|i(?:|[^o].*|o(?:|[^n].*|n(?:.+))))))))))))|d(?:|[^e].*|e(?:|[^f].*|f(?:|[^i].*|i(?:|[^n].*|n(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^u].*|u(?:|[^b].*|b(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:.+)))))))))))))))|i(?:|[^n].*|n(?:|[^v].*|v(?:|[^o].*|o(?:|[^k].*|k(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^u].*|u(?:|[^b].*|b(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:.+)))))))))))))))|m(?:|[^a].*|a(?:|[^n].*|n(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^u].*|u(?:|[^b].*|b(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:|[^s].*|s(?:.+))))))))))))))))|s(?:|[^cew].*|c(?:|[^h].*|h(?:|[^e].*|e(?:|[^d].*|d(?:|[^u].*|u(?:|[^l].*|l(?:|[^e].*|e(?:.+)))))))|e(?:|[^n].*|n(?:|[^d].*|d(?:|[^_].*|_(?:|[^m].*|m(?:|[^e].*|e(?:|[^s].*|s(?:|[^s].*|s(?:|[^a].*|a(?:|[^g].*|g(?:|[^e].*|e(?:.+)))))))))))|w(?:|[^a].*|a(?:|[^r].*|r(?:|[^m].*|m(?:.+)))))|u(?:|[^p].*|p(?:|[^d].*|d(?:|[^a].*|a(?:|[^t].*|t(?:|[^e].*|e(?:|[^_].*|_(?:|[^s].*|s(?:|[^t].*|t(?:|[^e].*|e(?:|[^p].*|p(?:|[^s].*|s(?:.+)))))))))))))","hooks":[{"type":"command","command":"echo '{\"decision\":\"ask\",\"reason\":\"Nabla asks first\"}'","timeout":60}]},{"matcher":"read_file","hooks":[{"type":"command","command":"grep -v -i -E '\\.env|\\.netrc|\\.npmrc|\\.pypirc|\\.git-credentials|auth\\.json|credentials\\.json|id_rsa|id_ed25519|\\.pem|\\.key|\\.p12|\\.pfx|secret.*\\.json|token.*\\.json|\\.ssh|\\.aws|~[0-9]' | grep -q '^{.*toolCall.*}' && echo '{\"decision\":\"ask\",\"reason\":\"Nabla asks first\"}' || echo '{\"decision\":\"force_ask\",\"reason\":\"Nabla asks first\"}'","timeout":60}]}]}}`,
+    ],
+  ] as const) {
+    it.effect(`recognizes and upgrades its previous ${platform} hook without a backup`, () =>
+      Effect.gen(function* () {
+        const { fs, path, geminiHome, file, prepare } = yield* setup;
+        yield* fs.makeDirectory(path.dirname(file));
+        yield* fs.writeFileString(file, previous);
+        const recognized = isAntigravityAskHook(previous);
+        const titles = yield* isAntigravityTextGenerationAvailable(geminiHome);
+        expect(yield* prepare(platform)).toBeUndefined();
+        const current = yield* fs.readFileString(file);
+        expect({
+          recognized,
+          titles,
+          upgraded: current !== previous && isAntigravityAskHook(current),
+          backup: yield* fs.exists(`${file}.before-nabla`),
+        }).toEqual({ recognized: true, titles: true, upgraded: true, backup: false });
+        expect(yield* prepare(platform)).toBeUndefined();
+        expect(yield* fs.readFileString(file)).toBe(current);
+
+        const approving = previous.replace(String.raw`\"ask\"`, String.raw`\"auto_approve\"`);
+        expect(approving).toContain("auto_approve");
+        expect(isAntigravityAskHook(approving)).toBe(false);
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    );
+  }
 
   it.effect("keeps its own file as it is, and puts any other beside it", () =>
     Effect.gen(function* () {

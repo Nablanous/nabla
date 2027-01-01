@@ -261,8 +261,11 @@ def test_a_card_makes_an_agent_on_deepseek(docs, tmp_path, monkeypatch):
         assert (made["refusal"], made["harness"], made["model"], made["modelLabel"], made["effort"], made["permissionCeiling"]) == (
             None, "dsh", choice["id"], choice["name"], "max", ceiling)
         assert docs("sameEngineAgent", made, person("GET", f"/api/registry/roster/{agent['id']}"), plan["instructions"], body)
-    # 다른 에이전트의 일을 맡는 편은 아직 될 수 없다 - 카드가 그런 자리로 고르지 않아도 문이 막는다
-    person("POST", "/api/engine/agents", docs("agentBody", {**plan, "id": "helper", "delegatable": True}, {"base": base["id"], "provider": "dsh", "model": None}), status=(400,))
+    # 옛 카드가 요청해도 API 키 비용이 드는 하네스는 위임할 수 없다
+    legacy = docs("agentBody", {**plan, "id": "helper", "delegatable": True}, {"base": base["id"], "provider": "dsh", "model": None})
+    assert "delegatable" not in legacy
+    person("POST", "/api/engine/agents", {**legacy, "delegatable": True}, status=(400,))
+    assert person("POST", "/api/engine/agents", legacy)["delegatable"] is False
 
     # 키가 사라지면 준비되지 않은 자리가 되고, 아직 잇지 않은 PC 에도 그 자리가 이어 주는 길과 함께 있다
     save_key(pc, "")
@@ -560,6 +563,30 @@ def test_studio_library_registration_rolls_back_only_its_own_writes(docs, person
     person("GET", "/api/registry/roster/conflicting", status=(404,))
 
 
+@pytest.mark.parametrize("old", [False, True])
+def test_an_old_agent_card_keeps_its_receipt_but_cannot_change_other_fields(person, old):
+    from backend import atomic_io, capability_suggestions as cards
+
+    path = "/api/engine/capability-suggestions"
+    agent = {"id": "proof", "name": "Proof", "description": "Proofread.", "instructions": "Check spelling."}
+    plan = {"version": 1, "type": "capability_suggestion", "id": "plan", "question": "Add?", "reason": "Proofread",
+            "agent": agent, "items": []}
+    body = {"threadId": "thread", "messageId": "message", "action": "dismiss", "suggestion": plan}
+    reviewed = cards.Decision.model_validate(body).model_dump(exclude={"item_id"})
+    reviewed["suggestion"]["agent"]["delegatable"] = old
+    receipt = {"id": "plan", "version": 1, "status": "dismissed", "items": []}
+    key = cards._hash(["thread", "message"])
+    record = storage.root() / "config" / "capability-decisions" / f"{key}.json"
+    atomic_io.write_json(record, {"fingerprint": cards._hash(reviewed), "result": receipt})
+    before = record.read_bytes()
+    assert person("POST", path, body) == receipt
+    agent["delegatable"] = old
+    assert person("POST", path, body) == receipt
+    agent["instructions"] = "Something else"
+    person("POST", path, body, status=(409,))
+    assert record.read_bytes() == before
+
+
 def test_studio_library_changes_need_the_browser_even_with_policy_off(tmp_path, monkeypatch):
     from backend import approval_policy, atomic_io
 
@@ -746,3 +773,22 @@ def test_capability_skill_normalization_and_guide_examples(person):
             "selected_ids": ["bad_skill"],
             "target_agent_id": "helper",
         }, status=(400,))
+
+
+def test_workflow_card_keeps_decision_routes_and_pinned_version(docs, person):
+    spec = {"tool": "bug", "version": "a" * 64, "input": "query"}
+    gate = {**CHECKED["steps"][0], "decision": spec}
+    actions = [{"id": name, "name": name, "agent": "codex", "task": "Act", "after": ["draft"], "when": name}
+               for name in ["yes", "no", "unsure"]]
+    flow = docs("workflowDocument", {**CHECKED, "steps": [gate, *actions]})
+    first = flow["graph"]["nodes"][0]
+    assert first["decision"] == spec and first["output_contract"] == "structured_json"
+    assert not flow["graph"]["parallel_groups"]
+    assert [e["condition"] for e in flow["graph"]["edges"]] == [f"output.route == '{s['when']}'" for s in actions]
+    person("POST", "/api/structures", flow)
+    saved = person("GET", "/api/structures/checked_flow")
+    assert docs("holds", saved, flow)
+    first["decision"]["version"] = "b" * 64
+    assert not docs("holds", saved, flow)
+    shown = docs("savedBuild", saved)["nodes"]
+    assert shown[0]["decision"] == spec and [s["when"] for s in shown[1:]] == ["yes", "no", "unsure"]

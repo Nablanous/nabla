@@ -17,6 +17,7 @@ import {
   ProviderTurnId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@nabla-engine/contracts";
@@ -36,6 +37,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { resolveUserMessagePresentation } from "../../../../packages/client-runtime/src/userMessage.ts";
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
@@ -48,6 +50,9 @@ import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRec
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { claudeSteerPriority } from "./claudeSteer.ts";
+import { submitGuestMessage } from "./guestMessageTestkit.ts";
+import { isInStep } from "./restartPause.ts";
 import * as RestartUnread from "./restartUnread.ts";
 
 interface Turn {
@@ -264,15 +269,15 @@ const startEngine = Effect.fn("RestartUnread.startEngine")(function* (options: {
     return started;
   });
 
-  const finishTurn = Effect.fn("RestartUnread.finishTurn")(function* ({
-    turn,
-    providerTurn,
-  }: Turn) {
+  const finishTurn = Effect.fn("RestartUnread.finishTurn")(function* (
+    { turn, providerTurn }: Turn,
+    status: "completed" | "interrupted" = "completed",
+  ) {
     const completedAt = yield* DateTime.now;
     yield* Queue.offer(events, {
       type: "provider_turn.updated",
       driver,
-      providerTurn: { ...providerTurn, status: "completed", completedAt },
+      providerTurn: { ...providerTurn, status, completedAt },
     });
     yield* Queue.offer(events, {
       type: "turn.terminal",
@@ -281,17 +286,17 @@ const startEngine = Effect.fn("RestartUnread.startEngine")(function* (options: {
       providerTurnId: providerTurn.id,
       runOrdinal: turn.runOrdinal,
       threadDisposition: "reusable",
-      status: "completed",
+      status,
       failure: null,
     });
     return yield* until((chat) =>
-      chat.runs.some((run) => run.id === turn.runId && run.status === "completed"),
+      chat.runs.some((run) => run.id === turn.runId && run.status === status),
     );
   });
 
   const reportSteer = (
     steer: ProviderAdapter.ProviderAdapterV2SteerInput,
-    status: "pending" | "completed",
+    status: "pending" | "completed" | "cancelled",
   ) =>
     Queue.offer(events, {
       type: "steer.updated",
@@ -592,6 +597,86 @@ const live = <A, E>(
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
   );
+const checkGuest = (chat: OrchestrationV2ThreadProjection) => {
+  const message = chat.messages.find((row) => row.id === "guest");
+  const item = chat.turnItems.find(
+    (row) => row.type === "user_message" && row.messageId === "guest",
+  );
+  assert.ok(message && item?.type === "user_message");
+  assert.equal(message.context?.guest?.name, "Sam");
+  assert.deepEqual(item.context?.guest, message.context?.guest);
+  const presentation = resolveUserMessagePresentation(message);
+  assert.deepEqual(
+    [presentation.attribution, presentation.guestName, presentation.text],
+    ["guest", "Sam", "Open Paint"],
+  );
+};
+
+const promoteGuest = Effect.fn("RestartUnread.promoteGuest")(function* (
+  engine: Effect.Success<ReturnType<typeof startEngine>>,
+  { turn }: Turn,
+) {
+  const guestMessageId = yield* submitGuestMessage(engine.orchestrator.dispatch, threadId);
+  yield* engine.say("guest", "", { guestMessageId });
+  const queued = (yield* engine.read).runs.find(
+    (run) => run.status === "queued" && run.userMessageId === "guest",
+  );
+  assert.ok(queued);
+  yield* engine.orchestrator.dispatch({
+    type: "queued-message.promote-to-steer",
+    threadId,
+    commandId: CommandId.make("promote"),
+    queuedRunId: queued.id,
+    targetRunId: turn.runId,
+  });
+  const steer = yield* engine.nextSteer;
+  yield* engine.reportSteer(steer, "pending");
+  assert.include(steer.message.text, "Message from guest Sam");
+  checkGuest(yield* engine.read);
+  return steer;
+});
+
+live("keeps a guest's name on the original message when the person stops the turn", () =>
+  Effect.gen(function* () {
+    const { cwd, first } = yield* files;
+    const engine = yield* startEngine({ cwd, file: first });
+    const started = yield* engine.createAndStart;
+    const steer = yield* promoteGuest(engine, started);
+    yield* engine.orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop"),
+      threadId,
+    });
+    yield* engine.reportSteer(steer, "cancelled");
+    const chat = yield* engine.finishTurn(started, "interrupted");
+    checkGuest(chat);
+    assert.equal(
+      chat.messages.find((message) => message.id === "guest")?.runId,
+      started.turn.runId,
+    );
+    assert.deepEqual(held(chat), []);
+  }),
+);
+
+live("keeps the guest's name and next priority when a restart returns an unread steer", () =>
+  Effect.gen(function* () {
+    const { cwd, first, saved } = yield* files;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const engine = yield* startEngine({ cwd, file: first });
+        yield* promoteGuest(engine, yield* engine.createAndStart);
+        yield* engine.saveTo(saved);
+      }),
+    );
+    const after = yield* startEngine({ cwd, file: saved, restarted: true });
+    assert.include((yield* after.nextTurn).turn.message.text, CONTINUED);
+    const { message } = yield* after.readNext;
+    assert.include(message.text, "Message from guest Sam");
+    assert.deepEqual([message.creationSource, claudeSteerPriority(message)], ["server", "next"]);
+    checkGuest(yield* after.read);
+  }),
+);
+
 const attachment = {
   type: "file" as const,
   id: "attachment-spec",
@@ -858,6 +943,95 @@ const eachLive = <T, E>(
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     ),
   );
+
+for (const cutBy of ["restart", "pause"]) {
+  eachLive(
+    `queued behind a live question through ${cutBy} (%s)`,
+    ["person", "agent", "both"],
+    (sender) =>
+      Effect.gen(function* () {
+        const { cwd, first, saved } = yield* files;
+        const before = yield* startEngine({ cwd, file: first });
+        const started = yield* before.createAndStart;
+        if (sender !== "agent") yield* before.say("person", "PERSON");
+        if (sender !== "person") yield* before.say("agent", "AGENT", fromAgent);
+        yield* before.askPerson(started);
+        const original = yield* before.read;
+        assert.lengthOf(
+          original.runs.filter((run) => run.status === "queued"),
+          sender === "both" ? 2 : 1,
+        );
+        assert.deepEqual(held(original), []);
+        const resumes = (yield* before.recovery.goingOnAfterRestart([threadId])).has(threadId);
+        // Exercise recovery even for threads RestartPause would exclude based on resumes.
+        if (cutBy === "pause") {
+          assert.isTrue(
+            yield* before.recovery.restartThreads({
+              threadIds: [threadId],
+              ready: (projection) => !isInStep(projection),
+              release: Effect.void,
+            }),
+          );
+        }
+        const atRestart = (yield* before.recovery.goingOnAfterRestart([threadId])).has(threadId);
+        yield* before.saveTo(saved);
+        yield* orderlyShutdown(saved);
+        const after = yield* startEngine({ cwd, file: saved, restarted: true });
+        const waiting = yield* after.read;
+        assert.equal(waiting.runtimeRequests[0]?.responseCapability.type, "message");
+        assert.lengthOf(held(waiting), sender === "both" ? 2 : 1);
+        yield* after.answer;
+        const answered = yield* after.nextTurn;
+        assert.include(answered.turn.message.text, "Blue");
+        yield* after.finishTurn(answered);
+        if (sender !== "person") {
+          const next = yield* after.nextTurn;
+          assert.equal(next.turn.message.text, "AGENT");
+          yield* after.finishTurn(next);
+        }
+        const remaining = held(yield* after.read);
+        assert.deepEqual(remaining, sender === "agent" ? [] : ["person"]);
+        assert.equal(resumes, remaining.length === 0);
+        // A forced pause has already held the queue. A second check counts no new loss.
+        assert.equal(atRestart, cutBy === "pause" || resumes);
+      }),
+  );
+}
+
+live("answering a question after a Stop releases a queued agent message", () =>
+  Effect.gen(function* () {
+    const { cwd, first, saved } = yield* files;
+    const before = yield* startEngine({ cwd, file: first });
+    const initial = yield* before.createAndStart;
+    yield* before.orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop"),
+      threadId,
+      reason: "Stopped by user",
+    });
+    yield* before.finishTurn(initial, "interrupted");
+    yield* before.say("routine", "ROUTINE", {
+      creationSource: "server",
+      scheduledTaskId: ScheduledTaskId.make("routine"),
+    });
+    const routine = yield* before.nextTurn;
+    yield* before.say("agent", "AGENT", fromAgent);
+    yield* before.askPerson(routine);
+    const resumes = (yield* before.recovery.goingOnAfterRestart([threadId])).has(threadId);
+    yield* before.saveTo(saved);
+    yield* orderlyShutdown(saved);
+    const after = yield* startEngine({ cwd, file: saved, restarted: true });
+    assert.deepEqual(held(yield* after.read), ["agent"]);
+    yield* after.answer;
+    const answered = yield* after.nextTurn;
+    assert.include(answered.turn.message.text, "Blue");
+    yield* after.finishTurn(answered);
+    const next = yield* after.nextTurn;
+    assert.equal(next.turn.message.text, "AGENT");
+    assert.deepEqual(held(yield* after.finishTurn(next)), []);
+    assert.isTrue(resumes);
+  }),
+);
 
 eachLive("beside a question the words wait for its answer (%s)", ["restart", "pause"], (cutBy) =>
   Effect.gen(function* () {

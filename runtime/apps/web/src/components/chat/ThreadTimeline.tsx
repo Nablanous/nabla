@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@nabla-engine/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
+import { laterPart } from "../../nabla/laterPart";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useTimelineVisibleTurnItems } from "../../state/entities";
 import {
@@ -9,7 +10,16 @@ import {
   resolveThreadSwitchTimeline,
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
-import { MessagesTimeline } from "./MessagesTimeline";
+import type { MessagesTimeline } from "./MessagesTimeline";
+
+// Nabla: the list, Markdown, diffs and card renderers load after the Chat's first picture (D927).
+const LaterTimeline = laterPart(
+  () => import("./MessagesTimeline").then((module) => module.MessagesTimeline),
+  {
+    ahead: 0,
+    fallback: <div className="h-full min-h-0 bg-background" data-timeline-loading="true" />,
+  },
+);
 
 /**
  * The timeline with the streamed text. ChatView reads the thread through its quiet
@@ -54,5 +64,37 @@ export function ThreadTimeline({
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
-  return <MessagesTimeline {...timelineProps} timelineEntries={displayedEntries} />;
+
+  // Nabla: an empty thread shows its placeholder before the timeline's chunk is here. The timeline
+  // draws the same one itself and takes over as soon as it is loaded, so the first turn is announced.
+  const isEmpty =
+    displayedEntries.length === 0 &&
+    !timelineProps.isWorking &&
+    !timelineProps.runlessWorkActive &&
+    !timelineProps.isCompacting &&
+    !timelineProps.isPreparingWorktree &&
+    !timelineProps.worktreeSetup &&
+    !timelineProps.parentThreadLink &&
+    !timelineProps.workflowOpening &&
+    (timelineProps.pendingApprovals?.length ?? 0) === 0 &&
+    !timelineProps.footer &&
+    timelineProps.historyControls === undefined &&
+    !timelineProps.announcedFailure &&
+    !timelineProps.latestRun;
+
+  const timelineLoaded = LaterTimeline.useLoaded();
+  if (!isEmpty || timelineLoaded) {
+    return <LaterTimeline {...timelineProps} timelineEntries={displayedEntries} />;
+  }
+  if (timelineProps.hideEmptyPlaceholder) {
+    return <div className="h-full min-h-0 bg-background" data-timeline-loading="true" />;
+  }
+  return (
+    <div
+      className="flex h-full items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
+      style={{ paddingBottom: timelineProps.emptyPlaceholderInset }}
+    >
+      <p className="text-sm text-muted-foreground">Send a message to start the conversation.</p>
+    </div>
+  );
 }

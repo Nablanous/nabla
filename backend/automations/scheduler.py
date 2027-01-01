@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 
 from backend import availability, chat_permissions, filelock, plan_terms, reports, roster, run_prep, storage, swarm, system_load
-from backend.automations import answers, authoring, chat_runs, events as automation_events, news, pr_followup, proposals, schedule, team_routines, store, webhook
+from backend.automations import answers, authoring, chat_runs, conditions, events as automation_events, news, pr_followup, proposals, schedule, team_routines, store, webhook
 from backend.chat_engine import EngineError
 from backend.hermes_import.runner import HermesRoutineAdapter
 from backend.executor import step_clock
@@ -283,7 +283,9 @@ class Scheduler:
 
     async def _on_time(self, ident, now):
         """때가 된 Routine 을 돌리고, 다시 깨어날 때를 돌려준다."""
-        await self.fire(ident, scheduled=True, seen_at=now)
+        outcome = await self.fire(ident, scheduled=True, seen_at=now)
+        if outcome and outcome.get('status') == 'waiting':
+            return None  # 답이 오면 nudge 한다. 기다리는 동안 지난 시각으로 다시 깨우지 않는다.
         since = self.held.get(ident)
         if since is not None and (now - since).total_seconds() < HOLD_QUIET_SECONDS:
             return now + timedelta(seconds=HOLD_RETRY_SECONDS)
@@ -377,6 +379,12 @@ class Scheduler:
         except Exception as exc:
             log.warning('A webhook request could not start its routine (%s)', type(exc).__name__)
             await asyncio.to_thread(webhook.settle, ident, hook['id'], 'failed', reason=getattr(exc, 'code', None) or 'launch_failed')
+            return soon
+        if outcome['status'] == 'waiting':
+            return None
+        if outcome['status'] == 'failed':
+            await asyncio.to_thread(webhook.settle, ident, hook['id'], 'failed', reason=outcome['reason'],
+                                    unsent=outcome.get('unsent', False))
             return soon
         if outcome['status'] == 'running':
             await asyncio.to_thread(webhook.settle, ident, hook['id'], 'started',
@@ -497,7 +505,23 @@ class Scheduler:
             return await self._skip(ident, {**state, 'blocked': reason}, at, reason, manual=manual, **more)
         return {'status': 'skipped', 'reason': reason, **more}
 
-    async def _fire_chat(self, routine, state, at, daily, *, untouched, manual, hook, recheck):
+    async def _check_condition(self, routine, request, state, untouched, source, at):
+        ident = routine['id']
+        decision = await asyncio.to_thread(conditions.evaluate, routine, request, untouched, source, at)
+        state['decision'] = untouched['decision'] = decision
+        if decision['status'] == 'waiting':
+            return {'status': 'waiting', 'decision': decision}
+        if decision['status'] == 'no':
+            return await self._skip(ident, state, at, 'decision_no', decision=decision)
+        current = await asyncio.to_thread(store.definition, ident)
+        if (decision['status'] == 'yes' and current.get('decision_consent') == routine['decision_consent']
+                and current.get('condition_epoch') == routine.get('condition_epoch')):
+            return None
+        why = decision.get('reason', 'decision_denied')
+        await self._launch_failed(routine, state, at, manual=False, reason=why)
+        return {'status': 'failed', 'reason': why, 'decision': decision, 'unsent': decision.get('unsent', False)}
+
+    async def _fire_chat(self, routine, state, at, daily, *, untouched, manual, hook, recheck, request=None, bypass=None):
         """회차를 Chat 으로 보낸다. 보내기 전에 몫과 자리를 적는다 - 보낸 뒤 Nabla 가 꺼져도 다음 틱이 회차의 번호로 그 대화를 찾는다. `untouched` 는 아무것도 보내지
         못했을 때 되돌릴 상태다."""
         ident, rid = routine['id'], uuid.uuid4().hex[:12]
@@ -509,6 +533,10 @@ class Scheduler:
             self.held.pop(ident, None)
             return await self._skip(ident, state, at, reason, manual=manual, **({'detail': detail} if detail else {}))
 
+        if routine.get('condition') and not manual:
+            stopped = await self._check_condition(routine, request, state, untouched, hook or untouched['next_run'], at)
+            if stopped:
+                return stopped
         rest = state.pop('rest', None)
         if rest:                                            # 사람이 쉬는 Routine 을 눌러 돌린다 - 쉼은 끝나고 원래 일정이다
             state['next_run'] = schedule.upcoming(routine['trigger'], rest['regular'], at)
@@ -532,10 +560,12 @@ class Scheduler:
         try:
             await asyncio.to_thread(store.write_state, ident, {**state, 'active_chat': {**seat, **place}})
             await asyncio.to_thread(store.event, ident, at.isoformat(), 'automation.fired', runner=authoring.runner_of(routine), round=rid,
-                                    thread_id=place['thread_id'], **({'webhook': hook} if hook else {}))
+                                    thread_id=place['thread_id'], **({'webhook': hook} if hook else {}),
+                                    **({'decision': bypass} if bypass else {}))
         except OSError:
             log.warning('A routine started in Chat but its record could not be saved')
-        return {'status': 'running', 'round': rid, 'thread_id': place['thread_id']}
+        return {'status': 'running', 'round': rid, 'thread_id': place['thread_id'],
+                **({'decision': bypass or state['decision']} if routine.get('condition') else {})}
 
     async def dispatch_event(self, raw_event: dict, *, allow_internal: bool = False) -> dict:
         """구독 중인 Team Routine 들에 이벤트를 전달한다(중복 · 쿨다운 · 자율 가드 통과 시 기동).
@@ -859,7 +889,8 @@ class Scheduler:
             return chat_runs.not_ready(routine)
         return 'busy' if routine and _no_room(routine) else None
 
-    async def fire(self, ident, *, scheduled=False, trigger_event=None, hook=None, force=False, seen_at=None, seen=None, recheck=None):
+    async def fire(self, ident, *, scheduled=False, trigger_event=None, hook=None, force=False, seen_at=None,
+                   seen=None, recheck=None, host_session=False):
         """Routine 하나를 돌린다 - 일정(`scheduled`), 이벤트(`trigger_event`), 바깥의 요청(`hook` 은 그 id), 아니면 사람이 누른 실행. 누른 실행은 꺼져 있어도 돈다.
         `seen_at` 은 스케줄러가 이 때를 본 시각이다 - 앞선 Routine 의 시작이 오래 걸린 것은 놓친 회차가 아니다. `seen` 은 누른 사람이 본 것의 지문이다(`authoring.still_seen`).
         `recheck` 는 정말 시작하기 바로 앞에 부르고, 예외를 내면 시작하지 않는다 - 준비하는 사이에 실행을 부탁한 컴퓨터의 승인이 거두어졌을 수 있다(D886)."""
@@ -908,6 +939,22 @@ class Scheduler:
             # 다른 프로세스가 같은 tick을 먼저 처리했으면 재실행하지 않는다.
             if scheduled and (not due or schedule.instant(due) > at):
                 return {'status': 'skipped', 'reason': 'not_due'}
+            if hook and state.get('last_hook') == hook and routine.get('condition'):
+                return {'status': 'running', 'run_id': state.get('active')}
+            condition = routine.get('condition')
+            bypass = None
+            if condition and trigger_event is not None:
+                return {'status': 'failed', 'reason': 'decision_requires_trigger'}
+            if condition and manual:
+                if not host_session:
+                    return {'status': 'failed', 'reason': 'decision_denied'}
+                # 수동 실행은 기다리는 일정·웹훅의 답을 덮지 않는다.
+                bypass = {'status': 'bypassed', 'reason': 'run_now'}
+                condition = None
+            prior = state.get('decision') or {}
+            continuing = condition and prior.get('source') == (hook or due)
+            if continuing and prior.get('status') == 'waiting':
+                return {'status': 'waiting', 'decision': prior}
             if state.get('active_chat'):
                 return await self._overlap(ident, due if scheduled else None, at)
             if unready:
@@ -916,7 +963,7 @@ class Scheduler:
             if scheduled:
                 state['next_run'] = schedule.next_at(routine['trigger'], at, anchor=schedule.instant(due))
                 state.pop('rest', None)
-            if missed:
+            if missed and not continuing:
                 await asyncio.to_thread(store.event, ident, at.isoformat(), 'automation.missed', policy=routine['trigger'].get('missed', 'latest'))
                 if routine['trigger'].get('missed') == 'skip':
                     state['completion'] = {'at': at.isoformat(), 'result': 'missed'}
@@ -937,10 +984,20 @@ class Scheduler:
             count = daily.get('count', 0) if daily.get('date') == day else 0
             if count >= cap['daily_runs']:
                 return await self._skip(ident, state, at, 'daily_cap')
+            # 신호는 과제의 자료만 채운다. 돈을 쓸 수 있는지는 채우기 전 저장된 정의로 정한다.
+            consent = routine.get('decision_consent')
+            consented = ((scheduled or hook is not None) and routine.get('enabled') is True
+                         and consent and consent == authoring.consent_mark(routine))
+            # 조건은 사람이 정한 문이다. 팀원이 스스로 부르는 도구에는 기존 권한만 넘긴다.
+            trusted = consented and runner == authoring.TEAM_RUNNER and routine.get('network') is True
+            if condition and not consented:
+                await self._launch_failed(routine, state, at, manual=manual, reason='decision_denied')
+                return {'status': 'failed', 'reason': 'decision_denied', 'unsent': not continuing}
             if webhook.is_hook(routine['trigger']):
                 routine = await asyncio.to_thread(webhook.filled, routine, request)
             if chat_runs.chat_of(routine):
-                return await self._fire_chat(routine, state, at, {'date': day, 'count': count + 1}, untouched=untouched, manual=manual, hook=hook, recheck=recheck)
+                return await self._fire_chat(routine, state, at, {'date': day, 'count': count + 1}, untouched=untouched, manual=manual, hook=hook, recheck=recheck,
+                                             request=request, bypass=bypass)
 
             bypass_soft_gates = force or manual
             project = None
@@ -1014,6 +1071,11 @@ class Scheduler:
             if reason:
                 self.held.pop(ident, None)
                 return await self._skip(ident, state, at, reason, manual=manual, **({'detail': detail} if detail else {}))
+
+            if condition:
+                stopped = await self._check_condition(routine, request, state, untouched, hook or due, at)
+                if stopped:
+                    return stopped
 
             rid = uuid.uuid4().hex[:12]
             if runner == authoring.TEAM_RUNNER:
@@ -1108,6 +1170,8 @@ class Scheduler:
                 state['active_followup'] = followup.get('branch')
             if trigger_event:
                 automation_events.remember_event(state, trigger_event, at)
+            if bypass:
+                fired['decision'] = bypass
             if hook:
                 state['last_hook'], fired['webhook'] = hook, hook
             # 프로세스 시작 전에 하루 몫을 확정한다. 재기동이 이미 쓴 몫을 되살리지 않는다.
@@ -1115,6 +1179,8 @@ class Scheduler:
             try:
                 # `task` 는 사람이 읽는 물음이다 - `query` 는 앞 상태와 보고의 꼴까지 실은 프롬프트라 실행의 화면에 그대로 서면 사람이 쓴 글이 아니다
                 origin = {'automation_id': ident, 'task': routine['task']['template']}
+                if trusted:
+                    origin['decision_consent'] = consent
                 if recheck is not None:
                     recheck()
                 self.manager.start(structure, query, 'batch', run_id=rid, source='automation', origin=origin, **launch)
@@ -1155,7 +1221,7 @@ class Scheduler:
             self.pending.add(task)
             task.add_done_callback(self.pending.discard)
             transferred = True
-            return {'status': 'running', 'run_id': rid}
+            return {'status': 'running', 'run_id': rid, **({'decision': bypass or state['decision']} if condition or bypass else {})}
         finally:
             if not transferred:
                 if wt_info and not started:

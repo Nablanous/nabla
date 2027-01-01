@@ -281,12 +281,10 @@ def test_a_missing_cost_door_refuses_every_entrance(client, monkeypatch):
     assert spend_gate.readiness(client.app)["engine"] is False
 
 
-def test_the_engines_own_follow_ups_pass_the_door_and_another_agents_message_does_not(client, root):
-    """포크가 실제로 싣는 꼴(D649 4) - 스레드 없는 글 생성(스레드 · run · attempt · 런타임 모드 · 만든 쪽 칸이 모두 null)과, 위임 스위치가 꺼진 특화
-    에이전트의 충돌 뒤 이어가기(`agent` · `server`)는 허용이고 다른 에이전트가 MCP 도구로 넣은 메시지(`agent` · `mcp`)는 `not_delegatable` 이다."""
+def test_the_engine_allows_follow_ups_and_another_agents_mcp_message(client, root):
     key = engine_connection()
     custom("reviewer")
-    enable("reviewer")
+    enable("reviewer", delegatable=False)
     text = {**BASE, "phase": "text.generate", "threadId": None, "runId": None, "attemptId": None, "runtimeMode": None,
             "model": "claude-haiku-5-5", "threadCreatedBy": None, "threadCreationSource": None, "messageCreatedBy": None,
             "messageCreationSource": None}
@@ -295,8 +293,8 @@ def test_the_engines_own_follow_ups_pass_the_door_and_another_agents_message_doe
         text, {**agent, "messageCreatedBy": "agent", "messageCreationSource": "server"},
         {**agent, "messageCreatedBy": "agent", "messageCreationSource": "mcp"})]
     assert [answer.status_code for answer in answers] == [200, 200, 200], [answer.text for answer in answers]
-    assert [answer.json()["decision"] for answer in answers] == ["allow", "allow", "refuse"]
-    assert answers[2].json()["reason"]["code"] == "not_delegatable"
+    assert [answer.json()["decision"] for answer in answers] == ["allow", "allow", "allow"]
+    assert answers[2].json()["billingClass"] == "subscription"
     decisions = audit_rows(root, chat_engine.ENGINE_ADMISSION)
     assert [json.loads(row["detail"])["threadId"] for row in decisions] == [None, "t-1", "t-1"]
 
@@ -573,6 +571,7 @@ def test_skills_saved_by_any_chat_agent_reach_studio_and_other_agents(client, ro
     made = client.post(url, headers=headers, json=payload)
     assert made.status_code == 200, made.text
     assert not made.json()["published"]
+    assert made.json()["target_agent_id"] is None
     assert client.post(url, headers=headers, json=payload).status_code == 409
     found = client.post(url + "/search", headers=headers, json={"query": "inspect"}).json()
     assert [s["name"] for s in found["skills"]] == ["review_diff"]
@@ -580,13 +579,19 @@ def test_skills_saved_by_any_chat_agent_reach_studio_and_other_agents(client, ro
     assert read["body"].strip() == payload["instructions"] and read["version"] == made.json()["version"]
     update = {**payload, "agentId": "reviewer", "threadId": "t-2", "instructions": "Check all changed lines.",
               "baseVersion": read["version"]}
-    assert client.post(url, headers=headers, json=update).status_code == 200
+    updated = client.post(url, headers=headers, json=update)
+    assert updated.status_code == 200
+    assert not updated.json()["published"]
+    assert updated.json()["target_agent_id"] is None
+    assert updated.json()["version"] != made.json()["version"]
     assert client.post(url, headers=headers, json=update).status_code == 409
+    assert [s["name"] for s in client.post(url + "/search", headers=headers, json={"query": ""}).json()["skills"]] == ["review_diff"]
     assert client.get(url + "/review_diff", headers=headers).json()["body"].strip() == update["instructions"]
     path = "/api/studio/skills/review_diff"
     assert client.get(path, headers=headers).status_code == 403
     shown = client.get(path, headers=session(client)).json()
     assert shown["instructions"] == update["instructions"]
+    assert shown["published"] is False and shown["attachedAgentIds"] == []
     assert shown["provenance"]["createdBy"]["agentId"] == payload["agentId"]
     assert shown["provenance"]["updatedBy"]["agentId"] == update["agentId"]
     assert "Check all changed lines" not in str(audit_rows(root, "engine.call"))
@@ -1032,8 +1037,11 @@ def test_the_switches_pass_require_human(client, mode):
         assert token.status_code == 200 and token.json()["enabled"] is True
     else:
         assert token.status_code == 403 and token.json()["needs"] == "session"
-    person = client.put("/api/engine/agents/reviewer", headers=session(client), json={"delegatable": True})
+    person = client.put("/api/engine/agents/reviewer", headers=session(client), json={"enabled": True, "delegatable": False})
     assert person.status_code == 200 and person.json()["delegatable"] is True
+    assert "delegatable" not in chat_engine.read_settings()["reviewer"]
+    legacy = client.put("/api/engine/agents/reviewer", headers=session(client), json={"delegatable": False})
+    assert legacy.status_code == 200 and legacy.json()["delegatable"] is True
     assert client.put("/api/engine/agents/reviewer", headers=session(client), json={"enabled": "yes"}).status_code == 400
     assert client.put("/api/engine/agents/nobody", headers=session(client), json={"enabled": True}).status_code == 404
 
@@ -1062,7 +1070,7 @@ def test_create_makes_a_v1_inherit_agent_from_agent_hub_and_turns_it_on(client, 
         "effort": "high", "instructions": "You review diffs.\r\nBe brief.", "skills": ["diff_review"], "permissionCeiling": "edits"})
     assert made.status_code == 201, made.text
     row = made.json()
-    assert row["agentId"] == "code_reviewer" and row["enabled"] is True and row["delegatable"] is False and row["refusal"] is None
+    assert row["agentId"] == "code_reviewer" and row["enabled"] is True and row["delegatable"] is True and row["refusal"] is None
     assert (row["model"], row["effort"], row["runtimeModeCeiling"], row["baseDriver"]) == ("claude-sonnet-5-5", "high", "auto-accept-edits", "claudeAgent")
     doc = roster.get_agent("code_reviewer")
     assert roster.agent_class(doc) == roster.CUSTOM and doc["harness_mode"] == "inherit"
@@ -1070,14 +1078,14 @@ def test_create_makes_a_v1_inherit_agent_from_agent_hub_and_turns_it_on(client, 
     assert doc["harness"] == {"soul": "code_reviewer.md", "effort": "high", "skills": [first]} and "permission" not in doc["harness"]
     assert (root / "registry" / "souls" / "code_reviewer.md").read_bytes() == b"You review diffs.\nBe brief.\n"
     assert roster.validate_agent(doc) == []
-    assert chat_engine.read_settings()["code_reviewer"] == {"enabled": True, "delegatable": False, "ceiling": "edits", "base_agent": "claude"}
+    assert chat_engine.read_settings()["code_reviewer"] == {"enabled": True, "ceiling": "edits", "base_agent": "claude"}
     assert "config_dir" not in json.dumps(doc) and "env" not in doc["engine"]                 # 계정 폴더는 추적 파일에 없다(D173)
     again = client.post("/api/engine/agents", headers=session(client), json={"name": "Code reviewer", "baseAgent": "claude", "instructions": "x"})
     assert again.status_code == 201 and again.json()["agentId"] == "code_reviewer-2"
 
 
 CREATE = {"id": "reviewer", "name": "Code reviewer", "baseAgent": "claude-work", "instructions": "You review diffs.", "permissionCeiling": "plan"}
-MADE = {"enabled": True, "delegatable": False, "ceiling": "plan", "base_agent": "claude-work"}
+MADE = {"enabled": True, "ceiling": "plan", "base_agent": "claude-work"}
 
 
 def soul_file():
@@ -1474,7 +1482,7 @@ def test_a_switch_write_during_a_delete_waits_and_leaves_no_row_for_the_gone_age
 
     def toggle():
         try:
-            seen["out"] = chat_engine.set_switches("reviewer", {"delegatable": True})
+            seen["out"] = chat_engine.set_switches("reviewer", {"enabled": True})
         except chat_engine.EngineError as exc:
             seen["status"] = exc.status
 
@@ -1857,6 +1865,7 @@ def test_a_second_connection_gets_no_apps_launcher_with_another_connections_key_
     ours = {a["agentId"]: a for a in client.get(engine_url("agents"), headers=with_key(key)).json()["agents"]}
     assert theirs["reviewer"]["refusal"]["code"] == "unsupported_connection" and "chat-engine" in theirs["reviewer"]["refusal"]["message"]
     assert ours["reviewer"]["refusal"] is None and theirs["reviewer"]["revision"] != ours["reviewer"]["revision"]
+    assert ours["reviewer"]["delegatable"] is True and theirs["reviewer"]["delegatable"] is False
     got = client.post("/api/connections/other-engine/engine/overlay", headers=with_key(other), json=body)
     assert got.status_code == 200, got.text
     assert got.json()["refusal"] == theirs["reviewer"]["refusal"]

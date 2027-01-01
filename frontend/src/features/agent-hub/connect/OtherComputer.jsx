@@ -22,7 +22,7 @@ const accountsOf = (computer, opened) => computer.providerAccounts({ opened }).t
 
 /** 그 컴퓨터의 계정 목록 - `{ accounts, error, reading, load(opened) }` */
 export function useOtherAccounts(deviceId, visible) {
-  const { data, ...read } = useAskComputer(deviceId, visible, accountsOf)
+  const { data, ...read } = useAskComputer(deviceId, visible, accountsOf, 'provider-accounts')
   const { load } = read
   const checks = useRef(0)
   useEffect(() => {

@@ -65,6 +65,18 @@ export async function fixture(page, opts = {}) {
     }
     if (path === '/api/registry/roster') return route.fulfill({ json: opts.roster ?? [AGENT, DS_AGENT] })
     if (path === '/api/registry/models') return route.fulfill({ json: opts.models ?? [CLAUDE, DEEPSEEK] })
+    if (path === '/api/registry/roster/statuses') {
+      const url = new URL(req.url())
+      const ids = (url.searchParams.get('ids') || '').split(',').map((s) => s.trim()).filter(Boolean)
+      const statuses = {}
+      const missing = []
+      for (const id of ids) {
+        const st = opts.statuses?.[id]
+        if (st) statuses[id] = st
+        else missing.push(id)
+      }
+      return route.fulfill({ json: { statuses, missing, failed: [] } })
+    }
     if (path.endsWith('/status')) {
       // statuses — 에이전트 id → 상태 응답(없으면 404). 로그인 창이 있는가(`login_available`) 같은 것을 시험이 정한다
       const st = opts.statuses?.[decodeURIComponent(path.split('/').at(-2))]

@@ -1,6 +1,4 @@
-import ChatMarkdown from "./ChatMarkdown";
 import { isSvgAttachment } from "@nabla-engine/shared/image";
-import { ReadOnlySourcePreview } from "./files/AttachmentFilePreview";
 import type {
   EnvironmentContextRecord,
   PreviewAnnotationPayload,
@@ -14,6 +12,7 @@ import { ComposerContextActionsContext } from "./composerContextActions";
 
 import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftStore";
 import { composerFileNeedsReattach } from "~/composerDraftStore";
+import { laterPart } from "~/nabla/laterPart";
 import { useTheme } from "~/hooks/useTheme";
 import type { AttachmentUploadState } from "~/lib/attachmentUploadState";
 import { useAttachmentUploadProgress } from "~/hooks/useAttachmentUploadProgress";
@@ -52,6 +51,12 @@ import {
   PullRequestChip,
   UnresolvedChip,
 } from "./contextChipParts";
+
+// Nabla: what a chip's card shows loads when the card opens (D927).
+const ChatMarkdown = laterPart(() => import("./ChatMarkdown").then((module) => module.default));
+const ReadOnlySourcePreview = laterPart(() =>
+  import("./files/AttachmentFilePreview").then((module) => module.ReadOnlySourcePreview),
+);
 
 export type ComposerDraftContextRecord =
   | { kind: "terminal"; record: TerminalContextDraft }

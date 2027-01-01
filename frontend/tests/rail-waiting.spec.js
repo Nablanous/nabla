@@ -62,6 +62,15 @@ test.describe('What waits for you', () => {
     expect(errors).toEqual([])
   })
 
+  // 가려진 창에는 프레임이 오지 않는다 - 곁 읽기의 문(D927)이 프레임을 기다리면 그 창을 볼 때까지 아무것도 세지 않고 알리지도 않는다
+  test('is counted in a window that gets no frames', async ({ page }) => {
+    await page.addInitScript(() => { window.requestAnimationFrame = () => 0 })
+    await stubActive(page, [run('rw-0', 'Pipeline', { reviewer: 'waiting' })])
+    await stubInbox(page)
+    await page.goto('/')
+    await expectWaiting(page, 1)
+  })
+
   test('over 99 it reads 99+, and the exact number is in the description', async ({ page }) => {
     await stubActive(page, [])
     await stubInbox(page, { tasks: 510 })

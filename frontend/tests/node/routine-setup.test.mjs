@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { chatSetup } from '../../src/lib/chatRoutine.js'
+import { chatRoutine, chatSetup } from '../../src/lib/chatRoutine.js'
 import { agentRoutineRows } from '../../src/lib/routinesCopy.js'
 import { ROUTINE_SETUP_COPY, offeredChoice, partitionSetupFields, pendingChoiceFields, routineNeedTitle, setupRequesterName } from '../../src/lib/routineSetup.js'
 
@@ -115,4 +115,37 @@ test('pendingChoiceFields keeps choosable fields in main before detail loads and
   assert.equal(pendingChoiceFields({ after: after.definition }, { loading: false }).size, 0)
   assert.equal(pendingChoiceFields({ after: after.definition }, { loading: true, closed: true }).size, 0)
   assert.equal(pendingChoiceFields({ after: after.definition }, { loading: true, problem: true }).size, 0)
+})
+
+test('turning on an existing routine shows the pinned Decision and recipient on both cards', () => {
+  const condition = { tool: 'bug', version: 'a'.repeat(64), path: 'body.title' }
+  const condition_display = { name: 'Bug report', destination: 'Google' }
+  const saved = { ...WEEKLY, condition, condition_display }
+  const [before, after] = agentRoutineRows([{ ...saved, enabled: false }, { ...saved, enabled: true }])
+  const review = chatSetup(before, after, [], { roster: [{ id: 'reviewer', name: 'Reviewer' }] })
+  const fields = partitionSetupFields(review).main.filter(({ key }) => ['condition', 'sends'].includes(key))
+  assert.deepEqual(fields.map(({ key, after }) => [key, after]), [['condition', 'Bug report'], ['sends', 'body.title → Google']])
+  const card = chatRoutine(before, { roster: [{ id: 'reviewer', name: 'Reviewer' }] })
+  assert.equal(card.condition, fields[0].after)
+  assert.equal(card.sends, fields[1].after)
+  assert.equal(card.facts.find((fact) => fact.title === 'Decision')?.text, card.condition)
+  assert.equal(card.facts.find((fact) => fact.title === 'Sends')?.text, card.sends)
+})
+
+test('the fixed text and choice stay in details, including on changes', () => {
+  const condition = { tool: 'priority', version: 'a'.repeat(64), text: 'Service down', equals: 'High' }
+  const saved = { ...WEEKLY, condition, condition_display: { name: 'Priority', destination: 'OpenAI' } }
+  const [before, after] = agentRoutineRows([{ ...saved, condition: { ...condition, text: 'Other', equals: 'Low' } }, saved])
+  for (const previous of [null, before]) {
+    const { main, rest } = partitionSetupFields(chatSetup(previous, after, ['condition'], {}))
+    assert.equal(main.find(({ key }) => key === 'condition')?.after, 'Priority')
+    assert.equal(main.find(({ key }) => key === 'sends')?.after, 'Fixed text → OpenAI')
+    assert.ok(main.every(({ after }) => !['High', 'Service down'].includes(after)))
+    assert.equal(rest.find(({ key }) => key === 'equals')?.after, 'High')
+    assert.equal(rest.find(({ key }) => key === 'fixed_text')?.after, 'Service down')
+  }
+  const card = chatRoutine(after, {})
+  assert.equal(card.sends, 'Fixed text → OpenAI')
+  assert.equal(card.facts.find(({ title }) => title === 'Equals')?.text, 'High')
+  assert.equal(card.facts.find(({ title }) => title === 'Fixed text')?.text, 'Service down')
 })

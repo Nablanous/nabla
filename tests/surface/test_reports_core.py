@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -178,6 +179,89 @@ def test_reports_that_did_not_change_are_not_opened_again(root, monkeypatch):
     third = _report(T0 + timedelta(days=41))
     reports.report_path(second["id"]).unlink()
     assert listed() == [third["id"], first["id"]]
+
+
+def _report_clock(monkeypatch):
+    waits = []
+    monkeypatch.setattr(reports, "time", SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append))
+    return waits
+
+
+def test_report_retries_a_busy_file_and_shows_the_new_state(root, monkeypatch):
+    _agent([_duty()])
+    doc = _report(T0)
+    assert list(reports.iter_reports()) == [doc]
+    reports.set_state(doc["id"], "read")
+    waits = _report_clock(monkeypatch)
+    real = task_files._read
+    attempts = 0
+
+    def busy_once(path):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError
+        return real(path)
+
+    monkeypatch.setattr(task_files, "_read", busy_once)
+    assert [row["state"] for row in reports.iter_reports()] == ["read"]
+    assert 0 < sum(waits) <= 1
+
+
+def test_report_keeps_last_read_even_for_a_recent_file(root, monkeypatch):
+    _agent([_duty()])
+    doc = _report(T0)
+    monkeypatch.setattr(task_files, "SETTLED_NS", 10**20)
+    assert list(reports.iter_reports()) == [doc]
+    reports.set_state(doc["id"], "read")
+    waits = _report_clock(monkeypatch)
+
+    def busy(path):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(task_files, "_read", busy)
+        assert list(reports.iter_reports()) == [doc]
+        assert list(reports.iter_reports()) == [doc]
+    assert 0 < sum(waits) <= 2
+    assert [row["state"] for row in reports.iter_reports()] == ["read"]
+
+
+def test_report_deleted_during_retry_does_not_return(root, monkeypatch):
+    _agent([_duty()])
+    doc = _report(T0)
+    assert list(reports.iter_reports()) == [doc]
+    path = reports.report_path(doc["id"])
+    reports.set_state(doc["id"], "read")
+    waits = _report_clock(monkeypatch)
+    real = task_files._read
+
+    def remove_on_first_read(name):
+        if path.exists():
+            path.unlink()
+            raise PermissionError
+        return real(name)
+
+    monkeypatch.setattr(task_files, "_read", remove_on_first_read)
+    assert list(reports.iter_reports()) == []
+    assert len(waits) == 1
+    assert list(reports.iter_reports()) == []
+
+
+def test_report_wait_is_shared_across_files_and_months(root, monkeypatch):
+    _agent([_duty()])
+    docs = [_report(T0 + timedelta(days=i)) for i in range(0, 96, 4)]
+    assert len(list(reports.iter_reports())) == len(docs)
+    for doc in docs:
+        reports.set_state(doc["id"], "read")
+    waits = _report_clock(monkeypatch)
+
+    def busy(path):
+        raise PermissionError
+
+    monkeypatch.setattr(task_files, "_read", busy)
+    assert {row["id"] for row in reports.iter_reports()} == {doc["id"] for doc in docs}
+    assert 0 < sum(waits) <= 1
 
 
 def test_reports_of_other_agents_do_not_reset_a_duty(root):

@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's symlink cannot create a Windows junction.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1616,6 +1618,270 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each([
+  "ordinary edit",
+  "unstaged rule change",
+  "new nested rule",
+  "staged rule change",
+  "committed rule change",
+  "force added during turn",
+  "force added before turn",
+  "added, deleted and moved files",
+  ...(HostProcess.Platform.defaultValue() === "win32"
+    ? ["new junction", "staged junction", "committed junction", "junction replacing folder"]
+    : []),
+])("checkpoint restore protects local and external files: %s", (scenario) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const outside = yield* fs.makeTempDirectoryScoped();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const write = (name: string, value: string) => fs.writeFileString(path.join(cwd, name), value);
+    yield* fs.makeDirectory(path.join(cwd, "app"));
+    yield* fs.makeDirectory(path.join(cwd, "lib"));
+    yield* write(".gitignore", "*.local\n");
+    yield* write("app/main.txt", "original\n");
+    yield* write("lib/keep.txt", "project\n");
+    yield* git(["add", "-A"]);
+    yield* git(["commit", "-qm", "before"]);
+    const local = "app/settings.local";
+    yield* write(local, "personal\n");
+    yield* fs.writeFileString(path.join(outside, "keep.txt"), "outside\n");
+    if (scenario === "force added before turn") yield* git(["add", "-f", local]);
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    assert.strictEqual((yield* git(["ls-tree", checkpointRef, "--", local])).stdout, "");
+
+    if (scenario.endsWith("rule change")) {
+      yield* write(".gitignore", "dist/\n");
+    } else if (scenario === "new nested rule") {
+      yield* write("app/.gitignore", "!*.local\n");
+    } else if (scenario === "force added during turn") {
+      yield* git(["add", "-f", local]);
+    } else if (scenario.includes("junction")) {
+      const replace = scenario === "junction replacing folder";
+      if (replace) yield* fs.remove(path.join(cwd, "lib"), { recursive: true });
+      yield* Effect.promise(() =>
+        NodeFSP.symlink(outside, path.join(cwd, replace ? "lib" : "shared"), "junction"),
+      );
+    } else if (scenario === "added, deleted and moved files") {
+      yield* write("added.txt", "new\n");
+      yield* fs.makeDirectory(path.join(cwd, "new"));
+      yield* write("new/child.txt", "new\n");
+      yield* git(["add", "-A"]);
+      yield* git(["commit", "-qm", "added"]);
+      yield* write("untracked.txt", "new\n");
+      yield* fs.remove(path.join(cwd, "app/main.txt"));
+      yield* git(["mv", "lib/keep.txt", "lib/moved.txt"]);
+    } else {
+      yield* write("app/main.txt", "edit\n");
+    }
+    if (scenario.startsWith("staged") || scenario.startsWith("committed")) {
+      yield* git(["add", "-A"]);
+      if (scenario.startsWith("committed")) yield* git(["commit", "-qm", "during"]);
+    }
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(yield* fs.readFileString(path.join(outside, "keep.txt")), "outside\n");
+    assert.strictEqual(yield* fs.readFileString(path.join(cwd, local)), "personal\n");
+    assert.strictEqual((yield* git(["ls-files", "--", local])).stdout, "");
+    assert.strictEqual((yield* git(["diff", "--name-only", checkpointRef])).stdout, "");
+    assert.strictEqual((yield* git(["ls-files", "--others", "--exclude-standard"])).stdout, "");
+    assert.strictEqual(
+      (yield* git(["diff", "--cached", "--name-status"])).stdout,
+      scenario === "committed rule change" ? `D\t${local}\n` : "",
+    );
+    assert.isFalse(yield* fs.exists(path.join(cwd, "shared")));
+    assert.strictEqual((yield* fs.lstat(path.join(cwd, "lib"))).type, "Directory");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each([
+  { scenario: "parent rule", nested: true, stage: false },
+  { scenario: "staged parent rule", nested: true, stage: true },
+  { scenario: "self-ignoring rule", nested: false, stage: false },
+  { scenario: "rule hidden at capture", nested: false, stage: true },
+])("checkpoint rules protect a split index workspace: $scenario", ({ scenario, nested, stage }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const root = yield* fs.makeTempDirectoryScoped();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+    const cwd = nested ? path.join(root, "pkg") : root;
+    const app = path.join(cwd, "app");
+    const local = path.join(app, "settings.local");
+    const tracked = path.join(app, "tracked.local");
+    const deleted = path.join(app, "deleted.local");
+    const rules = path.join(root, ".gitignore");
+    yield* fs.makeDirectory(app, { recursive: true });
+    yield* fs.writeFileString(
+      rules,
+      scenario === "rule hidden at capture" ? "*.local\n.gitignore\n" : "*.local\n",
+    );
+    yield* fs.writeFileString(tracked, "before\n");
+    yield* fs.writeFileString(deleted, "previous\n");
+    yield* git(["add", "-Af"]);
+    yield* git(["commit", "-qm", "rules"]);
+    yield* git(["rm", "-q", deleted]);
+    yield* fs.writeFileString(local, "personal\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    const change = nested
+      ? "output/\n"
+      : "!.gitignore\n!*.local\n" + (stage ? "new.txt\n" : ".gitignore\n");
+    yield* fs.writeFileString(nested ? rules : path.join(app, ".gitignore"), change);
+    yield* fs.writeFileString(tracked, "changed\n");
+    yield* fs.writeFileString(deleted, "recreated\n");
+    yield* fs.writeFileString(path.join(app, "new.txt"), "added\n");
+    if (stage) yield* git(["add", "-A"]);
+    yield* git(["config", "splitIndex.sharedIndexExpire", "now"]);
+    yield* git(["update-index", "--split-index"]);
+    yield* git(["config", "core.splitIndex", "true"]);
+
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(yield* fs.readFileString(local), "personal\n");
+    assert.strictEqual(yield* fs.readFileString(tracked), "before\n");
+    assert.isFalse(yield* fs.exists(deleted));
+    assert.isFalse(yield* fs.exists(path.join(app, "new.txt")));
+    assert.isFalse(yield* fs.exists(path.join(app, ".gitignore")));
+    assert.strictEqual((yield* git(["diff", "--cached", "--name-only", "--", cwd])).stdout, "");
+    if (nested) {
+      assert.strictEqual(yield* fs.readFileString(rules), change);
+      assert.strictEqual(
+        (yield* git(["show", ":.gitignore"])).stdout,
+        stage ? change : "*.local\n",
+      );
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("checkpoint rules remove a force-added rule that ignores itself", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.writeFileString(path.join(cwd, ".git/info/exclude"), "*.local\n");
+    yield* fs.makeDirectory(path.join(cwd, "app"));
+    const local = path.join(cwd, "app/settings.local");
+    const ignore = path.join(cwd, "app/.gitignore");
+    yield* fs.writeFileString(local, "personal\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    yield* fs.writeFileString(ignore, "!*.local\n.gitignore\n");
+    yield* git(["add", "-f", "app/.gitignore", "app/settings.local"]);
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(yield* fs.readFileString(local), "personal\n");
+    assert.isFalse(yield* fs.exists(ignore));
+    assert.strictEqual((yield* git(["ls-files", "--", "app"])).stdout, "");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("checkpoint rules keep a pre-existing self-ignoring folder and its staged file", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const folder = path.join(cwd, "private");
+    yield* fs.makeDirectory(folder);
+    yield* fs.writeFileString(path.join(folder, ".gitignore"), "*\n");
+    yield* fs.writeFileString(path.join(folder, "settings"), "personal\n");
+    yield* fs.writeFileString(path.join(folder, "other"), "untracked\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    yield* git(["add", "-f", "private/settings"]);
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(yield* fs.readFileString(path.join(folder, ".gitignore")), "*\n");
+    assert.strictEqual(yield* fs.readFileString(path.join(folder, "settings")), "personal\n");
+    assert.strictEqual(yield* fs.readFileString(path.join(folder, "other")), "untracked\n");
+    assert.strictEqual((yield* git(["ls-files", "--", "private"])).stdout, "");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each(["ls-files", "check-ignore"])(
+  "checkpoint rules fail before mutation when %s fails",
+  (command) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* fs.writeFileString(path.join(cwd, ".gitignore"), "*.local\n");
+      yield* fs.makeDirectory(path.join(cwd, "app"));
+      yield* fs.writeFileString(path.join(cwd, "app/settings.local"), "personal\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* fs.writeFileString(path.join(cwd, "app/.gitignore"), "!*.local\n");
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "changed\n");
+      yield* git(["add", "-A"]);
+      const before = (yield* git(["write-tree"])).stdout;
+      const live = yield* VcsProcess.VcsProcess;
+      const failing = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) =>
+            input.args.includes(command)
+              ? Effect.fail(
+                  new VcsProcessExitError({
+                    operation: input.operation,
+                    command: "git",
+                    cwd,
+                    exitCode: 128,
+                    detail: "Cannot list ignored files.",
+                  }),
+                )
+              : live.run(input),
+        }),
+      );
+      const result = yield* Effect.exit(
+        failing.checkpoints.restoreCheckpoint({ cwd, checkpointRef }),
+      );
+      assert.isTrue(Exit.isFailure(result));
+      assert.strictEqual((yield* git(["write-tree"])).stdout, before);
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "file.txt")), "changed\n");
+      assert.strictEqual(
+        yield* fs.readFileString(path.join(cwd, "app/settings.local")),
+        "personal\n",
+      );
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "app/.gitignore")), "!*.local\n");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each(["before", "during"])("checkpoint folder link made %s the turn", (when) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cwd = yield* fs.makeTempDirectoryScoped();
+    const outside = yield* fs.makeTempDirectoryScoped();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const link = path.join(cwd, "lib");
+    const windows = yield* HostProcess.isWindows;
+    const attach = Effect.promise(() =>
+      NodeFSP.symlink(outside, link, windows ? "junction" : "dir"),
+    );
+    yield* fs.writeFileString(path.join(outside, "file.txt"), "outside\n");
+    if (when === "before") yield* attach;
+    else {
+      yield* fs.makeDirectory(link);
+      yield* fs.writeFileString(path.join(link, "file.txt"), "project\n");
+    }
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    if (when === "during") {
+      yield* fs.remove(link, { recursive: true });
+      yield* attach;
+    }
+    yield* fs.writeFileString(path.join(outside, "new.txt"), "external\n");
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.strictEqual(
+      (yield* fs.lstat(link)).type,
+      when === "before" ? "SymbolicLink" : "Directory",
+    );
+    assert.strictEqual(yield* fs.readFileString(path.join(outside, "file.txt")), "outside\n");
+    assert.strictEqual(yield* fs.readFileString(path.join(outside, "new.txt")), "external\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores empty checkpoints without changing paths outside the workspace", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1886,8 +2152,12 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       path.join(root, file),
     );
     const checkpointRef = CheckpointRef.make("refs/nabla-engine/checkpoints/submodules");
+    const local = path.join(root, "library", "settings.local");
+    yield* fileSystem.writeFileString(path.join(root, "library", ".gitignore"), "*.local\n");
+    yield* fileSystem.writeFileString(local, "personal\n");
     yield* fileSystem.writeFileString(files[1]!, "captured\n");
     yield* driver.checkpoints.captureCheckpoint({ cwd: root, checkpointRef });
+    yield* git(path.join(root, "library"), ["add", "-f", "settings.local"]);
 
     for (const file of files) {
       yield* fileSystem.writeFileString(file, "changed\n");
@@ -1906,6 +2176,11 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       ["original\n", "captured\n", "original\n"],
     );
     for (const file of files) assert.isFalse(yield* fileSystem.exists(`${file}.added`));
+    assert.strictEqual(yield* fileSystem.readFileString(local), "personal\n");
+    assert.strictEqual(
+      (yield* git(path.join(root, "library"), ["ls-files", "settings.local"])).stdout,
+      "",
+    );
 
     yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root, checkpointRefs: [checkpointRef] });
     for (const cwd of [root, path.join(root, "library"), path.join(root, "library", "nested")]) {

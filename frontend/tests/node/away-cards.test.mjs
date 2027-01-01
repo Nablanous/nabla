@@ -20,7 +20,7 @@ const is = (wanted) => ([, body]) => { assert.deepEqual(body, wanted); return tr
 
 /** 사람이 누르는 것마다: 무엇을 어디에 보내는가, 답, 못 했을 때의 첫 줄 */
 const PRESSES = {
-  team: { press: (card) => card.saveTeam(TEAM, ['editor']), at: 'teams', sends: (sent) => document(TEAM.id)(sent) && sent[1].opens.join() === 'editor', fails: "Couldn't create Bracket Team" },
+  team: { press: (card) => card.saveTeam(TEAM, ['editor']), at: 'teams', sends: (sent) => document(TEAM.id)(sent) && sent[1].opens.length === 0, fails: "Couldn't create Bracket Team" },
   workflow: { press: (card) => card.saveWorkflow(WORKFLOW), at: 'teams', sends: (sent) => document(WORKFLOW.id)(sent) && sent[1].opens.length === 0, fails: "Couldn't create Bracket Flow" },
   tool: { press: (card) => card.saveTool(TOOL), at: 'tools', sends: is(TOOL), fails: "Couldn't save Plate area" },
   eval: { press: (card) => card.saveEval(EVAL), at: 'evals', sends: ([, { definition }]) => definition.id === EVAL.id && definition.criteria.length === 1, fails: "Couldn't create Fits the brief" },
@@ -216,6 +216,10 @@ test('a routine shows what that computer has, with its names', async () => {
   assert.deepEqual([name, owner, on, permission], ['Monday thesis check', { kind: 'agent', id: 'thesis_checker', name: 'Thesis Checker', driver: 'claudeAgent' }, false, 'Supervised'])
   assert.deepEqual(facts.filter(({ title }) => ['Agent', 'Model', 'Project'].includes(title)).map(({ text }) => text), ['Thesis Checker', 'Claude Opus 5.6 · High', 'thesis'])
   assert.equal(cards.trouble('monday_check'), null)
+  const off = await routine({ [ROUTINE]: monday({ turned_off: { by: 'basic:codex', reason: 'No access', at: '2026-12-29T00:00:00+00:00', changed: true } }) })
+  assert.deepEqual(off.now().turnedOff, { by: 'Codex', reason: 'No access', changed: true })
+  const led = await routine({ [ROUTINE]: monday({ turned_off: { by: 'squad--care', name: 'Care team', reason: 'No access' } }) })
+  assert.deepEqual(led.now().turnedOff, { by: 'Care team', reason: 'No access' })
   const gone = await routine({ [ROUTINE]: [404, { detail: 'Routine not found' }] })
   assert.deepEqual([gone.now(), gone.cards.trouble('monday_check')], [null, null])
   const closed = await routine({ [ROUTINE]: said(DOOR, 'computer_offline') })
@@ -232,6 +236,18 @@ test('turning it on and running it says what the person had read, and the card s
   assert.deepEqual([asked.splice(0), now().running, now().threadId], [[[START, { seen: 'mark-1' }], [ROUTINE]], true, 't-1'])
   there[START] = [200, { status: 'skipped', reason: 'nabla_paused' }]
   assert.equal((await failure(cards.run('monday_check'))).cause, undefined)
+})
+
+test('a Decision refusal or wait reaches the remote Chat card without a success message', async () => {
+  const { cards, there, now } = await routine({
+    [START]: [200, { status: 'failed', reason: 'decision_denied' }],
+    [ON]: [409, { detail: 'Turn on this routine on the computer where it runs.' }],
+  })
+  assert.match((await failure(cards.run('monday_check'))).message, /computer/)
+  assert.match((await failure(cards.turnOn('monday_check'))).message, /computer/)
+  there[START] = [200, { status: 'waiting' }]
+  assert.match((await failure(cards.run('monday_check'))).message, /waiting/i)
+  assert.equal(now().on, false)
 })
 
 test('a routine that was not turned on says why in one line', async () => {
@@ -265,4 +281,134 @@ test('a chat gets the routines of its own computer, and none where Nabla cannot 
   assert.deepEqual([host.routines, host.routinesFor('env-laptop'), host.routinesFor('env-other')], [mine, awayRoutines('dev-laptop'), null])
   setRuntimeComputers([])
   assert.equal(host.routinesFor('env-laptop'), null)
+})
+
+const REQUEST_ID = 'sur_' + 'a'.repeat(32)
+const SETUP = `GET chat-cards/setup-requests/${REQUEST_ID}`
+const APPROVE = `POST chat-cards/setup-requests/${REQUEST_ID}/approve`
+const DECLINE = `POST chat-cards/setup-requests/${REQUEST_ID}/decline`
+const CHOICES = { permission: ['plan', 'ask', 'edits', 'auto'], runtime_seconds: [900, 1800, 3600, 7200, 14400] }
+const setupView = (over = {}, { set = {}, asked = 'mark-1' } = {}) => {
+  const [, { routine: base, agent, project, models }] = monday()
+  return [200, {
+    request: {
+      id: REQUEST_ID, kind: 'routine', state: 'pending', change: 'create', thread_id: 'chat-1',
+      before: null,
+      after: {
+        ...base, enabled: true,
+        chat: { ...base.chat, permission: set.permission ?? 'ask' },
+        limits: { runtime_seconds: set.runtime_seconds ?? 3600 },
+      },
+      problem: null, asked_mark: asked,
+      mark: [asked, set.permission, set.runtime_seconds].filter(Boolean).join('-'),
+      raises: set.permission === 'auto' ? ['permission'] : [],
+      warnings: [], choices: CHOICES, ...over,
+    },
+    agents: [agent], teams: [{ meta: { id: 'care', name: 'Care team' } }], projects: [project], models,
+  }]
+}
+async function openSetup(answers = {}, id = REQUEST_ID) {
+  const there = { [SETUP]: setupView(), ...answers }
+  const cards = awayRoutines(computer(there))
+  const source = cards.setup(id, 'monday_check', 'chat-1')
+  const stop = source.subscribe(() => {})
+  await settle()
+  stop()
+  return { cards, source, there }
+}
+
+test('a setup request of another computer is read and approved only through that computer, with its names', async () => {
+  const { source } = await openSetup({ [APPROVE]: [200, { state: 'applied' }] })
+  const card = source.current()
+  assert.equal(card.state, 'pending')
+  assert.deepEqual(card.routine.owner, { kind: 'agent', id: 'thesis_checker', name: 'Thesis Checker', driver: 'claudeAgent' })
+  assert.equal(card.fields.find(({ key }) => key === 'model').after, 'Claude Opus 5.6 · High')
+  assert.equal(card.fields.find(({ key }) => key === 'project').after, 'thesis · p-1')
+  assert.equal(source.trouble(), null)
+  assert.deepEqual(asked.splice(0), [[SETUP]])
+  await source.decide(card, 'approve')
+  assert.deepEqual(asked.splice(0), [[APPROVE, { seen: 'mark-1' }]])
+  assert.deepEqual(source.current(), { state: 'applied' })
+})
+
+test('picks on another computer ask that computer and approve sends the picked values', async () => {
+  const { source } = await openSetup({
+    [`${SETUP}?permission=auto`]: setupView({}, { set: { permission: 'auto' } }),
+    [`${SETUP}?permission=auto&runtime_seconds=14400`]: setupView({}, { set: { permission: 'auto', runtime_seconds: 14400 } }),
+    [APPROVE]: [200, { state: 'applied' }],
+  })
+  asked.length = 0
+  await source.choose({ permission: 'auto' })
+  await source.choose({ runtime_seconds: 14400 })
+  const shown = source.current()
+  assert.equal(shown.choices.permission.value, 'auto')
+  assert.equal(shown.choices.time_limit.value, 14400)
+  await source.decide(shown, 'approve')
+  assert.deepEqual(asked, [
+    [`${SETUP}?permission=auto`],
+    [`${SETUP}?permission=auto&runtime_seconds=14400`],
+    [APPROVE, { seen: 'mark-1-auto-14400', set: { permission: 'auto', runtime_seconds: 14400 } }],
+  ])
+  assert.deepEqual(source.current(), { state: 'applied' })
+})
+
+test('declining a setup request on another computer sends an empty body and settles', async () => {
+  const { source } = await openSetup({ [DECLINE]: [200, { state: 'declined' }] })
+  asked.length = 0
+  await source.decide(source.current(), 'decline')
+  assert.deepEqual(asked, [[DECLINE, {}]])
+  assert.deepEqual(source.current(), { state: 'declined' })
+})
+
+test('a setup request that changed on that computer re-reads and waits for a second press', async () => {
+  const { source, there } = await openSetup({
+    [APPROVE]: () => {
+      if (there[SETUP] === changed) return [200, { state: 'applied' }]
+      there[SETUP] = changed
+      return [409, { detail: 'The settings changed. Review the request again.' }]
+    },
+  })
+  const changed = setupView({ mark: 'mark-2', asked_mark: 'mark-2' })
+  const first = source.current()
+  await assert.rejects(source.decide(first, 'approve'), { changed: true })
+  const second = source.current()
+  assert.equal(second.revision, first.revision + 1)
+  await assert.rejects(source.decide(first, 'approve'), { changed: true })
+  await source.decide(second, 'approve')
+  assert.deepEqual(source.current(), { state: 'applied' })
+})
+
+test('a lost setup decision answer settles when the fresh read matches what was pressed', async () => {
+  for (const [lost, answer] of UNHEARD) {
+    const { source, there } = await openSetup({ [APPROVE]: answer, [DECLINE]: answer })
+    await assert.rejects(source.decide(source.current(), 'approve'), /.+/, lost)
+    there[SETUP] = setupView({ state: 'applied' })
+    await source.decide(source.current(), 'approve')
+    assert.deepEqual(source.current(), { state: 'applied' }, lost)
+
+    const dec = await openSetup({ [DECLINE]: answer })
+    dec.there[SETUP] = setupView({ state: 'declined' })
+    await dec.source.decide(dec.source.current(), 'decline')
+    assert.deepEqual(dec.source.current(), { state: 'declined' }, lost)
+  }
+  // 거절과 문의 거절은 답을 놓친 것이 아니다 - 이미 바뀌었어도 거절이다
+  for (const refusal of [[409, { detail: 'Already decided' }], said(DOOR, 'computer_offline')]) {
+    const { source, there } = await openSetup({ [APPROVE]: refusal })
+    there[SETUP] = setupView({ state: 'applied' })
+    await assert.rejects(source.decide(source.current(), 'approve'))
+  }
+})
+
+test('an older computer maps 403 to local, while a door refusal is failed with its one line', async () => {
+  const older = await openSetup({ [SETUP]: [403, { detail: 'Not open' }] })
+  assert.deepEqual([older.source.current(), older.source.trouble()], [{ state: 'local' }, null])
+
+  for (const code of ['computer_offline', 'remote_access_needed', 'update_needed']) {
+    const shut = await openSetup({ [SETUP]: said(DOOR, code) })
+    assert.deepEqual([shut.source.current(), shut.source.trouble()], [{ state: 'failed' }, DOOR[code][1]], code)
+    shut.there[SETUP] = setupView()
+    shut.source.retry()
+    await settle()
+    assert.deepEqual([shut.source.current().state, shut.source.trouble()], ['pending', null], code)
+  }
 })

@@ -231,22 +231,6 @@ async def chat_list(
     return out
 
 
-def _apply_pc_caller_policy(conn: dict[str, Any], payload: Any) -> dict[str, Any]:
-    """이 PC 에서 소유자가 설정한 로컬 권한 단계 덮어쓰기(`caller_policy`)가 있으면 게이트웨이 판정에도 즉시 반영한다."""
-    if not isinstance(payload, dict):
-        return conn
-    pol = payload.get("caller_policy")
-    if not isinstance(pol, dict) or not pol.get("override_tier_set"):
-        return conn
-    tier = pol.get("permission_tier")
-    if not pa_confirmation.valid_permission_tier(tier):
-        return conn
-    merged = dict(conn)
-    merged["permission_tier"] = tier
-    merged["full_access_expires_at"] = pol.get("full_access_expires_at")
-    return merged
-
-
 def _strip_pa_start_args(checked_body: dict[str, Any]) -> tuple[dict[str, Any], Any, str]:
     human_confirmed = checked_body.get("human_confirmed")
     if human_confirmed not in (None, True, False):
@@ -316,7 +300,7 @@ async def chat_start(conn_id: str, request: Request, body: Any = Body(None)):
                 claim = bot_callers.claim(forward_body.get("caller"), forward_body.get("client"))
                 # PC 에서 읽지 못하면 여기서 끝난다 - 모델을 모르는 채 물으면 시작하지 못할 일을 사람에게 묻고, 이미 받은 답은 "모델이 바뀌었다" 며 버린다
                 opts_data = (await route.call("chat_agents", {})).get("data")
-                gate_conn = _apply_pc_caller_policy(conn, opts_data)
+                gate_conn = pa_confirmation.apply_pc_caller_policy(conn, opts_data)
                 if confirmation_id in (None, ""):           # 답을 받은 다시 부르기는 PC 가 잰다 - 이미 시작한 대화를 돌려줄 수도 있다
                     chat_operate.check_listed(opts_data, agent_id, model, effort, permission, ref)
                 if model and effort:
@@ -454,7 +438,7 @@ async def chat_send(conn_id: str, sid: str, request: Request, body: Any = Body(N
                 pa_conf: Optional[dict[str, Any]] = None
                 sess_res = await route.call("chat_get", {"sid": sid, "after": 0, "wait": 0}, item=sid)
                 sess_view = sess_res.get("data") if isinstance(sess_res.get("data"), dict) else {}
-                gate_conn = _apply_pc_caller_policy(conn, sess_view)
+                gate_conn = pa_confirmation.apply_pc_caller_policy(conn, sess_view)
                 sess_agent = (sess_view.get("agent") or {}).get("agent_id") if isinstance(sess_view.get("agent"), dict) else None
                 sess_model = sess_view.get("model")
                 sess_effort = sess_view.get("effort")

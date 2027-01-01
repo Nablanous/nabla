@@ -67,6 +67,7 @@ SENSITIVE_PATHS = (
     re.compile(r"^/api/usage$"),
     re.compile(r"^/api/registry/roster/scan$"),
     re.compile(r"^/api/agent-catalog$"),
+    re.compile(r"^/api/registry/roster/statuses$"),
     re.compile(r"^/api/registry/roster/[^/]+/status$"),
     re.compile(r"^/api/settings/usage-accounts$"),
     re.compile(r"^/api/projects/sources$"),

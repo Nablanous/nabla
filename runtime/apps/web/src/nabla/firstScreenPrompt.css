@@ -1,0 +1,16 @@
+@media (prefers-reduced-motion: no-preference) {
+  [data-nabla-first-prompt] {
+    animation: nabla-prompt-fade 5s ease-in-out;
+  }
+
+  @keyframes nabla-prompt-fade {
+    0%,
+    100% {
+      opacity: 0;
+    }
+    6%,
+    94% {
+      opacity: 1;
+    }
+  }
+}

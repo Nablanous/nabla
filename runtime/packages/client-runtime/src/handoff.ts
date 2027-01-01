@@ -36,6 +36,7 @@ export function resolvePendingHandoff(
   const from = projection.runs.findLast(
     (run) =>
       run.status !== "rolled_back" &&
+      run.besideConversation !== true &&
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
   )?.modelSelection;
   if (from === undefined || selection == null) return null;

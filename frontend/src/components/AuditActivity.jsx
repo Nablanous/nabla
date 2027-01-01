@@ -67,7 +67,7 @@ export default function AuditActivity({ active = true, runId = null, nodeId = nu
   const [kind, setKind] = useState('')
   const [run, setRun] = useState('')
   const [category, setCategory] = useState('')
-  const filters = { agent, kind, run: runId || run, category, node: nodeId, limit: nodeId ? 100 : 500 }
+  const filters = { agent, kind, run: runId || run, category, node: nodeId, limit: 50 }
   const state = useLiveAudit(filters, active)
   // 에이전트 이름은 이미 읽어 둔 로스터에서 찾는다 — 새 요청은 없다. 모르면 id 를 사람 글자로 푼다
   const roster = useLiveRegistry().roster
@@ -96,6 +96,13 @@ export default function AuditActivity({ active = true, runId = null, nodeId = nu
         <ol className="settings-group overflow-hidden" aria-label="Activity log">
           {state.items.map((item, i) => <ActivityRow key={item.event_id || `${item.ts}-${i}`} item={item} agentName={agentName} onOpenRun={onOpenRun} />)}
         </ol>
+      )}
+      {state.hasMore && (
+        <div className="flex justify-center">
+          <button type="button" className="btn-secondary btn-sm" disabled={state.loadingMore} onClick={state.loadMore} data-testid="audit-show-more">
+            {state.loadingMore ? 'Loading…' : 'Show more'}
+          </button>
+        </div>
       )}
     </section>
   )

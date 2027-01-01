@@ -50,7 +50,7 @@ import {
   type FakeDriver,
   type FakeThread,
 } from "../../test/fakeEnvironment";
-import { render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
 import { nablaAgentsAtom } from "./nablaAgents";
 import { setNablaEmbedded } from "./nablaEmbedded";
 import { setNablaViews } from "./nablaViews";
@@ -346,6 +346,9 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
         await page.getByRole("option", { name: /^Code reviewer/ }).click();
         await userEvent.keyboard("{Escape}");
         await vi.waitFor(() => expect(editorPlaceholder()).toBe("Message Code reviewer"));
+        await expect
+          .element(page.getByText("Message Code reviewer", { exact: true }))
+          .toBeVisible();
 
         // Switch to Del -> Message Del, no effort suffix on trigger (O14).
         await page.getByRole("button", { name: /^Code reviewer/ }).click();
@@ -361,6 +364,67 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
       }
     },
   );
+
+  it("offers a first prompt, fills without sending, and dismisses it for this draft", async () => {
+    using stack = new DisposableStack();
+    setupNabla(stack, { insideNabla: true });
+    await using _viewport = await setViewport(1280, 800);
+    stack.use(installFakeEnvironment([], { providers: [CLAUDE_WITH_EFFORT] }));
+    refreshFakeServerConfig();
+    const draftId = DraftId.make("draft-first-prompt");
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    // AppRoot owns the router.
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    const editor = page.getByTestId("composer-editor");
+    const first = "Make an agent that reviews my code";
+    const hint = page.getByText(first, { exact: true });
+    const accept = page.getByRole("button", { name: "Use suggestion" });
+    await expect.element(editor).toHaveAttribute("aria-placeholder", "Message Claude Code");
+    await expect.element(hint).toBeVisible();
+    await expect.element(hint).toHaveAttribute("aria-hidden", "true");
+    await expect.element(accept).toHaveTextContent("⇥ Tab");
+    await editor.click();
+    await userEvent.keyboard("x");
+    await expect.element(accept).not.toBeInTheDocument();
+    {
+      using _timers = fakeTimers();
+      await userEvent.keyboard("{Backspace}");
+      await expect.element(accept).toBeVisible();
+      await act(() => vi.advanceTimersByTime(5000));
+    }
+    const second = "Build a team that researches a topic and writes a report";
+    await expect.element(page.getByText(second, { exact: true })).toBeVisible();
+    await expect.element(editor).toHaveAttribute("aria-placeholder", "Message Claude Code");
+    await editor.click();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(editor).toHaveTextContent(second);
+    await expect.element(accept).not.toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
+    await userEvent.keyboard("!");
+    await expect.element(editor).toHaveTextContent(second + "!");
+
+    // A device with no mouse or trackpad offers the same action by touch.
+    const media = window.matchMedia.bind(window);
+    using _pointer = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query) => media(query === "(any-pointer: fine)" ? "not all" : query));
+    await page.viewport(390, 844);
+    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+    await expect.element(accept).toHaveTextContent("Use");
+    await accept.click();
+    await expect.element(editor).toHaveTextContent(first);
+    await expect.element(editor).toHaveFocus();
+    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+    await expect.element(accept).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(accept).not.toBeInTheDocument();
+    await userEvent.keyboard("x{Backspace}");
+    await expect.element(page.getByText("Message Claude Code", { exact: true })).toBeVisible();
+  });
 
   it("preserves O10/N6 unconfigured placeholder when zero engines are connected inside Nabla", async () => {
     using stack = new DisposableStack();
@@ -1020,6 +1084,8 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
     );
     expect(document.querySelector('[data-nabla-picture-note="true"]')).toBeNull();
 
+    const suggestion = page.getByRole("button", { name: "Use suggestion" });
+    await expect.element(suggestion).toBeVisible();
     // A plain text file alone does not trigger the picture note.
     const fileInput = document.querySelector<HTMLInputElement>(
       '[data-chat-composer-form="true"] input[type="file"]',
@@ -1028,6 +1094,7 @@ describe("DE5: Nabla composer card, unified toolbar, docked queue, 28px Send/Sto
     const notesFile = new File(["hello"], "notes.txt", { type: "text/plain" });
     await userEvent.upload(fileInput!, notesFile);
     await expect.element(page.getByText("notes.txt")).toBeVisible();
+    await expect.element(suggestion).not.toBeInTheDocument();
     expect(document.querySelector('[data-nabla-picture-note="true"]')).toBeNull();
 
     // Attaching a PNG image shows the muted status note directly under the image without blocking send.

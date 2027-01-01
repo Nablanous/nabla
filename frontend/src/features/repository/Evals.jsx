@@ -10,6 +10,7 @@ import Toast from '../../components/Toast.jsx'
 import MoreButton from '../../components/layout/MoreButton.jsx'
 import { IconFolder } from '../../components/icons.jsx'
 import { Button, useAsk } from '../../components/ui/index.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { refreshBundles, refreshEvals, useLiveEvals, useLiveTeams } from '../../lib/liveData.js'
 import { bundleHolders } from '../../lib/bundleMembers.js'
 import { readStored, writeStored } from '../../lib/storage.js'
@@ -56,7 +57,14 @@ export default function Evals({ active, roster = [], selectedItem = null, select
   const writable = useRouteOpen('POST', '/api/evals')
   const shelf = useBundleShelf({ kind: 'evals', active, query: q, tag, blank: Boolean(selectedItem), onPlaced: setToast })
   const shownId = sel || (!shelf.picked ? rows?.[0]?.id || null : null)
-  const current = detail && detail.id === shownId ? detail : null
+  const evalCacheKey = shownId ? `studio:eval:${shownId}` : ''
+  const current = detail && detail.id === shownId
+    ? detail
+    : (evalCacheKey && lastSeen.has(evalCacheKey) ? { id: shownId, row: lastSeen.peek(evalCacheKey) } : null)
+
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setDetail(null)
+  }), [])
 
   const remember = (id) => { setSel(id); writeStored(EVAL_KEY, id) }
   const toView = () => { setMode('view'); setProblem(null) }
@@ -74,7 +82,9 @@ export default function Evals({ active, roster = [], selectedItem = null, select
   useEffect(() => {
     if (!active || !shownId || mode === 'edit') return undefined
     let stale = false
-    api.eval(shownId).then((row) => { if (!stale) setDetail({ id: shownId, row: { ...row, definition: evalDefinition(row) } }) })
+    const key = `studio:eval:${shownId}`
+    lastSeen.read(key, () => api.eval(shownId).then((row) => ({ ...row, definition: evalDefinition(row) })), { scopes: ['local'], force: true })
+      .then((row) => { if (!stale) setDetail({ id: shownId, row }) })
       .catch((err) => { if (!stale) setDetail({ id: shownId, error: studioError(err, { doing: 'open the eval' }) }) })
     return () => { stale = true }
   }, [active, shownId, lib.rows, retry, mode])

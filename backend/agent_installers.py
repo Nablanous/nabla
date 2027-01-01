@@ -29,7 +29,7 @@ CATALOG = (
     _row("kimi", "Kimi", ["kimi"], "https://github.com/MoonshotAI/kimi-code",
          "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
          "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", also=["Kimi Code"]),
-    _row("antigravity", "Antigravity", ["agy"], "https://www.antigravity.google/docs/cli/install/",
+    _row("antigravity", "Antigravity", ["agy"], "https://antigravity.google/docs/getting-started/#setup",
          "irm https://antigravity.google/cli/install.ps1 | iex",
          "curl -fsSL https://antigravity.google/cli/install.sh | bash"),
     # 2026-12-25 부터 2.x(Grok Build)를 받는 공식 설치 문장이다. npm 의 `@xai-official/grok` 은 1.x 뿐이다(그날 `latest` = 1.0.116, D862)
@@ -113,7 +113,7 @@ CATALOG = (
     _row("openclaw", "OpenClaw", ["openclaw"], "https://docs.openclaw.ai/install",
          "iwr -useb https://openclaw.ai/install.ps1 | iex", "curl -fsSL https://openclaw.ai/install.sh | bash",
          note="A personal assistant for chat apps rather than a coding CLI; its setup can install a background service."),
-    _row("trae", "TRAE CLI", ["traecli"], "https://docs.trae.cn/cli_get-started-with-trae-cli-2",
+    _row("trae", "TRAE CLI", ["traecli"], "https://docs.trae.cn/cli_get-started-with-trae-cli",
          "irm https://trae.cn/trae-cli/install_v2.ps1 | iex", 'sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"'),
     # 실행하는 문장을 싣지 않는 행 — 공식 설치 프로그램이 PATH 의 `agent` 명령을 무엇이든 덮어쓴다(README). Grok Build 가 같은 이름을 깐다. 문서 링크와 그 말만 보인다
     _row("autohand", "Autohand", ["autohand"], "https://github.com/autohandai/code-cli",
@@ -166,7 +166,7 @@ LOGIN_COMMANDS = {
     "claude": (("claude", "auth", "login"), "https://code.claude.com/docs/en/cli-reference"),
     "codex": (("codex", "login"), "https://github.com/openai/codex"),
     "cursor": (("cursor-agent", "login"), "https://docs.cursor.com/en/cli/reference/authentication"),
-    "antigravity": (("agy", "login", "--no-browser"), "https://www.antigravity.google/docs/cli/install/"),
+    "antigravity": (("agy", "login", "--no-browser"), "https://antigravity.google/docs/install/?tab=cli"),
     "kimi": (("kimi", "login"), "https://moonshotai.github.io/kimi-cli/en/reference/kimi-command.html"),
     "grok": (("grok", "login"), "https://docs.grok.com/build/cli/reference"),
     "hermes": (("hermes", "auth"), "https://hermes-agent.nousresearch.com/docs/reference/cli-commands/"),

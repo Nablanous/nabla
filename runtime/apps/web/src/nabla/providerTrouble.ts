@@ -1,4 +1,10 @@
-import type { ServerProvider, ServerProviderCompatibilityAdvisory } from "@nabla-engine/contracts";
+import {
+  defaultInstanceIdForDriver,
+  isNablaInstanceId,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderCompatibilityAdvisory,
+} from "@nabla-engine/contracts";
 
 import { formatNablaProviderName } from "./nablaTimeline.logic";
 
@@ -22,6 +28,27 @@ const nameOf = (status: Pick<ServerProvider, "driver" | "instanceId" | "displayN
     registeredName: status.displayName,
     nablaAgentName: null,
   });
+
+/** A failure without a recorded account can identify a direct run, never a saved agent. */
+export function failedAccountName(
+  providers: ReadonlyArray<ServerProvider>,
+  id: ProviderInstanceId,
+): string | null {
+  if (isNablaInstanceId(id)) return null;
+  const account = providers.find((row) => row.instanceId === id);
+  if (!account?.enabled) return null;
+  const peers = providers.filter(
+    (row) => row.enabled && row.driver === account.driver && !isNablaInstanceId(row.instanceId),
+  );
+  if (peers.length < 2) return null;
+  const first = defaultInstanceIdForDriver(account.driver);
+  const program = nameOf({ instanceId: first, driver: account.driver });
+  const name = nameOf(account);
+  if (name !== program && !name.includes("@")) return name;
+  const number =
+    id === first ? 1 : 2 + peers.filter((row) => row.instanceId !== first).indexOf(account);
+  return `${program} (Account ${number})`;
+}
 
 /** Why a chat whose provider waits for a sign-in cannot send. */
 export const signInToSend = (status: Parameters<typeof nameOf>[0]): string =>
@@ -109,4 +136,6 @@ export function nablaProviderSentence(status: ServerProvider): string | null {
 }
 
 /** Whether a turn failed for want of a sign-in, by the words the engine has for that. */
-export const needsSignIn = (message: string): boolean => /^Sign in\b/u.test(message);
+export const needsSignIn = (message: string, code?: string | null): boolean =>
+  /^Sign in\b/u.test(message) &&
+  !/^(?:api_error_40[23]|40[23]\b.*|PERMISSION_DENIED|forbidden)$/iu.test(code ?? "");

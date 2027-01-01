@@ -592,7 +592,10 @@ def _clean_listing(doc: Any) -> Optional[dict[str, Any]]:
             inst["usageLimits"] = usage_limits
         closed = row.get("closed")
         if isinstance(closed, dict) and closed.get("why") in ("limit", "refused"):
-            inst["closed"] = {"why": closed["why"], "until": _iso_ts(closed.get("until"))}
+            clean_closed: dict[str, Any] = {"why": closed["why"], "until": _iso_ts(closed.get("until"))}
+            if closed.get("because") == "plan":
+                clean_closed["because"] = "plan"
+            inst["closed"] = clean_closed
         instances.append(inst)
     applied = doc.get("appliedRevision")
     return {"drivers": drivers, "instances": instances, "keepAwake": doc.get("keepAwake") if isinstance(doc.get("keepAwake"), bool) else None,

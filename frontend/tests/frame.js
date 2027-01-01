@@ -128,15 +128,19 @@ export async function signedIn(page, person = SIGNED_IN_PERSON) {
 // 로스터 읽기 묶음(`liveData.js` 의 `refreshRegistry` 가 셋을 한꺼번에 보내고, 셋이 다 와야 저장소가 선다). 앞의 둘은 반드시 있어야 하고 셋째(`profiles`)는 보이면 그것도 기다린다.
 const ROSTER_READS = [/^\/api\/registry\/roster$/, /^\/api\/registry\/models$/]
 const ROSTER_READ_EXTRA = /^\/api\/registry\/profiles$/
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const rosterSeen = new WeakMap()      // page -> 로스터 읽기가 끝난 것을 본 문서의 timeOrigin (expectRosterLoaded)
 
-/** 요청 하나의 응답이 본문까지 끝났는가 - 응답 없이 실패한 요청도 끝난 것이다(로스터가 없으면 뒤따르는 단언이 그것을 말한다). */
-async function readFinished(request) {
-  const response = await Promise.race([request.response(), sleep(1000).then(() => 'pending')])
-  if (response === 'pending') return false
-  if (response) await Promise.race([response.finished(), sleep(1000)])
-  return true
+/** 이 창의 문서를 여는 요청인가 - 목록은 부른 차례라 이것보다 앞의 읽기는 앞 문서의 것이다. 새로고침이 끊은 읽기는 시작한 때도 끝도 알려 주지 않는다. */
+function opensDocument(page, request) {
+  try { return request.isNavigationRequest() && request.frame() === page.mainFrame() } catch { return false }
+}
+
+/** 요청 하나를 따라간다 - 응답이 본문까지 끝나면 `done` 이다. 응답 없이 실패한 요청도 끝난 것이다(로스터가 없으면 뒤따르는 단언이 그것을 말한다). */
+function followRead(path, request) {
+  const read = { path, done: false }
+  const end = () => { read.done = true }
+  request.response().then((response) => response?.finished()).then(end, end)
+  return read
 }
 
 /**
@@ -151,20 +155,17 @@ async function readFinished(request) {
 export async function expectRosterLoaded(page, { timeout = 30_000 } = {}) {
   const doc = await page.evaluate(() => performance.timeOrigin)
   if (rosterSeen.get(page) !== doc) {
+    const reads = new Map()       // 본 읽기는 쥐고 따라간다 - 쉬는 틈에 미리 읽는 화면의 코드(D927)가 최근 100개의 목록에서 곧 밀어낸다
     await expect.poll(async () => {
-      const seen = new Set()
-      let allFinished = true
-      for (const request of await page.requests()) {
+      const recent = await page.requests()
+      for (const request of recent.slice(recent.findLastIndex((one) => opensDocument(page, one)) + 1)) {
+        if (reads.has(request)) continue
         let path
         try { path = new URL(request.url()).pathname } catch { continue }
-        const index = ROSTER_READS.findIndex((re) => re.test(path))
-        if (index < 0 && !ROSTER_READ_EXTRA.test(path)) continue
-        const started = request.timing().startTime
-        if (started > 0 && started < doc) continue
-        if (index >= 0) seen.add(index)
-        if (!(await readFinished(request))) allFinished = false
+        if ([...ROSTER_READS, ROSTER_READ_EXTRA].some((re) => re.test(path))) reads.set(request, followRead(path, request))
       }
-      return seen.size === ROSTER_READS.length && allFinished
+      const all = [...reads.values()]
+      return ROSTER_READS.every((re) => all.some((read) => re.test(read.path))) && all.every((read) => read.done)
     }, { timeout, intervals: [50, 100, 250], message: 'the app never finished reading the roster and the model list' }).toBe(true)
     rosterSeen.set(page, doc)
   }

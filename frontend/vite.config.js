@@ -58,14 +58,20 @@ const slimLogoManifest = {
 // 첫 화면이 차례로 읽는 세 입구(진입점 → 앱 → Chat 의 런타임)와 그 묶음(D758). 입구에서 정적 import 로 닿는 모듈은 그 입구를 읽는 순간 모두 필요한데, 번들러는 그것을
 // "어느 화면들이 함께 쓰는가" 마다 갈라 첫 화면이 작은 파일 400개를 하나씩 받았다. 입구마다 그 의존까지 한 덩어리로 묶는다(앞 입구의 것은 앞 덩어리에 든다) - 늦게 읽는
 // 화면의 덩어리는 그대로 갈라져 있다. 번들러가 통 파일까지 따라가 lucide 의 아이콘이 모두 들어오지만(첫 화면 코드의 8%), 재 보면 골라 담은 묶음과 뜨는 시간이 같다.
-const ENTRIES = { boot: './src/main.jsx', app: './src/App.jsx', chat: '../runtime/apps/web/src/nabla/native.tsx' }
+// D927: 첫 그림에 바로 서는 `_chat` 경로(`ChatView`)까지 한 덩어리로 묶어 작은 파일들의 HTTP/1.1 줄서기를 없앤다.
+const ENTRIES = {
+  boot: './src/main.jsx',
+  app: './src/App.jsx',
+  chat: '../runtime/apps/web/src/nabla/native.tsx',
+  'chat-view': '../runtime/apps/web/src/components/ThreadRouteView.tsx',
+}
 const entryPaths = new Map()             // 입구 → 실제 경로. 설정을 읽을 때가 아니라 처음 견줄 때 푼다(설정 파일만 복사하는 시험에는 그 파일들이 없다)
 const comparable = (file) => (process.platform === 'win32' ? file.toLowerCase() : file)
 const sameModule = (id, rel) => {
   if (!entryPaths.has(rel)) entryPaths.set(rel, comparable(realpathSync.native(new URL(rel, import.meta.url))))
   return comparable(path.normalize(id)) === entryPaths.get(rel)
 }
-const startupGroups = Object.entries(ENTRIES).map(([name, rel], index) => ({ name, test: (id) => sameModule(id, rel), priority: 30 - index * 10 }))
+const startupGroups = Object.entries(ENTRIES).map(([name, rel], index) => ({ name, test: (id) => sameModule(id, rel), priority: 40 - index * 10 }))
 
 // 런타임의 effect 는 정의 수천 개마다 "어디서 정의됐나"를 스택으로 뜬다 - 묶음을 읽는 시간의 절반이고, 압축된 한 줄에서는 뜻이 없는 자리다. effect 는 `Error.stackTraceLimit` 이
 // 0 이면 뜨지 않으므로 이 묶음을 평가하는 동안만 끈다(묶음의 평가는 마이크로태스크보다 먼저 끝난다 - 도중에 던져도 돌아온다). 부르는 자리의 스택은 그대로 남는다.
@@ -121,7 +127,7 @@ export default defineConfig({
         // 파일 이름의 해시 글자 · 덩어리 이름은 런타임 조각이 정한다 - 빌드 끝의 재명명 검사(D224)가 묶음 전체를 잰다.
         ...runtime.output,
         codeSplitting: { groups: startupGroups },
-        intro: (chunk) => (chunk.name === 'chat' ? QUIET_DEFINITIONS : ''),
+        intro: (chunk) => (chunk.name === 'chat' || chunk.name === 'chat-view' ? QUIET_DEFINITIONS : ''),
       },
     },
   },

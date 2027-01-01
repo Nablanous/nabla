@@ -7,18 +7,25 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import datetime, timedelta, timezone
 import json
 import re
+import subprocess
 
 import httpx
 import pytest
 
 from _builder_docs import builder_docs
-from _chat_engine_world import DEEPSEEK_KEY, custom, deepseek_pc, skill, world
+from _chat_engine_world import DEEPSEEK_KEY, account, custom, deepseek_pc, engine_connection, saved_team, skill, world
+from _guest_world import Person
 from _optional import needs
-from _own_world import connect, files_under, make_app, two
-from backend import atomic_io, audit, chat_engine, eval_store, ingress, own_computers, roster, script_tools, storage, structures_api, studio_tools
-from backend.automations import authoring, store, webhook
+from _own_world import Screen, connect, files_under, make_app, token, two
+from backend import (atomic_io, audit, capability_suggestions, chat_engine, connection_keys, eval_store, ingress, own_computers, projects,
+                     roster, script_tools, setup_requests, storage, structures_api, studio_tools)
+from backend.automations import authoring, setup_proposal, store, webhook
+from backend.connect_client import _ClientRelayTunnel
+from backend.connect_errors import ConnectError
+from backend.connect_own import Line, Question
 from backend.run_manager import RunRefused
 
 pytestmark = pytest.mark.no_api_auth
@@ -60,7 +67,8 @@ def seen(ident="morning-brief") -> str:
 def kept(root) -> dict[str, bytes]:
     """이 컴퓨터에 저장된 것 전부 - 기록과 고친 시각은 뺀다."""
     audit.flush()
-    return {path.relative_to(root).as_posix(): re.sub(rb'"updated_at": "[^"]*"', b"", path.read_bytes()) for name in ("registry", "structures", "config") for path in sorted((root / name).rglob("*"))
+    return {path.relative_to(root).as_posix(): re.sub(rb'"updated_at": "[^"]*"', b"", path.read_bytes())
+            for name in ("registry", "structures", "config", "automation-state") for path in sorted((root / name).rglob("*"))
             if path.is_file() and path.suffix != ".lock"}
 
 
@@ -174,8 +182,19 @@ async def test_a_computer_that_lost_its_approval_changes_nothing(tmp_path, monke
         custom("editor")
         skill("review")
         mark = routine()
+        req = setup_requests.ask_create(
+            {"id": "setup-req", "name": "Setup req", "agentId": "claude", "task": "Review changes.", "runsIn": "chat",
+             "permission": "auto", "everyMinutes": 60, "timezone": "UTC"},
+            origin={"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}, by="codex", turn_on=True)
+        req_mark = setup_requests.get(req)["mark"]
+        agent_plan = {"type": "agent_changes", "threadId": "t", "messageId": "m-refused", "action": "preview",
+                      "proposedAt": "2099-01-01T00:00:00Z", "changes": [{"id": "editor", "action": "edit", "description": "Other"}]}
+        agent_accept = {**agent_plan, "action": "accept", "versions": {"editor": capability_suggestions.decide(agent_plan)["rows"][0]["version"]}}
         cards = Desk(pc.there, docs, root)
         asked = [("POST", path, {"json": body}) for path, (body, _) in cards.writes(mark).items()] + [
+            ("POST", "capability", {"json": agent_plan}), ("POST", "capability", {"json": agent_accept}),
+            ("GET", f"setup-requests/{req}", {}), ("POST", f"setup-requests/{req}/approve", {"json": {"seen": req_mark}}),
+            ("POST", f"setup-requests/{req}/decline", {"json": {}}),
             ("POST", "teams/check", {"json": {"team": cards.team()["team"]}}), *(("GET", path, {}) for path in ("models", "teams?id=bracket_team", "routines/morning-brief", "providers", "run?thread=t&item=i")),
             *(("POST", path, {"json": {"thread": "t", "item": "i"}}) for path in ("run/stop", "run/resume", "run/use")), ("POST", "swarm", {"json": {}}), ("POST", "test", {"json": {}}),
             ("POST", "crew", {"json": {"task": "x"}}), ("POST", "test-plan", {"json": {"agent": "claude"}})]
@@ -193,30 +212,59 @@ async def test_a_computer_that_lost_its_approval_changes_nothing(tmp_path, monke
         await connect(pc.asking, pc.asked)
         assert (await pc.ask("GET", "/chat-cards/models"))[0] == 200
         await pc.asked.revoke_client(pc.jkt)
-        await refused("client_not_approved", asked[:3])                          # 거둔 뒤에는 부탁마다 다시 이어 보느라 느리다 - 나머지 쓰기는 다음 시험이 하나씩 잰다
+        await refused("client_not_approved", [asked[0], asked[1], ("GET", f"setup-requests/{req}", {}),
+                                              ("POST", f"setup-requests/{req}/approve", {"json": {"seen": req_mark}}),
+                                              ("POST", f"setup-requests/{req}/decline", {"json": {}}),
+                                              ("POST", "capability", {"json": agent_accept})])
         await pc.asking.logout()
         await refused("not_connected")
 
 
 @needs("backend.toolsmith")
 async def test_an_approval_taken_back_while_saving_leaves_nothing(desk, fired):
+    editor = chat_engine.owner_view("editor")
+    assert editor["enabled"] and editor["delegatable"]
     mark = routine()
+    req_approve = setup_requests.ask_create(
+        {"id": "req-approve", "name": "Req approve", "agentId": "claude", "task": "Review changes.", "runsIn": "chat",
+         "permission": "ask", "everyMinutes": 60, "timezone": "UTC"},
+        origin={"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}, by="codex", turn_on=True)
+    req_decline = setup_requests.ask_create(
+        {"id": "req-decline", "name": "Req decline", "agentId": "claude", "task": "Review more.", "runsIn": "chat",
+         "permission": "ask", "everyMinutes": 60, "timezone": "UTC"},
+        origin={"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}, by="codex", turn_on=True)
+    picked = {"permission": "edits", "runtime_seconds": 900}
+    approve_mark = setup_requests.get(req_approve, picked=picked)["mark"]
+    agent_plan = {"type": "agent_changes", "threadId": "t", "messageId": "m-revoke", "action": "preview",
+                  "proposedAt": "2099-01-01T00:00:00Z", "changes": [{"id": "editor", "action": "edit", "description": "Edited"}]}
+    agent_accept = {**agent_plan, "action": "accept", "versions": {"editor": capability_suggestions.decide(agent_plan)["rows"][0]["version"]}}
+    writes = {
+        **desk.writes(mark),
+        f"setup-requests/{req_approve}/approve": ({"seen": approve_mark, "set": picked}, 2),
+        f"setup-requests/{req_decline}/decline": ({}, 2),
+    }
     before = kept(desk.root)
-    for path, (body, asks) in desk.writes(mark).items():
+    for path, (body, asks) in [*writes.items(), ("capability", (agent_accept, 1))]:
         for nth in range(asks):
             desk.lets = [True] * nth + [False]
             assert await desk(path, body) == (403, ALLOW), (path, nth)
             assert (desk.lets, changed(desk.root, before)) == ([], {}), (path, nth)
-    assert fired == [] and chat_engine.owner_view("editor")["delegatable"] is False
-    for path, (body, asks) in desk.writes(mark).items():                         # 승인된 채면 같은 부탁이 모두 된다
+    assert setup_requests.get(req_approve)["state"] == "pending" and setup_requests.get(req_decline)["state"] == "pending"
+    assert fired == [] and chat_engine.owner_view("editor") == editor
+    for path, (body, asks) in writes.items():                         # 승인된 채면 같은 부탁이 모두 된다
         desk.lets = [True] * asks
         assert (await desk(path, body))[0] in (200, 201) and desk.lets == [], path
-    assert fired == ["morning-brief"]
+    assert fired == ["morning-brief"] and setup_requests.get(req_approve)["state"] == "applied" and setup_requests.get(req_decline)["state"] == "declined"
 
 
 async def test_a_card_this_app_does_not_know_saves_nothing(desk, fired):
     """새 판의 카드가 옛 판에 모르는 칸을 보내면 말없이 버리지 않는다 - 그대로 저장하면 사람이 본 것과 다른 것이 생긴다."""
     mark = routine()
+    req = setup_requests.ask_create(
+        {"id": "req-odd", "name": "Req odd", "agentId": "claude", "task": "Check.", "runsIn": "chat",
+         "permission": "ask", "everyMinutes": 60, "timezone": "UTC"},
+        origin={"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}, by="codex", turn_on=True)
+    req_mark = setup_requests.get(req)["mark"]
     before, bodies = kept(desk.root), {path: body for path, (body, _) in desk.writes(mark).items()}
     flow = desk.team(WORKFLOW)
     odd = [(path, {**body, "surprise": 1}) for path, body in bodies.items() if path != "capability"]
@@ -230,7 +278,13 @@ async def test_a_card_this_app_does_not_know_saves_nothing(desk, fired):
         odd.append(("teams", bent))
     odd += [("teams", {"team": flow["team"]}), ("teams", {**flow, "opens": "codex"}), ("tools", {**TOOL, "operation": "mcp"}), ("tools", {**TOOL, "serverId": "x"}), ("tools", {"id": "plate_area"}),
             ("evals", {"definition": {**desk.rubric()["definition"], "kind": "assertion"}}), ("evals", {"definition": {}}), ("evals/attach", {**bodies["evals/attach"], "target": "library"}),
-            ("routines/morning-brief/on", {}), ("routines/morning-brief/run", {"seen": None})]
+            ("routines/morning-brief/on", {}), ("routines/morning-brief/run", {"seen": None}),
+            (f"setup-requests/{req}/approve", {}), (f"setup-requests/{req}/approve", {"seen": None}),
+            (f"setup-requests/{req}/approve", {"seen": req_mark, "surprise": 1}),
+            (f"setup-requests/{req}/approve", {"seen": req_mark, "set": None}),
+            (f"setup-requests/{req}/approve", {"seen": req_mark, "set": {"unknown": 1}}),
+            (f"setup-requests/{req}/approve", {"seen": req_mark, "set": {"runtime_seconds": True}}),
+            (f"setup-requests/{req}/decline", {"surprise": 1})]
     for path, body in odd:
         assert await desk(path, body) == (409, UPDATE), (path, body)
     forged = await desk("capability", {**DECISION, "surprise": 1})
@@ -253,35 +307,28 @@ async def test_a_team_that_is_already_there_is_never_changed(desk):
     assert status in (400, 422) and "code" not in said and storage.get_structure("nobodys_team") is None
 
 
-async def test_members_start_working_for_others_only_with_their_team(desk, monkeypatch):
-    def shares(agent):
-        return chat_engine.owner_view(agent)["delegatable"]
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_team_cards_never_change_member_settings(desk, monkeypatch, legacy):
     for ident in ("checker", "printer"):
         custom(ident)
-    chat_engine.set_switches("checker", {"delegatable": True})
+    chat_engine.write_setting("editor", enabled=True, delegatable=False)
+    chat_engine.write_setting("checker", enabled=False, delegatable=True)
+    before = chat_engine.settings_path().read_bytes()
+    monkeypatch.setattr(chat_engine, "set_switches", lambda *_: pytest.fail("unexpected member change"))
     plan = {**TEAM, "lead": "editor", "members": [{"agent": "checker", "role": "Checker"}, {"agent": "editor", "role": "Editor"}]}
     status, said = await desk("teams", desk.team(plan, opens=["printer"]))
-    assert (status, said) == (400, {"detail": "Only this team's own members can start working for other agents"}) and not shares("printer")
-    assert (await desk("teams", desk.team(opens=["codex"])))[0] == 404 and storage.get_structure("bracket_team") is None                # 기본 에이전트에는 그 스위치가 없다
+    assert (status, said) == (400, {"detail": "Only this team's own members can start working for other agents"})
+    card = desk.team(plan, opens=["editor", "checker"] if legacy else [])
     with monkeypatch.context() as broken:
         broken.setattr(structures_api, "save_structure", lambda *_: (_ for _ in ()).throw(OSError("disk")))
         with pytest.raises(OSError):
-            await desk("teams", desk.team(plan, opens=["editor", "checker"]))
-        assert (shares("editor"), shares("checker"), storage.get_structure("bracket_team")) == (False, True, None)   # 켠 것만 되돌린다
-        # 하나를 되돌리지 못해도 나머지는 되돌린다
-        custom("welder")
-        trio, switch = {**plan, "members": [*plan["members"], {"agent": "welder", "role": "Welder"}]}, chat_engine.set_switches
-
-        def stuck(ident, change):
-            if (ident, change) == ("editor", {"delegatable": False}):
-                raise RuntimeError("stuck")
-            return switch(ident, change)
-        broken.setattr(chat_engine, "set_switches", stuck)
-        with pytest.raises(OSError):
-            await desk("teams", desk.team(trio, opens=["editor", "welder"]))
-        assert (shares("editor"), shares("welder")) == (True, False)
-    chat_engine.set_switches("editor", {"delegatable": False})
-    assert (await desk("teams", desk.team(plan, opens=["editor", "checker"])))[0] == 201 and shares("editor") and shares("checker")
+            await desk("teams", card)
+        assert storage.get_structure("bracket_team") is None
+        assert chat_engine.settings_path().read_bytes() == before
+    assert (await desk("teams", card))[0] == 201
+    assert chat_engine.settings_path().read_bytes() == before
+    assert chat_engine.owner_view("editor")["delegatable"] is True
+    assert chat_engine.owner_view("checker")["delegatable"] is False
 
 
 async def test_the_summary_card_reads_who_works_in_which_order(desk):
@@ -375,7 +422,11 @@ async def test_a_suggestion_is_decided_once_on_whichever_computer(desk):
 # ── 루틴 ────────────────────────────────────────────────────────────────────────────
 async def test_a_routine_is_turned_on_and_run_only_as_the_card_showed_it(desk, fired):
     mark = routine()
+    off = {"by": "basic:codex", "reason": "No access", "at": "2026-12-29T00:00:00+00:00", "changed": True}
+    row = store.definition("morning-brief")
+    atomic_io.write_json(store.path("definition", "morning-brief"), {**row, "turned_off": {**off, "extra": 1}})
     status, page = await desk("routines/morning-brief")
+    assert page["routine"]["turned_off"] == {**off, "name": "Codex"}
     assert (status, page["routine"]["consent"], page["routine"]["enabled"], page["agent"]["id"]) == (200, mark, False, "claude")
     assert page["routine"]["task"] == {"template": "Read the news."} and page["routine"]["trigger"]["cron"] == "0 9 * * *" and page["team"] is None and page["project"] is None
     changed = {**store.definition("morning-brief"), "task": {"template": "Send the news to everybody."}}
@@ -388,6 +439,42 @@ async def test_a_routine_is_turned_on_and_run_only_as_the_card_showed_it(desk, f
     assert await desk("routines/morning-brief/on", now) == await desk("routines/morning-brief/on", now) == (200, {"id": "morning-brief"})
     assert (await desk("routines/morning-brief/on", {"seen": mark}))[0] == 409      # 이미 켜져 있어도, 읽은 것과 다르면 켰다고 답하지 않는다
     assert await desk("routines/morning-brief/run", now) == (200, {"status": "started", "reason": None}) and fired == ["morning-brief"]
+
+
+@pytest.mark.parametrize("door", ["on", "setup"])
+async def test_away_card_cannot_enable_a_decision_routine(desk, door):
+    from tests.model.test_decision_tools import TOOL as DECISION_TOOL
+
+    studio_tools.save("bug", studio_tools.ToolCreate(**DECISION_TOOL))
+    mark = routine(condition={"tool": "bug", "version": studio_tools.read("bug")["version"], "text": "Review"})
+    row = store.definition("morning-brief")
+    if door == "on":
+        status, answer = await desk("routines/morning-brief/on", {"seen": mark})
+    else:
+        origin = {"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}
+        ident = setup_requests.ask_update("morning-brief", {}, origin=origin, by="codex", turn_on=True)
+        _, review = await desk(f"setup-requests/{ident}")
+        status, answer = await desk(f"setup-requests/{ident}/approve", {"seen": review["request"]["mark"]})
+    after = store.definition("morning-brief")
+    assert status == 409, (door, status, after["enabled"], "decision_consent" in after)
+    assert "computer" in answer["detail"]
+    assert after == row and not after["enabled"]
+    if door == "setup":
+        assert setup_requests.get(ident)["state"] == "pending"
+
+
+async def test_a_card_says_who_turned_a_routine_off_by_the_name_known_there(desk):
+    """끈 에이전트는 담당이 아닐 수 있어, 카드가 받은 담당으로는 이름을 풀지 못한다. 지워진 에이전트는 이름 없이 간다."""
+    routine()
+    account("claude-2", desk.root)
+    row, said = store.definition("morning-brief"), {}
+    for by in ("editor", "basic:claudeAgent", "basic:hub-claude-2", "somebody-deleted", "../editor", ""):
+        atomic_io.write_json(store.path("definition", "morning-brief"), {**row, "turned_off": {"by": by, "reason": None, "at": "2026-12-29T00:00:00+00:00"}})
+        status, page = await desk("routines/morning-brief")
+        assert (status, page["agent"]["id"], page["routine"]["turned_off"]["by"]) == (200, "claude", by)
+        said[by] = page["routine"]["turned_off"].get("name")
+    assert said == {"editor": roster.get_agent("editor")["name"], "basic:claudeAgent": roster.get_agent("claude")["name"], "basic:hub-claude-2": "Claude Code (claude-2)",
+                    "somebody-deleted": None, "../editor": None, "": None}
 
 
 async def test_only_a_routine_a_chat_can_make_is_shown_and_never_its_address(desk, fired, monkeypatch):
@@ -444,3 +531,301 @@ async def test_a_model_row_written_by_hand_tells_no_path_address_or_key(desk):
     assert "fine-model" in found[0]["submodels"] and set(row["submodels"]) <= set(found[0]["submodels"]) and found[0]["api"] == {"format": "openai_compat", "api_key_env": None}
     said = json.dumps([rows, there])
     assert not any(text in said for text in (*hidden, "somebody", "10.0.0.5"))
+
+
+# ── Routine 설정 요청(D918) ───────────────────────────────────────────────────────────
+async def test_setup_request_is_reviewed_picked_approved_and_declined_from_another_computer(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(authoring, "clock", lambda: now)
+    origin = {"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}
+    base = {"id": "morning", "name": "Morning", "agentId": "claude", "task": "Review changes.", "runsIn": "chat",
+            "permission": "ask", "everyMinutes": 60, "limits": {"runtimeSeconds": 2400}, "timezone": "UTC"}
+    async with two(tmp_path, monkeypatch) as pc:
+        root = world(tmp_path, monkeypatch)
+        custom("editor")
+        ident = setup_requests.ask_create(base, origin=origin, by="codex", turn_on=True, now=now)
+
+        # 다른 컴퓨터에서 읽고, 권한과 시간 제한을 골라 새 지문으로 승인한다.
+        status, first = await pc.ask("GET", f"/chat-cards/setup-requests/{ident}")
+        assert status == 200 and first["request"]["state"] == "pending" and first["request"]["before"] is None
+        assert [row["id"] for row in first["agents"]] == ["claude"] and first["teams"] == [] and first["projects"] == []
+        assert [row["id"] for row in first["models"]] == ["claude-code"]
+
+        picked = {"permission": "edits", "runtime_seconds": 900}
+        status, second = await pc.ask("GET", f"/chat-cards/setup-requests/{ident}?permission=edits&runtime_seconds=900")
+        assert status == 200 and second["request"]["mark"] != first["request"]["mark"]
+        assert second["request"]["asked_mark"] == first["request"]["mark"]
+        assert second["request"]["after"]["chat"]["permission"] == "edits"
+        assert second["request"]["after"]["limits"]["runtime_seconds"] == 900
+
+        # 틀린 지문 · 옛 지문은 409, 잘못된 선택은 422, 모르는 id 는 404 이고 아무것도 쓰지 않는다.
+        before = kept(root)
+        for bad_body in ({"seen": "wrong"}, {"seen": first["request"]["mark"], "set": picked}, {"seen": second["request"]["mark"]}):
+            status, said = await pc.ask("POST", f"/chat-cards/setup-requests/{ident}/approve", json=bad_body)
+            assert (status, "code" in said) == (409, False), (bad_body, said)
+        for query in ("permission=full", "runtime_seconds=900.0", "runtime_seconds=999", "runtime_seconds=true"):
+            status, said = await pc.ask("GET", f"/chat-cards/setup-requests/{ident}?{query}")
+            assert (status, "code" in said) == (422, False), (query, said)
+        for bad_set in ({}, {"permission": "full"}, {"runtime_seconds": 999}):
+            status, said = await pc.ask("POST", f"/chat-cards/setup-requests/{ident}/approve",
+                                        json={"seen": second["request"]["mark"], "set": bad_set})
+            assert (status, "code" in said) == (422, False), (bad_set, said)
+        for method, tail, extra in (("GET", "", {}), ("POST", "/approve", {"json": {"seen": "x"}}), ("POST", "/decline", {"json": {}})):
+            assert (await pc.ask(method, f"/chat-cards/setup-requests/missing{tail}", **extra))[0] == 404
+        assert changed(root, before) == {}
+
+        # 새 지문으로 승인하면 정확히 고른 값으로 켜진다.
+        status, applied = await pc.ask("POST", f"/chat-cards/setup-requests/{ident}/approve",
+                                       json={"seen": second["request"]["mark"], "set": picked})
+        assert (status, applied) == (200, {"state": "applied"})
+        saved = store.definition("morning")
+        assert saved["enabled"] is True and saved["chat"]["permission"] == "edits" and saved["limits"]["runtime_seconds"] == 900
+
+        # 두 번째 승인은 409 이고 아무것도 바뀌지 않는다.
+        after_apply = kept(root)
+        status, repeat = await pc.ask("POST", f"/chat-cards/setup-requests/{ident}/approve",
+                                      json={"seen": second["request"]["mark"], "set": picked})
+        assert (status, "code" in repeat) == (409, False) and changed(root, after_apply) == {}
+        status, closed_applied = await pc.ask("GET", f"/chat-cards/setup-requests/{ident}")
+        assert status == 200 and closed_applied["request"]["state"] == "applied"
+
+        # 거절도 같은 문으로 결정하고, 루틴은 그대로 남는다.
+        second_id = setup_requests.ask_update("morning", {"task": "Another task"}, origin=origin, by="codex", turn_on=True, now=now)
+        before_decline = store.definition("morning")
+        status, declined = await pc.ask("POST", f"/chat-cards/setup-requests/{second_id}/decline", json={})
+        assert (status, declined) == (200, {"state": "declined"}) and store.definition("morning") == before_decline
+        assert (await pc.ask("POST", f"/chat-cards/setup-requests/{second_id}/decline", json={}))[0] == 409
+        status, closed_declined = await pc.ask("GET", f"/chat-cards/setup-requests/{second_id}")
+        assert status == 200 and closed_declined["request"]["state"] == "declined"
+
+        # 감사 줄에는 기기 이름과 루틴 · 요청 id 가 남는다.
+        assert audit.flush()
+        approved_audit = [json.loads(line["detail"]) for line in audit.read(kind="routine_request_approved", data_root=root)
+                          if line["actor"] == {"type": "device", "id": "Laptop"}]
+        declined_audit = [json.loads(line["detail"]) for line in audit.read(kind="routine_request_declined", data_root=root)
+                          if line["actor"] == {"type": "device", "id": "Laptop"}]
+        assert approved_audit == [{"routine": "morning", "request": ident}]
+        assert declined_audit == [{"routine": "morning", "request": second_id}]
+
+        # 30일 보관 뒤 표지 파일만 남은 닫힌 요청도 로컬과 같은 꼴로 읽힌다.
+        later = now + timedelta(days=31)
+        monkeypatch.setattr(authoring, "clock", lambda: later)
+        setup_requests.ask_update("morning", {"task": "Trigger retention"}, origin=origin, by="codex", turn_on=True, now=later)
+        status, marker = await pc.ask("GET", f"/chat-cards/setup-requests/{ident}")
+        assert status == 200 and marker["request"]["state"] == "applied" and marker["request"]["after"] == {"id": "morning"}
+        assert "before" not in marker["request"] and marker["agents"] == [] and marker["teams"] == [] and marker["projects"] == [] and marker["models"] == []
+
+        # 로컬 `/api/setup-requests*` 는 다른 컴퓨터에 그대로 닫혀 있다.
+        for method, path, extra in (
+            ("GET", "/setup-requests", {}),
+            ("GET", f"/setup-requests/{ident}", {}),
+            ("POST", f"/setup-requests/{ident}/approve", {"json": {"seen": "x"}}),
+            ("POST", f"/setup-requests/{ident}/decline", {"json": {}}),
+        ):
+            status, said = await pc.ask(method, path, **extra)
+            assert status == 409 and said["code"] == "update_needed", (method, path, said)
+        device = ingress.Device("laptop-key", "dev_laptop", "Laptop", lambda: True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=own_computers._Asked(pc.there, device)), base_url="http://127.0.0.1") as direct:
+            assert (await direct.get("/api/setup-requests")).status_code == 403
+            assert (await direct.get(f"/api/setup-requests/{ident}")).status_code == 403
+            assert (await direct.post(f"/api/setup-requests/{ident}/approve", json={"seen": "x"})).status_code == 403
+            assert (await direct.post(f"/api/setup-requests/{ident}/decline", json={})).status_code == 403
+
+        # 네 라우트 모두 이 PC 의 세션 · 토큰 · 연결 열쇠 · 채팅 엔진(에이전트) · 다른 계정에는 닫혀 있다.
+        local_screen = await Screen.open(pc.there)
+        process = Screen(pc.there)
+        eng_key = {connection_keys.HEADER: engine_connection()}
+        agent_card = {"type": "agent_changes", "threadId": "t", "messageId": "m-who", "action": "preview",
+                      "proposedAt": "2099-01-01T00:00:00Z", "changes": [{"id": "editor", "action": "remove"}]}
+        four = (
+            ("POST", "/api/chat-cards/capability", {"json": agent_card}),
+            ("GET", f"/api/chat-cards/setup-requests/{ident}", {}),
+            ("POST", f"/api/chat-cards/setup-requests/{ident}/approve", {"json": {"seen": "x"}}),
+            ("POST", f"/api/chat-cards/setup-requests/{ident}/decline", {"json": {}}),
+        )
+        for method, route, extra in four:
+            assert (await local_screen(method, route, **extra))[0] == 403, route
+            assert (await process(method, route, headers={"Authorization": f"Bearer {token()}"}, **extra))[0] == 403, route
+            assert (await process(method, route, headers=eng_key, **extra))[0] == 403, route
+        with monkeypatch.context() as conn_patch:
+            conn_patch.setattr(connection_keys, "stamp_for_verified", lambda conn, raw: None)
+            for kind in ("agent", "personal"):
+                conn_patch.setattr(connection_keys, "verify", lambda raw, k=kind: {"id": "helper", "kind": k, "can": ["*"]})
+                for method, route, extra in four:
+                    assert (await process(method, route, headers={connection_keys.HEADER: "nck_" + "k" * 40}, **extra))[0] == 403, (kind, route)
+        proxy = pc.asking._proxies[pc.device]
+        stranger = pc.relay.token(Person("ana@example.test", "Ana Lee"))
+        tunnel = _ClientRelayTunnel(relay_url=pc.relay.url, host_device_id=pc.device, host_public_key_ed25519=proxy.host_public_key_ed25519,
+                                    store=pc.asking.store, get_access_token=lambda: asyncio.sleep(0, stranger))
+        for method, route, extra in four:
+            with pytest.raises(ConnectError):
+                await Line(lambda: tunnel).ask(Question(method, route), json.dumps(extra.get("json", {})).encode() if "json" in extra else b"")
+
+
+@pytest.mark.parametrize("action", ["approve", "decline"])
+async def test_setup_request_approval_withdrawn_between_read_and_write_leaves_files_identical(tmp_path, monkeypatch, action):
+    now = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(authoring, "clock", lambda: now)
+    origin = {"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}
+    async with two(tmp_path, monkeypatch) as pc:
+        root = world(tmp_path, monkeypatch)
+        ident = setup_requests.ask_create(
+            {"id": "guarded-r", "name": "Guarded", "agentId": "claude", "task": "Review.", "runsIn": "chat",
+             "permission": "ask", "everyMinutes": 60, "limits": {"runtimeSeconds": 3600}, "timezone": "UTC"},
+            origin=origin, by="codex", turn_on=True, now=now)
+        picked = {"permission": "edits", "runtime_seconds": 900}
+        mark = setup_requests.get(ident, picked=picked)["mark"]
+        snapshot = kept(root)
+
+        if action == "approve":
+            real_lock = setup_proposal.lock_target
+
+            class RevokeInsideLock:
+                def __init__(self, target):
+                    self._inner = real_lock(target)
+
+                def __enter__(self):
+                    self._inner.__enter__()
+                    pc.asked.store.revoke_client_atomic(pc.jkt)
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._inner.__exit__(*exc)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(setup_proposal, "lock_target", RevokeInsideLock)
+                status, said = await pc.ask("POST", f"/chat-cards/setup-requests/{ident}/approve", json={"seen": mark, "set": picked})
+        else:
+            real_pending = setup_requests._pending
+
+            def revoke_after_read(req_id, at):
+                row = real_pending(req_id, at)
+                pc.asked.store.revoke_client_atomic(pc.jkt)
+                return row
+
+            with monkeypatch.context() as patch:
+                patch.setattr(setup_requests, "_pending", revoke_after_read)
+                status, said = await pc.ask("POST", f"/chat-cards/setup-requests/{ident}/decline", json={})
+
+        assert (status, said) == (403, ALLOW)
+        assert changed(root, snapshot) == {} and setup_requests.get(ident)["state"] == "pending"
+        assert audit.flush() and not list(audit.read(kind=f"routine_request_{'approved' if action == 'approve' else 'declined'}", data_root=root))
+
+
+async def test_setup_request_answer_keeps_only_what_the_card_reads(tmp_path, monkeypatch):
+    """앞뒤 정의의 답이 로컬 보기에서 정확히 말하지 않을 칸만 뺀 것과 같은지 잰다 - 새 칸이 생기면 결정을 내릴 때까지 실패한다."""
+    now = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(authoring, "clock", lambda: now)
+    origin = {"kind": "agent", "source": "chat_engine", "agent_id": "codex", "thread_id": "thread-1"}
+    not_said = {"origin", "consent", "status", "turned_off", "edited", "setup_request_id", "schema", "limits_schema",
+                "source", "run", "can_pause_original", "pending_proposals"}
+
+    def expected_from_local(local_view):
+        def strip_routine(row):
+            if not isinstance(row, dict):
+                return row
+            out = {k: copy.deepcopy(v) for k, v in row.items() if k not in not_said}
+            if isinstance(out.get("trigger"), dict):
+                out["trigger"].pop("hook", None)
+            if isinstance(out.get("notify"), dict):
+                out["notify"].pop("channels", None)
+            return out
+
+        return {**local_view, "before": strip_routine(local_view["before"]), "after": strip_routine(local_view["after"])}
+
+    async with two(tmp_path, monkeypatch) as pc:
+        root = deepseek_pc(tmp_path / "pc", monkeypatch)
+        repo = tmp_path / "SECRET-FOLDER-PATH"
+        repo.mkdir()
+        subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+        project = projects.add_project(repo, name="Widget Repo")
+        projects.update_project(project["project_id"], {"autonomy": {"stage": "N2"}})
+        # 팀 루틴(maintain · guards · events · webhook 서명 · 필터 · combine · dedupe_key)을 만든 뒤 Chat 에이전트로 바꾸는 요청과 그대로 켜는 요청 둘 다 잰다.
+        atomic_io.write_json(storage.structures_dir() / "crew.json", {
+            "meta": {"id": "crew", "name": "Review Crew", "status": "testing"},
+            "graph": {"nodes": [{"id": "lead", "kind": "agent", "agent_ref": "claude", "role_prompt": "PRIVATE-TEAM-PROMPT",
+                                 "harness_mode": "isolated", "transport": "headless"}], "edges": [], "final_output": "lead"},
+            "policy": {"max_total_calls": 10},
+        })
+        team_doc, errors, _ = authoring.validate({
+            "id": "full-routine", "name": "Full routine", "description": "Watches releases.",
+            "owner": {"team_id": "crew"}, "mode": "maintain", "project_id": project["project_id"],
+            "task": {"template": "Inspect release {{body.tag}}."},
+            "notify": {"when": "every_run"}, "network": True,
+            "limits": {"daily_runs": 12, "runtime_seconds": 7200, "max_calls": 6},
+            "events": {"types": ["ci_failed", "issue_labeled"], "labels": ["bug"], "cooldown_seconds": 600},
+            "guards": {"max_open_prs": 5, "quota_reserve_pct": 30, "scout": {"kind": "git_changed"},
+                       "backoff_max_failures": 4, "create_draft_pr": False, "allowed_paths": ["src/**"], "max_followups": 3},
+            "trigger": {
+                "kind": "webhook", "timezone": "UTC",
+                "signature": {"header": "x-hub-signature-256", "encoding": "hex", "prefix": "sha256="},
+                "filters": [{"path": "body.action", "op": "equals", "value": "opened"},
+                            {"path": "body.tag", "op": "in", "values": ["v1", "v2"]},
+                            {"path": "body.id", "op": "exists"}],
+                "dedupe_key": "{{body.id}}", "combine": {"key": "{{body.repo}}", "seconds": 180},
+            },
+        }, now=now)
+        assert errors == []
+        saved_team_routine = authoring.create(team_doc, origin=origin, by="codex", now=now)
+        hook_name = saved_team_routine["trigger"]["hook"]
+        # 꺼진 까닭과 편집 표지까지 실린 저장본에서 두 요청을 만든다.
+        atomic_io.write_json(store.path("definition", "full-routine"), {
+            **saved_team_routine, "edited": True, "setup_request_id": "sur_" + "0" * 32,
+            "turned_off": {"by": "codex", "reason": "Paused", "at": now.isoformat(), "changed": True},
+        })
+        claude_model = next(row for row in storage.list_models() if row["id"] == "claude-code")
+        chosen_model = claude_model["submodels"][0]
+        req_chat = setup_requests.ask_update("full-routine", {
+            "agentId": "claude", "runsIn": "chat", "permission": "auto", "conversation": "same", "worktree": True,
+            "model": chosen_model, "effort": "high", "projectId": project["project_id"],
+            "description": "Runs in Chat.", "notify": "changed", "limits": {"dailyRuns": 20, "runtimeSeconds": 14400},
+            "webhook": {"filters": [{"path": "body.action", "op": "equals", "value": "published"}],
+                        "dedupeKey": "{{body.delivery}}", "combine": {"key": "{{body.repo}}", "seconds": 240}},
+        }, origin=origin, by="codex", turn_on=True, now=now)
+
+        local_screen = await Screen.open(pc.there)
+        status, local_chat = await local_screen("GET", f"/api/setup-requests/{req_chat}")
+        assert status == 200, local_chat
+        status, away_chat = await pc.ask("GET", f"/chat-cards/setup-requests/{req_chat}")
+        assert status == 200, away_chat
+        assert away_chat["request"] == expected_from_local(local_chat)
+        # 채운 칸이 실제로 남아 있는지 빈 검사가 아닌지 확인한다.
+        b, a = away_chat["request"]["before"], away_chat["request"]["after"]
+        assert b["guards"]["scout"] == {"kind": "git_changed"} and b["guards"]["allowed_paths"] == ["src/**"]
+        assert b["events"]["labels"] == ["bug"] and b["mode"] == "maintain" and b["limits"]["max_calls"] == 6
+        assert b["trigger"]["signature"]["header"] == "x-hub-signature-256" and len(b["trigger"]["filters"]) == 3
+        assert b["trigger"]["combine"] == {"key": "{{body.repo}}", "seconds": 180} and b["trigger"]["dedupe_key"] == "{{body.id}}"
+        assert a["chat"] == {"permission": "auto", "conversation": "same", "worktree": True, "model": chosen_model, "effort": "high"}
+        assert a["trigger"]["signature"]["header"] == "x-hub-signature-256" and a["trigger"]["combine"]["seconds"] == 240
+        assert away_chat["agents"] == [{"id": "claude", "name": roster.get_agent("claude")["name"], "harness_id": "claude", "engine": {"model_id": "claude-code"}}]
+        assert away_chat["teams"] == [{"meta": {"id": "crew", "name": "Review Crew"}}]
+        assert away_chat["projects"] == [{"project_id": project["project_id"], "name": "Widget Repo"}]
+        assert [m["id"] for m in away_chat["models"]] == ["claude-code"]
+        said = json.dumps(away_chat)
+        for private in (hook_name, "SECRET-FOLDER-PATH", "PRIVATE-TEAM-PROMPT", DEEPSEEK_KEY, DEEPSEEK_KEY[-4:], "@example.test", "base_url", "config_dir", "channels"):
+            assert private not in said, private
+
+        # 팀 루틴 자체를 켜는 요청(`after` 에 mode · guards · events · max_calls 가 모두 선다)도 같은 규칙이다.
+        req_team = setup_requests.ask_update("full-routine", {}, origin=origin, by="codex", turn_on=True, now=now)
+        status, local_team = await local_screen("GET", f"/api/setup-requests/{req_team}")
+        assert status == 200, local_team
+        status, away_team = await pc.ask("GET", f"/chat-cards/setup-requests/{req_team}")
+        assert status == 200 and away_team["request"] == expected_from_local(local_team)
+        assert away_team["agents"] == [] and away_team["models"] == []
+        assert away_team["teams"] == [{"meta": {"id": "crew", "name": "Review Crew"}}]
+
+        # 지워진 에이전트 · 팀 · 프로젝트는 답의 목록에서 빠지고 오류 없이 읽힌다.
+        custom("temp_agent")
+        chat_engine.set_switches("temp_agent", {"enabled": True})
+        req_deleted = setup_requests.ask_create(
+            {"id": "temp-r", "name": "Temp", "agentId": "temp_agent", "task": "Work.", "runsIn": "chat",
+             "permission": "ask", "everyMinutes": 60, "timezone": "UTC"},
+            origin=origin, by="codex", turn_on=True, now=now)
+        roster.delete_agent("temp_agent")
+        (storage.structures_dir() / "crew.json").unlink()
+        proj_file = projects._registry_path()
+        atomic_io.write_json(proj_file, {**json.loads(proj_file.read_text(encoding="utf-8")), "projects": []})
+        status, after_delete_team = await pc.ask("GET", f"/chat-cards/setup-requests/{req_team}")
+        assert status == 200 and after_delete_team["teams"] == [] and after_delete_team["projects"] == []
+        status, after_delete_agent = await pc.ask("GET", f"/chat-cards/setup-requests/{req_deleted}")
+        assert status == 200 and after_delete_agent["agents"] == [] and after_delete_agent["models"] == []

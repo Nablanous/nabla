@@ -123,8 +123,11 @@ async def test_removed_client_cannot_resume_into_the_computer_that_removed_it(tm
         await pc.asked.stop()
         await pc.asked.start()
         assert await pc.asked.host_runner.wait_connected(timeout=8.0)
-        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (403, "approval_denied")
+        # D924: 지운 컴퓨터의 승인이 거두어져 자동 재연결은 터널 단계에서 거절되고, 수동 Connect 도 새 승인을 받는다.
+        assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (403, "client_not_approved")
         assert not pc.asked.list_approvals()["approvals"]
+        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 202
+        pc.asked.approve_request(pc.asked.list_approvals()["approvals"][0]["approval_id"])
         assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
         assert (await pc.asking.connect_device(pc.device, approved_only=True))[0] == 200
 
@@ -151,7 +154,8 @@ async def test_failed_delete_blocks_both_directions_before_the_relay(tmp_path, m
                 saved = reopened.get_saved_device(pc.device)
                 assert saved == {**before, "auto_connect": False}
                 assert not reopened.can_auto_connect(pc.device, None, pc.who.user_id)
-                assert not reopened.get_approved_client(peer_key)["owner_user_id"]
+                # D924: 릴레이를 부르기 전에 반대 방향 승인을 거둔다.
+                assert reopened.get_approved_client(peer_key) is None
 
         async def stopping():
             await stop()
@@ -161,7 +165,7 @@ async def test_failed_delete_blocks_both_directions_before_the_relay(tmp_path, m
         async def failing(client, url, **kwargs):
             read_block()
             observed.append("delete")
-            assert await refused(pc.asked.connect_device(laptop, approved_only=True)) == (403, "approval_denied")
+            assert await refused(pc.asked.connect_device(laptop, approved_only=True)) == (403, "client_not_approved")
             if failure == "offline":
                 raise httpx.ConnectError("offline")
             if failure == "lost_reply":
@@ -185,7 +189,7 @@ async def test_failed_delete_blocks_both_directions_before_the_relay(tmp_path, m
         assert await pc.asking.host_runner.wait_connected(timeout=8.0)
         assert pc.device not in pc.asking._proxies
         assert await refused(pc.asking.connect_device(pc.device, approved_only=True)) == (409, "device_disconnected")
-        assert await refused(pc.asked.connect_device(laptop, approved_only=True)) == (403, "approval_denied")
+        assert await refused(pc.asked.connect_device(laptop, approved_only=True)) == (403, "client_not_approved")
         if failure == "offline":
             assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
             assert await _auto_connect(pc.asking, pc.device) is True
@@ -206,7 +210,8 @@ async def test_signed_out_delete_removes_locally_and_waits_for_connect(tmp_path,
             m.setattr(pc.asking, "_relay_client", lambda: pytest.fail("Unexpected relay request"))
             assert (await pc.asking.delete_device(pc.device))["ok"]
         assert pc.asking.store.get_saved_device(pc.device) is None
-        assert not pc.asking.store.get_approved_client(peer_key)["owner_user_id"]
+        # D924: 로그아웃 상태에서 지워도 이 컴퓨터에 남아 있던 상대 승인을 거둔다.
+        assert pc.asking.store.get_approved_client(peer_key) is None
         await pc.asking.stop()
         pc.relay.sign_in(pc.asking, pc.who)
         await pc.asking.start()
@@ -342,7 +347,8 @@ async def test_organizations_follow_the_current_remote_access_account(tmp_path, 
                     m.setattr(httpx.AsyncClient, "delete", offline)
                     laptop = pc.asking.store.get_or_create_device_key()[2]
                     assert await refused(pc.asked.delete_device(laptop)) == (502, "relay_unreachable")
-                assert host._sessions
+                # D924: 릴레이가 닿지 않아도 지운 기기의 승인과 열린 세션은 먼저 닫는다.
+                assert not host._sessions
         else:
             if change == "upgrade":
                 await _start_after_078(pc, pc.who)
@@ -350,8 +356,13 @@ async def test_organizations_follow_the_current_remote_access_account(tmp_path, 
                 await _move_both(pc, Person("ana@example.test"))
             assert (await pc.asking.connect_device(pc.device, requested_role="peer", manual_connect=True))[0] == 200
         status, body = await pc.ask("GET", "/organizations")
-        assert (status, body.get("code"), device.let_in(), len(echo.asked)) == (403, "remote_access_needed", False, 1)
-        assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
+        expected_code = "client_not_approved" if change in ("remove", "offline") else "remote_access_needed"
+        assert (status, body.get("code"), device.let_in(), len(echo.asked)) == (403, expected_code, False, 1)
+        if change in ("remove", "offline"):
+            # D924: 지운 뒤에는 승인을 다시 받아야 한다.
+            await connect(pc.asking, pc.asked)
+        else:
+            assert (await pc.asking.connect_device(pc.device, manual_connect=True))[0] == 200
         assert (await pc.ask("GET", "/organizations"))[0] == 200
         assert device.let_in()
 
@@ -1382,7 +1393,8 @@ async def test_only_a_person_at_a_window_can_ask(tmp_path, monkeypatch):
     assert (await Screen(app, Cookie=window.headers["Cookie"])("POST", url, json={}))[0] == 403
     for kind in ("agent", "personal"):
         monkeypatch.setattr(connection_keys, "verify", lambda raw: {"id": "helper", "kind": kind, "can": ["*"]})
-        for path in ("/api/agent-hub", "/api/computers/dev_x/api/agent-hub"):
+        for path in ("/api/agent-hub", "/api/computers/dev_x/api/agent-hub",
+                     "/api/agent-hub/agents/reviewer", "/api/computers/dev_x/api/agent-hub/agents/reviewer"):
             assert (await process("GET", path, headers=key))[0] == 403
     assert not asked
 
@@ -1429,11 +1441,15 @@ def _layers(app):
 ASKED_ONLY_ROUTES = [
     ("DELETE", "/api/provider-sign-ins/{attempt}"),
     ("GET", "/api/agent-hub"),
+    ("GET", "/api/agent-hub/agents/{agent_id}"),
     ("GET", "/api/chat-cards/models"),
     ("GET", "/api/chat-cards/providers"),
+    ("GET", "/api/chat-cards/routines"),
     ("GET", "/api/chat-cards/routines/{ident}"),
     ("GET", "/api/chat-cards/run"),
+    ("GET", "/api/chat-cards/setup-requests/{ident}"),
     ("GET", "/api/chat-cards/teams"),
+    ("GET", "/api/chat-cards/waiting"),
     ("GET", "/api/new-agents"),
     ("GET", "/api/new-agents/programs"),
     ("GET", "/api/provider-accounts"),
@@ -1442,11 +1458,14 @@ ASKED_ONLY_ROUTES = [
     ("POST", "/api/chat-cards/crew"),
     ("POST", "/api/chat-cards/evals"),
     ("POST", "/api/chat-cards/evals/attach"),
+    ("POST", "/api/chat-cards/routines/{ident}/off"),
     ("POST", "/api/chat-cards/routines/{ident}/on"),
     ("POST", "/api/chat-cards/routines/{ident}/run"),
     ("POST", "/api/chat-cards/run/resume"),
     ("POST", "/api/chat-cards/run/stop"),
     ("POST", "/api/chat-cards/run/use"),
+    ("POST", "/api/chat-cards/setup-requests/{ident}/approve"),
+    ("POST", "/api/chat-cards/setup-requests/{ident}/decline"),
     ("POST", "/api/chat-cards/swarm"),
     ("POST", "/api/chat-cards/teams"),
     ("POST", "/api/chat-cards/teams/check"),
@@ -1520,7 +1539,7 @@ async def test_the_routes_made_for_it_are_closed_to_this_computer_itself(tmp_pat
     assert_reviewed(made, ASKED_ONLY_ROUTES, "ASKED_ONLY_ROUTES in test_connect_own.py")
     assert_reviewed(other, OTHER_DEVICE_ROUTES, "OTHER_DEVICE_ROUTES in test_connect_own.py")
     for method, template in made:
-        path, body = template.replace("{attempt}", "a" * 20), {"json": {}} if method == "POST" else {}
+        path, body = template.replace("{attempt}", "a" * 20).replace("{agent_id}", "reviewer"), {"json": {}} if method == "POST" else {}
         assert (await window(method, path, **body))[0] == 403
         assert [(await process(method, path, headers=headers, **body))[0]
                 for headers in ({}, {"Authorization": f"Bearer {token()}"}, {"X-Nabla-Connection-Key": "nck_" + "k" * 40})] == [401, 403, 403]
@@ -1798,7 +1817,7 @@ async def test_sizes_answers_and_the_other_computers_401(tmp_path, monkeypatch):
 
 
 async def test_a_computer_that_says_nothing_is_waited_for_once(tmp_path, monkeypatch):
-    """인사에 대답이 없으면 그것을 기다리던 부탁이 함께 끝난다 - 차례로 기다리지 않는다."""
+    """인사에 대답이 없으면 그것을 기다리던 부탁이 함께 끝난다 - 차례로 기다리지 않는다. 본문 없는 GET 은 첫 인사와 함께 나가고, 본문 있는 POST 는 인사 뒤에만 나간다(D927)."""
     async with two(tmp_path, monkeypatch) as pc:
         hellos, answer = [], pc.asked.host_runner._answer_own_computer
 
@@ -1811,10 +1830,141 @@ async def test_a_computer_that_says_nothing_is_waited_for_once(tmp_path, monkeyp
         began = time.monotonic()
         said = await asyncio.gather(*(pc.ask("GET", "/provider-accounts") for _ in range(6)))
         assert {(status, body["code"]) for status, body in said} == {(504, "computer_slow")}
-        assert time.monotonic() - began < 3 and len(hellos) == 1 and hellos[0].is_hello
+        assert time.monotonic() - began < 3 and sum(q.is_hello for q in hellos) == 1
+        # 본문이 있는 POST 는 인사에 답이 오기 전에 절대 나가지 않는다(D883)
+        hellos.clear()
+        post_said = await asyncio.gather(*(pc.ask("POST", "/provider-sign-ins", json={"provider": "claude"}) for _ in range(3)))
+        assert {(status, body["code"]) for status, body in post_said} == {(504, "computer_slow")}
+        assert len(hellos) == 1 and hellos[0].is_hello
         # 그 앱이 돌아오면 다음 부탁이 다시 묻는다
         monkeypatch.setattr(pc.asked.host_runner, "_answer_own_computer", answer)
         assert (await pc.ask("GET", "/provider-accounts"))[0] == 200
+
+
+async def test_first_bodyless_get_pipelines_with_hello_in_one_round_trip(tmp_path, monkeypatch):
+    """본문 없는 첫 GET 은 인사와 같은 왕복(1 RTT)에 나가고, 본문이 있는 POST 는 인사 답 뒤(2 RTT)에 나간다(D927)."""
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asked.host_runner.own = Echo("echo")
+        real_answer = pc.asked.host_runner._answer_own_computer
+        hello_answered = False
+        arrivals: list[tuple[Question, bool]] = []
+        get_arrived = asyncio.Event()
+        wait_for_get = True
+
+        async def traced(sess, stream_id, hs):
+            nonlocal hello_answered
+            arrivals.append((hs.question, hello_answered))
+            if hs.question.path == "/api/echo" and hs.question.method == "GET":
+                get_arrived.set()
+            if hs.question.is_hello:
+                if wait_for_get:
+                    # 본문 없는 GET 이 인사 답 전에 도착해야만 인사가 풀린다(1 RTT 증명)
+                    await asyncio.wait_for(get_arrived.wait(), timeout=5.0)
+                await real_answer(sess, stream_id, hs)
+                hello_answered = True
+                return
+            await real_answer(sess, stream_id, hs)
+
+        monkeypatch.setattr(pc.asked.host_runner, "_answer_own_computer", traced)
+        # 1. 본문 없는 첫 GET: hello 답 전에 GET 이 도착한다(1 RTT)
+        assert (await pc.ask("GET", "/echo")) == (200, {"n": 1, "sent": 0})
+        assert len(arrivals) == 2
+        assert {q.path for q, after in arrivals if not after} == {"", "/api/echo"}
+
+        # 2. 새 연결에서 본문이 있는 첫 POST: hello 답 뒤(after=True)에만 도착한다(2 RTT)
+        arrivals.clear()
+        hello_answered = False
+        wait_for_get = False
+        await pc.asked.host_runner.revoke_client_sessions(pc.jkt)
+        assert (await pc.ask("POST", "/echo", json={"k": "v"})) == (200, {"n": 2, "sent": 9})
+        assert len(arrivals) == 2
+        assert arrivals[0][0].is_hello and arrivals[0][1] is False
+        assert arrivals[1][0].method == "POST" and arrivals[1][1] is True
+
+
+async def test_pipelined_get_against_old_host_refuses_with_409_and_sends_no_body(tmp_path, monkeypatch):
+    """옛 호스트(문 없음 · 해당 경로 모름)에 본문 없는 GET 을 보내면 409 update_needed 로 끝나고 본문은 나가지 않는다(D927)."""
+    async with two(tmp_path, monkeypatch, door=False) as pc:
+        wire, real = [], cp.encode_inner_frame
+        monkeypatch.setattr(cp, "encode_inner_frame", lambda stream, op, data: wire.append((op, bytes(data))) or real(stream, op, data))
+        assert await pc.ask("GET", "/echo") == (409, {
+            "code": "update_needed", "detail": "Update Nabla on that computer to do this from here"})
+        assert not any(op == cp.OP_HTTP_REQ_BODY and data for op, data in wire)
+
+        # 문은 있지만 해당 경로를 모르는 옛 판도 409 update_needed 이고, 두 번째 요청은 인사가 끝나 있어 아예 보내지 않는다
+        echo = pc.asked.host_runner.own = Echo("echo")
+        await pc.asked.host_runner.stop()
+        await pc.asked.host_runner.start()
+        assert await pc.asked.host_runner.wait_connected(timeout=8.0) is True
+        wire.clear()
+        assert (await pc.ask("GET", "/newer"))[0] == 409
+        assert not any(op == cp.OP_HTTP_REQ_BODY and data for op, data in wire)
+        assert echo.asked == []
+        wire.clear()
+        assert (await pc.ask("GET", "/newer"))[0] == 409
+        assert wire == []
+
+
+async def test_pipelined_get_recovers_when_connection_drops_mid_flight(tmp_path, monkeypatch):
+    """인사와 함께 보낸 첫 GET 이 답을 듣기 전에 연결이 끊겨도 한 번 다시 이어 정상 응답한다(D927)."""
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asked.host_runner.own = Echo("echo")
+        real_answer = pc.asked.host_runner._answer_own_computer
+        arrived = asyncio.Event()
+        first_sess: list[object] = []
+
+        async def hold_once(sess, stream_id, hs):
+            if not first_sess:
+                first_sess.append(sess)
+            if sess is first_sess[0]:
+                arrived.set()
+                await asyncio.Event().wait()
+            await real_answer(sess, stream_id, hs)
+
+        monkeypatch.setattr(pc.asked.host_runner, "_answer_own_computer", hold_once)
+        asking = asyncio.create_task(pc.ask("GET", "/echo"))
+        await asyncio.wait_for(arrived.wait(), timeout=5)
+        await pc.asked.host_runner.revoke_client_sessions(pc.jkt)
+        status, body = await asking
+        assert len(first_sess) == 1 and (status, body) == (200, {"n": 1, "sent": 0})
+
+
+async def test_two_concurrent_questions_share_one_hello_and_only_bodyless_gets_pipeline(tmp_path, monkeypatch):
+    """동시에 온 두 본문 없는 GET 은 인사 하나를 나누어 1 RTT 에 끝나고, 함께 온 POST 는 인사 뒤에만 나간다(D927)."""
+    async with two(tmp_path, monkeypatch) as pc:
+        pc.asked.host_runner.own = Echo("echo")
+        real_answer = pc.asked.host_runner._answer_own_computer
+        hello_answered = False
+        arrivals: list[tuple[Question, bool]] = []
+        seen_gets: set[str] = set()
+        both_gets = asyncio.Event()
+
+        async def traced(sess, stream_id, hs):
+            nonlocal hello_answered
+            arrivals.append((hs.question, hello_answered))
+            if hs.question.method == "GET" and hs.question.path in ("/api/echo/first", "/api/echo/second"):
+                seen_gets.add(hs.question.path)
+                if len(seen_gets) == 2:
+                    both_gets.set()
+            if hs.question.is_hello:
+                # 두 본문 없는 GET 이 인사 답 전에 모두 도착해야만 인사가 풀린다(1 RTT 증명)
+                await asyncio.wait_for(both_gets.wait(), timeout=5.0)
+                await real_answer(sess, stream_id, hs)
+                hello_answered = True
+                return
+            await real_answer(sess, stream_id, hs)
+
+        monkeypatch.setattr(pc.asked.host_runner, "_answer_own_computer", traced)
+        a, b, c = await asyncio.gather(
+            pc.ask("GET", "/echo/first"),
+            pc.ask("GET", "/echo/second"),
+            pc.ask("POST", "/echo/third", json={"x": 1}),
+        )
+        assert a[0] == 200 and b[0] == 200 and c[0] == 200
+        assert sum(q.is_hello for q, _ in arrivals) == 1
+        assert {q.path for q, after in arrivals if not after} == {"", "/api/echo/first", "/api/echo/second"}
+        post_arrivals = [after for q, after in arrivals if q.method == "POST"]
+        assert post_arrivals == [True]
 
 
 async def test_an_unreadable_frame_costs_only_the_computer_that_sent_it(tmp_path, monkeypatch):

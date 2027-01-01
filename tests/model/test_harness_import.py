@@ -37,7 +37,7 @@ EXPECTED_CLI_DOCS: dict[str, tuple[str | None, str]] = {
     "aider": ("aider", "https://aider.chat/docs/"),
     "amp": ("amp", "https://ampcode.com/news/towards-a-new-cli"),
     "ante": ("ante", "https://github.com/AntigmaLabs/ante"),
-    "antigravity": ("agy", "https://www.antigravity.google/docs/cli/install/"),
+    "antigravity": ("agy", "https://antigravity.google/docs/getting-started/#setup"),
     "aug": ("auggie", "https://docs.augmentcode.com/cli/overview"),
     "autohand": ("autohand", "https://github.com/autohandai/code-cli"),
     "claude": ("claude", "https://code.claude.com/docs/en/cli-reference"),
@@ -49,7 +49,7 @@ EXPECTED_CLI_DOCS: dict[str, tuple[str | None, str]] = {
     "continue": ("cn", "https://github.com/continuedev/continue/blob/main/extensions/cli/README.md"),
     "copilot": ("copilot", "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"),
     "crush": ("crush", "https://github.com/charmbracelet/crush"),
-    "cursor": ("cursor-agent", "https://cursor.com/docs/cli/installation"),
+    "cursor": ("cursor-agent", "https://docs.grok.com/build/whats-new"),
     "devin": ("devin", "https://docs.devin.ai/cli/cloud"),
     "droid": ("droid", "https://docs.factory.com/ide-integrations"),
     "dsh": ("dsh", "https://github.com/deepseek-ai/deepseek-harness"),
@@ -71,7 +71,7 @@ EXPECTED_CLI_DOCS: dict[str, tuple[str | None, str]] = {
     "prime-agent": ("prime-agent", "https://github.com/PrimeIntellect-ai/prime-agent"),
     "qwen-code": ("qwen", "https://qwenlm.github.io/qwen-code-docs/en/developers/development/deployment/"),
     "rovo": ("acli", "https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/"),
-    "trae": ("traecli", "https://docs.trae.cn/cli_get-started-with-trae-cli-2"),
+    "trae": ("traecli", "https://docs.trae.cn/cli_get-started-with-trae-cli"),
 }
 
 
@@ -134,7 +134,7 @@ def test_docs_url_matches_detect_and_launch_cli_for_every_entry():
     trae = by_id["trae"]
     assert trae["detect"] == "traecli"
     assert trae["launch"] == ["traecli"]
-    assert trae["docs_url"] == "https://docs.trae.cn/cli_get-started-with-trae-cli-2"
+    assert trae["docs_url"] == "https://docs.trae.cn/cli_get-started-with-trae-cli"
     assert "bytedance/trae-agent" not in trae["docs_url"]
 
 

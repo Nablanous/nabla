@@ -1123,6 +1123,8 @@ class TeamRunner(SwarmHost):
         self._resume_pending_esc_body: dict[str, set[str]] = {}
         self._spawn_expected: dict[str, int] = {}
         self._spawn_rerun_specs: dict[str, dict[int, list[tuple[dict[str, Any], str]]]] = {}
+        self.local_cli_decisions = False
+        self.decision_steps = dict((resume_from or {}).get("decision_steps") or {})
         self._baseline_evaluator_ids: frozenset[str] = frozenset(_vb.evaluator_node_ids(self.structure))
         if resume_from:
             self._init_resume(resume_from)
@@ -3402,6 +3404,23 @@ class TeamRunner(SwarmHost):
             return node
         return {**node, "_app_mcp": spec} if spec else node
 
+    def _decision_origin(self) -> bool:
+        """직접 시작한 실행이거나, 이 PC 에서 켠 채 같은 정의로 돌고 있는 Routine 의 회차인가."""
+        from backend.api_auth import local_decision_access
+
+        origin = getattr(self, "origin", None)
+        if not origin:
+            return local_decision_access.get() and getattr(self, "source", None) != "automation"
+        if getattr(self, "source", None) != "automation" or not origin.get("decision_consent"):
+            return False
+        from backend.automations import authoring, store
+
+        ident = origin["automation_id"]
+        row = store.definition(ident)
+        return (row.get("enabled") is True and row.get("network") is True and authoring.is_team_routine(row)
+                and row.get("decision_consent") == origin["decision_consent"] == authoring.consent_mark(row)
+                and store.state(ident).get("active") == self.run_id)
+
     async def _apply_model_tools(self, node: dict[str, Any], model_entry: dict[str, Any], session: Any) -> dict[str, Any]:
         """Studio 의 로컬 모델 도구와 코드로 만든 도구(D805)를 다리 하나로 얹는다(`mcp/model_bridge.py`). 이 PC 에서 글을 받아 답할 뿐이라 읽기 전용 노드도 받는다.
         API 에이전트는 이미 도구를 쓰는 노드가 아니면 그 에이전트에 붙인 도구만 받는다 - 도구를 모르는 모델에 실으면 호출이 통째로 실패한다."""
@@ -3415,8 +3434,10 @@ class TeamRunner(SwarmHost):
             from backend.mcp import model_bridge
 
             attached = api and not node.get("mcp")
+            decisions = (not self.memory_owner and not permissions.is_read_only(self._node_granted(node))
+                         and self._network_request(node)[0] is not False and await asyncio.to_thread(self._decision_origin))
             spec = await asyncio.to_thread(model_bridge.for_call, agent_id, attached_only=attached, chat_id=self.chat_session_id,
-                                           also=() if attached else node.get("_studio_tools") or ())
+                                           also=() if attached else node.get("_studio_tools") or (), allow_decisions=decisions)
         except Exception as exc:  # noqa: BLE001 - 도구 없이 그대로 보낸다
             log.warning("Studio tools skipped for node %s: %s", node.get("id"), type(exc).__name__)
             return node
@@ -5185,10 +5206,12 @@ class TeamRunner(SwarmHost):
                 node, iteration, input_context,
                 aggregation_from=aggregation_from, aggregation_inputs=aggregation_inputs,
             )
-        # 결정론 노드(D132) — 모델이 아니라 코드가 답한다. 예산도 어댑터도 작업 폴더도 안 탄다.
-        if functions.is_function(node):
-            return await self._run_function(
-                node, iteration,
+        # 함수와 Decision 은 어댑터 없이 구조화한 답을 바로 기록한다.
+        if functions.is_function(node) or "decision" in node:
+            if "decision" in node:
+                await self._preflight(node, iteration)
+            return await self._run_computation(
+                node, iteration, input_context,
                 aggregation_from=aggregation_from, aggregation_inputs=aggregation_inputs,
             )
         decl = aggregation.spec_of(node)
@@ -6044,15 +6067,16 @@ class TeamRunner(SwarmHost):
             return ParsedOutput(contract, None, ok=False, text=parsed.text, error=str(exc))
         return ParsedOutput(contract, result, ok=True, text=aggregation.render(result))
 
-    async def _run_function(
+    async def _run_computation(
         self,
         node: dict[str, Any],
         iteration: int,
+        input_context: str,
         *,
         aggregation_from: Optional[str] = None,
         aggregation_inputs: Optional[dict[str, str]] = None,
     ) -> ParsedOutput:
-        """결정론 노드(D132) — 상류 출력을 코드로 합친다. `_charge` 를 타지 않는다(호출 예산은 모델 호출의 것이다).
+        """함수(D132)는 호출 몫을 쓰지 않고 Decision(D921)은 도구를 부를 때 한 번 쓴다.
 
         이벤트는 모델 노드와 같은 짝(`node_start` ↔ `node_end`)이고 상태 어휘도 같다(불변식 6) — 함수가 답을 못 내면
         `failed` 이고 `on_node_failure` 정책을 그대로 탄다. 호출 기록(`call_executions`)에는 남기지 않는다: 사용량 원장은
@@ -6064,25 +6088,48 @@ class TeamRunner(SwarmHost):
         self._seq += 1
         artifacts = self.nodes_dir / f"{self._seq:03d}_{node_segment(nid)}"
         artifacts.mkdir(parents=True, exist_ok=True)
-        decl = dict(node.get("function")) if isinstance(node.get("function"), dict) else {}
-        inputs, labels = self._function_inputs(nid, decl)
-        # 프롬프트 자리에는 무엇을 읽었는지를 남긴다 — 본문은 상류 노드의 기록에 이미 있다
-        shown = json.dumps({"function": decl, "inputs": [{"node": i.node, "ok": i.ok, "chars": len(i.text)} for i in inputs]},
-                           ensure_ascii=False, indent=2)
+        from backend.executor import decision_steps
+
+        deciding = "decision" in node
+        interface = "decision" if deciding else "function"
+        agent = node.get("agent_ref") if deciding else None
+        decl = dict(node[interface]) if isinstance(node.get(interface), dict) else {}
+        if deciding:
+            text = self.query if decl["input"] == "query" else input_context
+            shown = json.dumps({"decision": decl, "chars": len(text)}, ensure_ascii=False)
+        else:
+            inputs, labels = self._function_inputs(nid, decl)
+            shown = json.dumps({"function": decl, "inputs": [{"node": i.node, "ok": i.ok, "chars": len(i.text)} for i in inputs]},
+                               ensure_ascii=False, indent=2)
         (artifacts / "prompt.txt").write_text(shown, encoding="utf-8")
         started = time.time()
         pre_ok = await self._before_evaluator_node(nid, iteration)
         if pre_ok is not None and not pre_ok[0]:
             return await self._abort_evaluator_before_call(node, iteration)
-        await self._emit("node_start", node=nid, iteration=iteration, model="function",
-                         agent_id=None, transport="function")
+        await self._emit("node_start", node=nid, iteration=iteration, model=interface,
+                         agent_id=agent, transport=interface)
         await self._set_state(nid, "running", iteration=iteration)
         error: Optional[str] = None
         facts: dict[str, Any] = {"name": decl.get("name")}
         try:
-            result = functions.apply(decl, inputs, labels=labels)
-            parsed = ParsedOutput(result.contract, result.value, ok=True, text=result.text)
-            status, facts = "ok", dict(result.facts)
+            if deciding:
+                facts = dict(decl)
+                if self.mode == "cli" and self.mock_headless:
+                    # --mock 은 도구와 비용 문을 열지 않는다. 재개에 쓸 실제 판정에도 섞지 않는다.
+                    route = "yes"
+                    facts["mock"] = True
+                else:
+                    route = await decision_steps.evaluate(self, node, iteration, text)
+                value = {"route": route}
+                parsed = ParsedOutput("structured_json", value, ok=True, text=json.dumps(value))
+            else:
+                result = functions.apply(decl, inputs, labels=labels)
+                parsed = ParsedOutput(result.contract, result.value, ok=True, text=result.text)
+                facts = dict(result.facts)
+            status = "ok"
+        except decision_steps.Refused as exc:
+            error, status = str(exc), "failed"
+            parsed = ParsedOutput("structured_json", None, ok=False, text="", error=error)
         except functions.FunctionError as exc:
             error = str(exc)
             parsed = ParsedOutput(functions.contract_of(node), None, ok=False, text="", error=error)
@@ -6090,12 +6137,12 @@ class TeamRunner(SwarmHost):
         seconds = time.time() - started
         (artifacts / "output.txt").write_text(parsed.text, encoding="utf-8")
         record: dict[str, Any] = {
-            "node": nid, "iteration": iteration, "model": None, "interface": "function",
+            "node": nid, "iteration": iteration, "model": None, "interface": interface,
             "prompt_composed": shown, "output_raw": parsed.text,
             "output_parsed": parsed.value if (parsed.ok and parsed.contract == "structured_json") else None,
             "tokens": {}, "tokens_estimated": True, "cost_usd": None,
             "seconds": round(seconds, 3), "status": status,
-            "function": facts,                       # 무엇을 골랐고 무엇이 빠졌나 — 추가 필드(옛 run 은 키 없음)
+            interface: facts,                       # 무엇을 골랐고 무엇이 빠졌나 — 추가 필드(옛 run 은 키 없음)
         }
         if error:
             record["error"] = error
@@ -6118,9 +6165,9 @@ class TeamRunner(SwarmHost):
         _st, _extra = _state_for_status(status, error)
         st, ts = self._apply_state(nid, _st, reason=_extra.get("reason"), iteration=iteration)
         c1 = await self._emit_final("node_end", node=nid, iteration=iteration, status=status,
-                                    calls=self.call_count, model="function",
-                                    model_label=f"function:{decl.get('name') or '?'}",
-                                    agent_id=None, seconds=round(seconds, 3),
+                                    calls=self.call_count, model=interface,
+                                    model_label=f"{interface}:{decl.get('tool' if deciding else 'name') or '?'}",
+                                    agent_id=agent, seconds=round(seconds, 3),
                                     output_preview=parsed.text[:PREVIEW_CHARS],
                                     output_truncated=len(parsed.text) > PREVIEW_CHARS,
                                     changed_files=None, error=error)
@@ -6131,6 +6178,8 @@ class TeamRunner(SwarmHost):
         if cancelled is not None:
             raise cancelled
         if status != "ok":
+            if deciding:
+                raise NodeFailure(nid, status)
             self._handle_failure(node, status)
         return parsed
 
@@ -9003,7 +9052,10 @@ class TeamRunner(SwarmHost):
                 if not auto and reason.get("code") not in self._BRIEF_NAMING_REASONS:
                     reason = {}
             if reason.get("code") == "capacity_exhausted":
-                usage = "지금 못 씀(사용량 소진" + (f", 리셋 {cap['resets_at']}" if cap.get("resets_at") else "") + ")"
+                # 멈춘 구독과 거절된 로그인은 리셋을 기다려도 풀리지 않는다
+                gone = {"plan_inactive": "구독이 멈춤", "account_refused": "로그인이 거절됨"}.get(str(reason.get("detail")))
+                usage = f"지금 못 씀({gone})" if gone else (
+                    "지금 못 씀(사용량 소진" + (f", 리셋 {cap['resets_at']}" if cap.get("resets_at") else "") + ")")
             else:
                 pct = cap.get("used_percent")
                 usage = f"사용량 {cap.get('state') or 'unknown'}" + (
@@ -11642,7 +11694,7 @@ class TeamRunner(SwarmHost):
     async def _before_evaluator_node(self, nid: str, iteration: int = 0) -> Optional[tuple[bool, Optional[str]]]:
         """검증자 노드 실행 직전에 기준선 상태를 확인해 미승인 변경 차단 · 승인 채택 · 실행 중 감시를 시작한다.
 
-        모든 노드 실행 경로(`_run_node_body`, `_run_human`, `_run_function`)에서 공통으로 호출된다.
+        모든 노드 실행 경로(`_run_node_body`, `_run_human`, `_run_computation`)에서 공통으로 호출된다.
         """
         if self._baseline is None or not self._is_evaluator_node(nid):
             return None
@@ -12641,6 +12693,7 @@ class TeamRunner(SwarmHost):
                     run_record.lighten(record)
         return {
             "run_id": self.run_id,
+            **({"decision_steps": dict(self.decision_steps)} if self.decision_steps else {}),
             # 실패 턴은 채팅 메시지에 저장되지 않는다. 새 run 에 연결을 덧붙이고 옛 기록은 .get 으로 읽는다.
             **({"chat_session_id": self.chat_session_id} if self.chat_session_id else {}),
             # 기억 주인(D580) — 재개가 같은 사람의 개인 범위로 잇는다(`chat_permissions.carried`). 추가 칸이다(옛 run · 로컬 주인의 run 은 키가 없다)

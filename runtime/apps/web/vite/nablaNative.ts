@@ -9,7 +9,9 @@ import pkg from "../package.json" with { type: "json" };
 import { generateThirdPartyLicenseManifest } from "../../../scripts/lib/third-party-licenses.ts";
 import { hasTrigger } from "../../../scripts/nabla/rebrand/trigger.ts";
 import { shikiLangsPlugins } from "../../../scripts/nabla/web-shiki-langs.ts";
+import { lucideDirectImportsPlugin } from "./nablaLucideIcons.ts";
 import { runtimeStyleScope } from "./nablaStyleScope.ts";
+import { CORE_BRAND_ICONS, NATIVE_SWAPS } from "./nablaSwaps.ts";
 
 const posix = (path: string) => path.split(NodePath.sep).join("/");
 
@@ -33,7 +35,14 @@ export function nablaRuntimeBuild({ repoRoot }: { readonly repoRoot: string }) {
       hasTrigger(chunk.name) ? "assets/chunk-[hash].js" : "assets/[name]-[hash].js",
   };
   return {
-    plugins: [shikiLangs.main, ...routerPlugins(web), runtimeLicensesPlugin(runtime, web)],
+    plugins: [
+      nativeModuleSwapPlugin(web),
+      nativeIconsSplitPlugin(web),
+      lucideDirectImportsPlugin(web),
+      shikiLangs.main,
+      ...routerPlugins(web),
+      runtimeLicensesPlugin(runtime, web),
+    ],
     // For the frontend's `build.rolldownOptions.output`.
     output,
     worker: {
@@ -84,6 +93,112 @@ export function nablaRuntimeBuild({ repoRoot }: { readonly repoRoot: string }) {
       NodePath.join(runtime, "assets"),
       ...(NodeFS.existsSync(dependencies) ? [NodeFS.realpathSync.native(dependencies)] : []),
     ],
+  };
+}
+
+/**
+ * Gives an importer the light replacement of a heavy module (`nablaSwaps.ts`), so the upstream file
+ * stays untouched and its body loads when it is first used (D927).
+ */
+function nativeModuleSwapPlugin(web: string): Plugin {
+  const src = (path: string) => NodePath.join(web, "src", ...path.split("/"));
+  const norm = (file: string) => posix(file.split("?", 1)[0] ?? "").toLowerCase();
+  const ours = `${norm(src("nabla"))}/`;
+  const swaps = NATIVE_SWAPS.map((swap) => ({
+    // Read before resolving: most imports name none of these modules.
+    name: NodePath.parse(swap.original).name,
+    original: norm(src(swap.original)),
+    replacement: src(swap.replacement),
+    onlyIn: swap.onlyIn && new Set(swap.onlyIn.map((file) => norm(src(file)))),
+    inNablaToo: swap.inNablaToo === true,
+  }));
+  return {
+    name: "nabla-native-module-swap",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer) return null;
+      const from = norm(importer);
+      const named = swaps.filter(
+        (swap) =>
+          source.includes(swap.name) &&
+          (swap.onlyIn === undefined || swap.onlyIn.has(from)) &&
+          (swap.inNablaToo ? from !== norm(swap.replacement) : !from.startsWith(ours)),
+      );
+      if (named.length === 0) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (!resolved) return null;
+      const id = norm(resolved.id);
+      return named.find((swap) => swap.original === id)?.replacement ?? null;
+    },
+  };
+}
+
+const NAMED_ICON_IMPORT_RE = /import\s*(?!type\b)\{([^}]+)\}\s*from\s*["']([^"']+)["']\s*;?/gu;
+
+/**
+ * Rewrites startup imports of core brand icons from `components/Icons.tsx` to `nabla/coreIcons.tsx`
+ * so the other brand SVGs and inline base64 artwork stay out of startup Chat JS without editing
+ * `Icons.tsx` or its callers (D927).
+ */
+function nativeIconsSplitPlugin(web: string): Plugin {
+  const webSrc = posix(NodePath.join(web, "src"));
+  const webSrcLower = `${webSrc.toLowerCase()}/`;
+  const nablaPrefix = `${webSrcLower}nabla/`;
+  const iconsTarget = `${webSrcLower}components/icons`;
+  const coreIconsFile = `${webSrc}/nabla/coreIcons.tsx`;
+
+  return {
+    name: "nabla-native-icons-split",
+    apply: "build",
+    enforce: "pre",
+    transform(code, id) {
+      const cleanId = posix(id.split("?", 1)[0] ?? "");
+      const cleanLower = cleanId.toLowerCase();
+      if (
+        !cleanLower.startsWith(webSrcLower) ||
+        cleanLower.startsWith(nablaPrefix) ||
+        cleanLower === `${iconsTarget}.tsx` ||
+        !code.includes("Icons")
+      ) {
+        return null;
+      }
+      let changed = false;
+      const rewritten = code.replace(
+        NAMED_ICON_IMPORT_RE,
+        (full, body: string, specifier: string) => {
+          if (!specifier.endsWith("Icons") && !specifier.endsWith("Icons.tsx")) return full;
+          let resolved: string | null = null;
+          if (specifier.startsWith("~/")) {
+            resolved = posix(NodePath.join(webSrc, specifier.slice(2))).replace(/\.tsx?$/u, "");
+          } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
+            resolved = posix(NodePath.resolve(NodePath.dirname(cleanId), specifier)).replace(
+              /\.tsx?$/u,
+              "",
+            );
+          }
+          if (!resolved || resolved.toLowerCase() !== iconsTarget) return full;
+          const moved: Array<string> = [];
+          const kept: Array<string> = [];
+          for (const raw of body.split(",")) {
+            const item = raw.trim();
+            if (!item) continue;
+            if (/^type\s+/u.test(item)) {
+              kept.push(item);
+              continue;
+            }
+            const imported = item.match(/^([A-Za-z0-9_$]+)/u)?.[1];
+            if (imported && CORE_BRAND_ICONS.includes(imported)) moved.push(item);
+            else kept.push(item);
+          }
+          if (moved.length === 0) return full;
+          changed = true;
+          const lines = [`import { ${moved.join(", ")} } from "${coreIconsFile}";`];
+          if (kept.length > 0) lines.push(`import { ${kept.join(", ")} } from "${specifier}";`);
+          return lines.join("\n");
+        },
+      );
+      return changed ? { code: rewritten, map: null } : null;
+    },
   };
 }
 

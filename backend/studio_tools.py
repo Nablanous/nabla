@@ -7,12 +7,12 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Literal
+from typing import Any, Callable, Iterable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend import (
-    atomic_io, builder_library, builder_templates, local_models, model_tools, optional_modules, repository_edit, roster,
+    atomic_io, builder_library, builder_templates, decision_tools, local_models, model_tools, optional_modules, read_scope, repository_edit, roster,
     safepath, script_tools, skill_hub, skill_origin, skill_store, storage, studio_library,
 )
 
@@ -26,7 +26,8 @@ MAX_ATTACHED = 6                                # 에이전트 하나에 붙는 
 class Definition(BaseModel):
     """도구가 하는 일. 이름 · 설명과 떼어 두어 저장하기 전에도 그대로 돌려 본다(`ToolTry`)."""
 
-    operation: Literal["template", "json_pointer", "mcp", "model", "script"]
+    operation: Literal["template", "json_pointer", "mcp", "model", "script", "decision"]
+    decision: decision_tools.Decision | None = None
     #: 글틀 · 꺼낼 자리 · 모델에게 주는 지시문 · 코드
     expression: str = Field(default="", max_length=script_tools.MAX_SOURCE)
     serverId: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,128}$")
@@ -36,6 +37,12 @@ class Definition(BaseModel):
 
     @model_validator(mode="after")
     def check_operation(self):
+        if self.operation == "decision":
+            if not self.decision or self.expression or self.serverId or self.toolName or self.model:
+                raise ValueError("Provide only the decision definition")
+            return self
+        if self.decision is not None:
+            raise ValueError("Only decision tools take a decision definition")
         if self.operation != script_tools.OPERATION and len(self.expression) > 8192:
             raise ValueError("Keep the expression within 8,192 characters")
         if self.operation == "mcp":
@@ -87,6 +94,7 @@ class Equip(BaseModel):
 class ToolTry(Definition):
     model_config = ConfigDict(extra="forbid", strict=True)
     arguments: dict[str, Any] = Field(max_length=32)
+    runExamples: bool = False
 
 
 def _folder() -> Path:
@@ -109,7 +117,7 @@ def _parameters(operation: str, expression: str) -> list[str]:
         return []
     if operation == script_tools.OPERATION:
         return [item["name"] for item in script_tools.inputs(expression)]
-    if operation == "model":
+    if operation in ("model", "decision"):
         return ["input"]
     if operation == "json_pointer":
         if not expression.startswith("/") or re.search(r"~(?![01])", expression):
@@ -196,7 +204,7 @@ def _load(ident: str, version: str | None = None) -> dict[str, Any]:
         if not isinstance(row, dict) or row.get("id") != ident or type(row.get("published")) is not bool:
             raise ValueError
         ToolCreate.model_validate({**{k: row[k] for k in ("id", "name", "description", "icon", "operation", "expression", "serverId", "toolName")},
-                                   "model": row.get("model"), "tests": row.get("tests", [])})
+                                   "model": row.get("model"), "tests": row.get("tests", []), "decision": row.get("decision")})
         if (not isinstance(row["attachedAgentIds"], list) or not all(isinstance(v, str) for v in row["attachedAgentIds"])
                 or not isinstance(row["provenance"], dict) or not isinstance(row.get("weightsDigest"), (str, type(None)))):
             raise ValueError
@@ -213,9 +221,13 @@ def _view(row: dict[str, Any], *, detail: bool = True, public_only: bool = False
     if public_only and not published:
         raise KeyError(row["id"])
     script = row["operation"] == script_tools.OPERATION
+    decision = row.get("decision")
     return {
         **{key: row[key] for key in ("id", "icon", "name", "description", "operation", "published")},
         "parameters": _parameters(row["operation"], row["expression"]),
+        **({"destination": decision_tools.PROVIDERS[decision["provider"]].name,
+            "decision": {k: v for k, v in decision.items() if (detail and not public_only) or k in ("provider", "model", "type")}}
+           if decision else {}),
         **({"inputs": list(script_tools.inputs(row["expression"]))} if script else {}),
         "visibility": "published" if published else "private", "editable": not public_only,
         "version": repository_edit.version_of(row),
@@ -283,11 +295,15 @@ def listing(q: str = "", *, public_only: bool = False) -> dict[str, Any]:
 
 
 @repository_edit.reading
-def for_agent(ident: str) -> list[dict[str, Any]]:
-    if not _folder().is_dir():
-        return []
+def _attachable() -> list[dict[str, Any]]:
     # 빌더 문서는 이미 에이전트의 MCP 오버레이에 들어 있다.
-    return [row for row in _standalone_cards(False) if ident in row["attachedAgentIds"]]
+    return list(_standalone_cards(False)) if _folder().is_dir() else []
+
+
+def for_agent(ident: str) -> list[dict[str, Any]]:
+    """이 에이전트에 붙은 도구. 목록 하나가 에이전트마다 부르므로 요청 범위 안에서는 저장소 잠금도 읽기도 한 번이다. 줄은 나눠 쓰니 읽기만 한다."""
+    rows = read_scope.once(("studio_tools.attachable", str(storage.root())), _attachable)
+    return [row for row in rows if ident in row["attachedAgentIds"]]
 
 
 def set_for_agent(ident: str, tools: list[str]) -> None:
@@ -326,10 +342,10 @@ def forget_agent(ident: str) -> None:
 
 @repository_edit.reading
 def for_runs() -> list[dict[str, Any]]:
-    """팀 실행의 노드가 도구로 받는 것 - 로컬 모델과 코드(`mcp/model_bridge.py`)."""
+    """팀 실행의 노드가 받을 수 있는 도구. 실제 허용 범위는 `mcp/model_bridge.py` 가 정한다."""
     if not _folder().is_dir():
         return []
-    return [row for row in _standalone_cards(False) if row["operation"] in ("model", script_tools.OPERATION)]
+    return [row for row in _standalone_cards(False) if row["operation"] in ("model", "decision", script_tools.OPERATION)]
 
 
 @repository_edit.reading
@@ -432,6 +448,8 @@ def save(ident: str, fields: ToolInput, *, author: skill_origin.Author = skill_o
 
 def _pinned(ident: str, fields: ToolInput) -> dict[str, Any]:
     """저장하기 전에 저장소 잠금 밖에서 하는 일. 코드는 시험을 돌리고, 모델은 지금 그 가중치를 묻는다 - 저장이 곧 "이 모델을 쓴다" 는 뜻이라 저장할 때마다 새로 적는다."""
+    if fields.decision is not None:
+        return {"decision": fields.decision.model_dump()}
     if fields.operation == script_tools.OPERATION:
         tests = [test.model_dump(exclude_none=True) for test in fields.tests]
         proof = None if (saved := saved_code(ident, fields)) is None else saved["proof"]
@@ -488,7 +506,7 @@ def keeps_code(payload: dict[str, Any]) -> bool:
 
 
 def check_payload(payload: dict[str, Any]) -> list[str]:
-    """코드로 만들 도구를 저장하지도 돌리지도 않고 본다. `baseVersion` 이 있으면 저장된 그 도구의 새 코드다. 답은 그 도구를 쓴 에이전트가 고칠 것이고, 고칠 것이 없으면
+    """카드의 코드와 Decision 도구를 저장하지도 돌리지도 않고 본다. `baseVersion` 이 있으면 저장된 도구의 새 판이다. 답은 그 도구를 쓴 에이전트가 고칠 것이고, 고칠 것이 없으면
     빈 목록이다."""
     data = dict(payload)
     base = data.pop("baseVersion", None)
@@ -496,8 +514,8 @@ def check_payload(payload: dict[str, Any]) -> list[str]:
         fields = ToolCreate.model_validate(data)
     except ValidationError as exc:
         return [f"{'.'.join(map(str, error['loc'])) or 'tool'}: {error['msg']}" for error in exc.errors()[:6]]
-    if fields.operation != script_tools.OPERATION:
-        return ["Only a tool made of code is checked this way"]
+    if fields.operation not in (script_tools.OPERATION, decision_tools.OPERATION):
+        return ["Only code and decision tools are checked this way"]
     if problem := _word_problem(fields.name.strip(), fields.description.strip(), fields):
         return [problem]
     try:
@@ -509,10 +527,12 @@ def check_payload(payload: dict[str, Any]) -> list[str]:
         return [f"A tool with the id `{fields.id}` already exists. Use it, pick another id, or send its `version` as `baseVersion` to change it"]
     if base is not None and not on_disk:
         return [f"There is no saved tool `{fields.id}`. Leave out `baseVersion` to make a new one"]
-    if base is not None and saved["operation"] != script_tools.OPERATION:
-        return [f"`{fields.id}` is not a tool made of code, so this card can't change it"]
+    if base is not None and (not saved or saved["operation"] != fields.operation):
+        return [f"`{fields.id}` is not the same kind of tool, so this card can't change it"]
     if base is not None and saved["version"] != base:
         return [f"`{fields.id}` changed since you read it. Read it again with nabla_tools_read"]
+    if fields.operation == decision_tools.OPERATION:
+        return []
     return script_tools.problems(fields.expression, fields.tests)
 
 
@@ -536,6 +556,8 @@ def _save(ident: str, fields: ToolInput, author: skill_origin.Author, pinned: di
         return _update_builder(doc, fields, author)
     create = not isinstance(fields, ToolUpdate)
     row = {"id": ident, "published": False, "attachedAgentIds": []} if create else _load(ident, fields.baseVersion)
+    if not create and (row["operation"] == "decision") != (fields.operation == "decision"):
+        raise skill_store.SkillError("Create a separate tool to change whether it sends text to a decision provider")
     _parameters(fields.operation, fields.expression)
     row.update(name=name, description=description, operation=fields.operation, expression=fields.expression,
                serverId=fields.serverId, toolName=fields.toolName)
@@ -776,7 +798,8 @@ def delete(ident: str, version: str) -> dict[str, Any]:
     return {"id": ident, "deleted": True}
 
 
-def call(ident: str, request: ToolCall, *, public_only: bool = False) -> dict[str, Any]:
+def call(ident: str, request: ToolCall, *, public_only: bool = False, allow_decision: bool = False,
+         stop_requested: Callable[[], bool] | None = None) -> dict[str, Any]:
     output = later = None
     with repository_edit.transaction(write=False):
         view = read(ident, public_only=public_only)
@@ -784,9 +807,11 @@ def call(ident: str, request: ToolCall, *, public_only: bool = False) -> dict[st
             raise repository_edit.DocumentConflict("This tool changed. Read it before calling again.")
         if view["operation"] == "mcp":
             raise skill_store.SkillError("Call this tool from an authorized agent thread")
+        if view["operation"] == "decision" and (public_only or not allow_decision):
+            raise decision_tools.Failure("denied", "Only the local owner can use a decision budget.", 403)
         if view["operation"] != script_tools.OPERATION:
             _check_arguments(view["parameters"], request.arguments)
-        if view["operation"] in ("model", script_tools.OPERATION):
+        if view["operation"] in ("model", "decision", script_tools.OPERATION):
             try:
                 later = _load(ident)
             except KeyError:
@@ -802,18 +827,29 @@ def call(ident: str, request: ToolCall, *, public_only: bool = False) -> dict[st
             output = _compute(view["operation"], view["expression"], request.arguments)
     if later is not None:
         # 모델은 몇 분, 코드는 몇 초가 걸릴 수 있다 - 저장소를 잠근 채 기다리지 않는다
-        output = (script_tools.call(later["expression"], request.arguments) if later["operation"] == script_tools.OPERATION
-                  else _ask_model(later["model"], later["expression"], request.arguments, later.get("weightsDigest")))
+        if later["operation"] == "decision":
+            output = decision_tools.run(decision_tools.Decision.model_validate(later["decision"]),
+                                        request.arguments["input"], stop_requested=stop_requested)
+        elif later["operation"] == script_tools.OPERATION:
+            output = script_tools.call(later["expression"], request.arguments)
+        else:
+            output = _ask_model(later["model"], later["expression"], request.arguments, later.get("weightsDigest"))
     return {"id": ident, "version": view["version"], "output": output}
 
 
-def attempt(request: ToolTry) -> dict[str, str]:
+def attempt(request: ToolTry) -> dict[str, Any]:
     """저장하지 않은 정의를 한 번 돌려 본다."""
+    if request.runExamples:
+        if not request.decision or request.arguments:
+            raise skill_store.SkillError("To run examples, supply a decision definition and empty arguments")
+        return decision_tools.check_examples(request.decision)
     if request.operation == "mcp":
         raise skill_store.SkillError("Call this tool from an authorized agent thread")
     if request.operation == script_tools.OPERATION:
         return {"output": script_tools.call(request.expression, request.arguments)}
     _check_arguments(_parameters(request.operation, request.expression), request.arguments)
+    if request.decision:
+        return {"output": decision_tools.run(request.decision, request.arguments["input"])}
     if request.operation == "model":
         return {"output": _ask_model(request.model, request.expression, request.arguments, None)}
     return {"output": _compute(request.operation, request.expression, request.arguments)}

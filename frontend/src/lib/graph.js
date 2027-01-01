@@ -1343,11 +1343,18 @@ export function buildLayout(structure, { fitLegacy = true } = {}) {
   // 끝점이 없는 엣지는 건너뛴다. toEntry — 타깃이 진입 노드인가(위의 hasIncoming 판정 그대로). 그리는 쪽은 진입으로 돌아가는 루프를 위로 돌린다 — 진입을
   // 다시 판정하지 않는다(불변식 4). badges — 그 엣지에 설 배지(루프 알약의 글 · 승인 · 병렬). 자리는 edgePaths 가 서로 · 카드 · 남의 선을 피해 고른다
   const parallel = parallelEdges(nodes, edges, loops, groups, shown, structure.policy)
+  // Chat 에서 만든 판정의 세 갈래만 이름을 단다. 일반 조건식은 인스펙터에만 남긴다.
+  const decisions = new Set(nodes.filter(n => n.decision).map(n => n.id))
+  const answerOf = (edge) => {
+    if (!decisions.has(edge.from) || edge.spawn) return null
+    const answer = /^output\.route\s*==\s*(['"])(yes|no|unsure)\1$/.exec(edge.condition)?.[2]
+    return answer ? answer[0].toUpperCase() + answer.slice(1) : null
+  }
   const idOf = (e, i) => (i < edges.length ? `e${i}` : fanId(e.to))
   const routeEdges = drawn.map((e, i) => {
     const isLoop = loops.has(i)
     const approval = !!(e.approval && !isLoop && !e.spawn)
-    const label = isLoop ? loopLabel(e) : null
+    const label = isLoop ? loopLabel(e) : answerOf(e)
     return {
       id: idOf(e, i), source: e.from, target: e.to, loop: isLoop, toEntry: !hasIncoming.has(e.to),
       ...(label || approval || parallel.has(i) ? { badges: { label, approval, parallel: parallel.has(i) } } : {}),
@@ -1356,7 +1363,7 @@ export function buildLayout(structure, { fitLegacy = true } = {}) {
   const { routes, paths } = edgeLayout(rfNodes, routeEdges)
   const pathPad = pathPadding(rfNodes, paths)
 
-  // 엣지에 글을 싣는 것은 루프 알약 하나다(D552 — 반복 횟수·분기 조건 같은 세부는 연결을 클릭하면 오른쪽 인스펙터에 나온다). 선은 점선 · 끝 표지 ·
+  // 루프와 판정의 답만 선에 이름을 단다(D552, D921). 반복 횟수·분기 조건은 오른쪽 인스펙터가 보인다. 선은 점선 · 끝 표지 ·
   // 병렬 표지(`||`) · 승인 알약으로 종류를 말한다(범례 Key 참조). 층을 건너뛰는 엣지는 곡선이 사이 카드를 지나므로 라우터의 길로 돈다.
   const rfEdges = drawn.map((e, i) => {
     const id = idOf(e, i)
@@ -1377,7 +1384,7 @@ export function buildLayout(structure, { fitLegacy = true } = {}) {
       ...(i < edges.length ? {} : { selectable: false, focusable: false, deletable: false }),
       // 접근 이름은 앱이 정한다 — 라이브러리 기본값과 같은 말이지만 계약이 라이브러리 판에 기대지 않게(스펙이 이 이름으로 엣지를 고른다).
       // id(e<i>)는 지우면 밀리는 자리 번호라 이름으로 고른다.
-      ariaLabel: `Edge from ${e.from} to ${e.to}`,
+      ariaLabel: [`Edge from ${e.from} to ${e.to}`, !isLoop && routeEdges[i].badges?.label].filter(Boolean).join(' · '),
       type: 'flow',
       interactionWidth: 24, // 화살표 클릭 히트박스 확대 — 선이 얇아 종류 설정 진입이 어려웠음
       // zIndex 는 주지 않는다(0) — 엣지 층이 노드 아래라 노드 위 클릭은 늘 노드가 받는다
@@ -1391,7 +1398,7 @@ export function buildLayout(structure, { fitLegacy = true } = {}) {
         // 사람 승인 게이트(D109) — 선 가운데의 알약(canvas/edges.jsx). spawn·루프 엣지에는 게이트가 서지 않는다(validator WARNING)
         approval: !!(e.approval && !isLoop && !isSpawn),
         parallel: parallel.has(i),
-        label: isLoop ? loopLabel(e) : null,
+        label: routeEdges[i].badges?.label || null,
         // 그릴 모양(edgePaths) — ExecutionView 가 드래그 뒤에 새 배치로 다시 얹는다
         geom: paths[id] || null,
       },

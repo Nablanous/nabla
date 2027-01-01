@@ -312,6 +312,8 @@ export class ServerSettingsService extends Context.Service<
      */
     readonly onGuestSharingChange?: (listener: (enabled: boolean) => void) => () => void;
 
+    /** An MCP listing survives an unchanged enable claim, but not a disable followed by a new enable. */
+    readonly linkedEnvironmentsListingGrant?: () => symbol | undefined;
     /**
      * Reads the authoritative effective `linkedEnvironmentsEnabled` flag and monotonic transition
      * epoch without materializing unrelated secrets from disk.
@@ -322,14 +324,10 @@ export class ServerSettingsService extends Context.Service<
     >;
 
     /**
-     * Atomically updates `linkedEnvironmentsEnabled` under the settings write lock ONLY if the
-     * current transition epoch still matches `expectedEpoch` (undefined permits only a claim
-     * of an already-enabled setting). Serialized against all settings
-     * writers including WS `serverUpdateSettings` and file-watcher reloads. An already-enabled
-     * claim also advances the epoch, preventing rollback by an older enable.
-     *
-     * `onApplied` is invoked synchronously inside the uninterruptible commit section when a write
-     * lands so callers interrupted mid-write can still observe the committed epoch for rollback.
+     * Under the settings write lock, require a matching pairing epoch. An already-enabled claim
+     * alone accepts undefined and also advances the epoch to prevent rollback by an older enable.
+     * On a write, call `onApplied` synchronously inside the uninterruptible commit section
+     * so interrupted callers can still observe the committed epoch for rollback.
      */
     readonly compareAndSetLinkedEnvironments?: (input: {
       readonly expectedEpoch: number | undefined;
@@ -372,6 +370,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   let guestSharingDisableEpoch = currentGuestSharingEnabled ? 0 : 1;
   const guestSharingListeners = new Set<(enabled: boolean) => void>();
   let currentLinkedEnvironmentsEnabled = initialSettings.linkedEnvironmentsEnabled;
+  let linkedEnvironmentsGrant = Symbol();
   let linkedEnvironmentsEpoch = 0;
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
@@ -400,6 +399,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
             const linkedChanged =
               nextSettings.linkedEnvironmentsEnabled !== currentLinkedEnvironmentsEnabled;
             currentLinkedEnvironmentsEnabled = nextSettings.linkedEnvironmentsEnabled;
+            if (linkedChanged) linkedEnvironmentsGrant = Symbol();
             if (linkedChanged || options?.explicitLinkedEnvironmentsPatch === true) {
               linkedEnvironmentsEpoch += 1;
             }
@@ -461,6 +461,8 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         guestSharingListeners.delete(listener);
       };
     },
+    linkedEnvironmentsListingGrant: () =>
+      currentLinkedEnvironmentsEnabled ? linkedEnvironmentsGrant : undefined,
     getLinkedEnvironmentsState: Effect.sync(() => ({
       enabled: currentLinkedEnvironmentsEnabled,
       epoch: linkedEnvironmentsEpoch,
@@ -895,6 +897,7 @@ const make = Effect.gen(function* () {
   let linkedEnvironmentsFileVersion: string | undefined;
   let linkedEnvironmentsSaved: boolean | null = null;
   let linkedEnvironmentsEnabled = false;
+  let linkedEnvironmentsGrant = Symbol();
   let linkedEnvironmentsEpoch = 0;
   const syncLinkedEnvironments = (
     settings: ServerSettings | null,
@@ -918,6 +921,7 @@ const make = Effect.gen(function* () {
     const changed = nextEnabled !== linkedEnvironmentsEnabled;
     linkedEnvironmentsSaved = nextEnabled;
     linkedEnvironmentsEnabled = nextEnabled;
+    if (changed || externalWrite) linkedEnvironmentsGrant = Symbol();
     if (changed || explicitPatch === true || externalWrite) {
       linkedEnvironmentsEpoch += 1;
     }
@@ -1891,6 +1895,8 @@ const make = Effect.gen(function* () {
     },
     getGuestSharingState,
     onGuestSharingChange,
+    linkedEnvironmentsListingGrant: () =>
+      linkedEnvironmentsEnabled ? linkedEnvironmentsGrant : undefined,
     getLinkedEnvironmentsState,
     compareAndSetLinkedEnvironments,
   } satisfies ServerSettingsService["Service"];

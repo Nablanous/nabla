@@ -310,7 +310,7 @@ def test_the_label_never_changes_a_decision(pc, monkeypatch):
     assert strip(spend_chat_engine.decide(req)) == strip(spend_chat_engine.decide(other))
 
 
-PERSON_ONLY = {"code": "not_delegatable", "message": "Only a person can start DeepSeek.", "hint": "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet."}
+PERSON_ONLY = {"code": "not_delegatable", "message": "Only a person can start DeepSeek.", "hint": "This provider bills your API key. Start it yourself in Chat."}
 
 
 def decided(**changes) -> dict:

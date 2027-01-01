@@ -49,6 +49,9 @@ ANSWERED_MODES = frozenset({"confirmed", DONT_ASK})
 # What "Don't ask" covers is saved with it (`full_access_scope.work`). The switch before D763 promised chats only, so a connection
 # saved then still asks before every other tool. Choosing "Don't ask" again saves `ALL_WORK`.
 ALL_WORK = "all"
+ACCESS_FULL = "full"
+ACCESS_ASK = "ask"
+ACCESS_KEEP = "keep"
 UNASKED_BEFORE = frozenset({"chat_start", "chat_send", "agent_invoke", "update_routine"})
 
 _UNVERIFIED_EXECUTION_VALUES = frozenset({"default", "unknown", "unavailable", "none", "unverified", "pending", "workflow_defined"})
@@ -140,6 +143,44 @@ def stored_tier(value: Any) -> str:
     return DONT_ASK if value == DONT_ASK else ASK_FIRST
 
 
+def assistant_access(caller: Any, *, now: Optional[datetime] = None) -> Optional[str]:
+    """D929. 옛 full_access 는 묻지 않기만 뜻한다. 새 선택과 옛 칸이 어긋나면 먼저 묻는다."""
+    conn = _extract_conn(caller)
+    if not conn or conn.get("revoked_at") or conn.get("personal_assistant") is False or conn.get("kind") not in (None, "personal"):
+        return None
+    choice = conn.get("assistant_access")
+    if choice not in (ACCESS_FULL, ACCESS_ASK):
+        return None
+    from backend import research_connection
+
+    if conn.get("id") in ("pc-home", "chat-engine") or research_connection.is_research_id(conn.get("id")):
+        return None
+    until = conn.get("full_access_expires_at")
+    if (choice == ACCESS_FULL and conn.get("permission_tier") == DONT_ASK
+            and conn.get("full_access_scope") == {"work": ALL_WORK}
+            and (until is None or (_parse_iso(until) is not None and not is_full_access_expired(conn, now=now)))):
+        return ACCESS_FULL
+    return ACCESS_ASK
+
+
+def access_fields(choice: str, expires: Optional[str] = None) -> dict[str, Any]:
+    """새 선택을 모르는 판에도 묻는지와 기한은 전한다."""
+    full = choice == ACCESS_FULL
+    return {"assistant_access": choice, "permission_tier": DONT_ASK if full else ASK_FIRST,
+            "full_access_scope": {"work": ALL_WORK} if full else None, "full_access_expires_at": expires if full else None}
+
+
+def apply_pc_caller_policy(conn: dict[str, Any], payload: Any) -> dict[str, Any]:
+    """짝지은 PC 의 서명된 응답에서만 읽는다. 비서가 보낸 인자는 쓰지 않는다."""
+    policy = payload.get("caller_policy") if isinstance(payload, dict) else None
+    if not isinstance(policy, dict) or not policy.get("override_tier_set") or not valid_permission_tier(policy.get("permission_tier")):
+        return conn
+    updated = {**conn, "permission_tier": policy["permission_tier"], "full_access_expires_at": policy.get("full_access_expires_at")}
+    if "assistant_access" in policy:
+        updated.update(assistant_access=policy["assistant_access"], full_access_scope=policy.get("full_access_scope"))
+    return updated
+
+
 def is_full_access_expired(caller: Any, *, now: Optional[datetime] = None) -> bool:
     """Return True when a connection's `full_access_expires_at` timestamp has passed."""
     conn = _extract_conn(caller)
@@ -155,6 +196,8 @@ def normalize_permission_tier(caller: Any, *, now: Optional[datetime] = None) ->
     """Return `ASK_FIRST` or `DONT_ASK`. Only a stored, unexpired `full_access` means "Don't ask"."""
     conn = _extract_conn(caller)
     if not isinstance(conn, Mapping) or conn.get("permission_tier") != DONT_ASK:
+        return ASK_FIRST
+    if conn.get("assistant_access") not in (None, ACCESS_KEEP) and assistant_access(conn, now=now) != ACCESS_FULL:
         return ASK_FIRST
     return ASK_FIRST if is_full_access_expired(conn, now=now) else DONT_ASK
 

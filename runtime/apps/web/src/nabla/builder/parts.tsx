@@ -152,7 +152,7 @@ export function partLook(
 interface Choice {
   readonly value: string;
   readonly label: string;
-  readonly description?: string | undefined;
+  readonly description?: ReactNode;
   /** A rare word beside the label, such as `Recommended`. */
   readonly badge?: string | undefined;
 }
@@ -183,17 +183,22 @@ export function ChoiceList(props: {
           </p>
         ) : null}
       </div>
-      <div role="group" aria-labelledby={headingId} className="-mx-2 flex flex-col">
+      <div
+        role="group"
+        aria-labelledby={headingId}
+        className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border"
+      >
         {props.choices.map((choice) => {
           const selected = props.picked.has(choice.value);
           const marks = {
             "data-ask-choice": choice.value,
             "data-selected": selected ? "true" : "false",
           };
-          const line =
-            "group flex min-h-9 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5";
+          const line = "group flex min-h-11 w-full min-w-0 items-center gap-3 px-3 py-2.5";
+          const box = onPick && multiple;
           const body = (
             <>
+              {box ? <CheckboxMark checked={selected} /> : null}
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm break-keep wrap-anywhere">
                   {choice.label}
@@ -207,9 +212,7 @@ export function ChoiceList(props: {
                   </span>
                 ) : null}
               </span>
-              {onPick && multiple ? (
-                <CheckboxMark checked={selected} />
-              ) : selected ? (
+              {box ? null : selected ? (
                 <>
                   <CheckIcon aria-hidden className="size-4 shrink-0" />
                   {onPick ? null : <span className="sr-only">{selectedLabel}</span>}
@@ -233,6 +236,7 @@ export function ChoiceList(props: {
               className={cn(
                 line,
                 "cursor-pointer text-left text-foreground transition-colors outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                box && selected && "bg-accent/40",
               )}
             >
               {body}
@@ -242,10 +246,7 @@ export function ChoiceList(props: {
               key={choice.value}
               {...marks}
               data-state={answered ? "answered" : "closed"}
-              className={cn(
-                line,
-                selected ? "text-foreground" : "text-muted-foreground opacity-60",
-              )}
+              className={cn(line, selected ? "text-foreground" : "text-muted-foreground")}
             >
               {body}
             </div>

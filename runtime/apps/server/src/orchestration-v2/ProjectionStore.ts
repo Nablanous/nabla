@@ -48,6 +48,7 @@ import type {
   ProviderTurnId,
   RunAttemptId,
 } from "@nabla-engine/contracts";
+import { isBesideConversation } from "@nabla-engine/shared/nablaSideWakes";
 import {
   IDLE_COMPACTION_TEXT,
   idleCompactionOf,
@@ -364,7 +365,10 @@ export interface ProjectionRecordFilter {
   readonly runIds?: ReadonlyArray<RunId>;
   /** Without `includeLatestRun`, reads through a status index and sorts the matches, so keep it to statuses few runs hold. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
-  /** Keeps the thread's highest-ordinal run even when `runStatuses` excludes it. */
+  /**
+   * Keeps the thread's highest-ordinal run even when `runStatuses` excludes it. Nabla: an ended
+   * turn beside the conversation does not count as one.
+   */
   readonly includeLatestRun?: true;
   readonly providerTurnThreadIds?: ReadonlyArray<ProviderThreadId>;
   /** Only the provider turn whose token usage was updated last. */
@@ -1089,7 +1093,8 @@ export function applyToProjection(
         ...base,
         thread:
           event.payload.appThreadId === base.thread.id &&
-          !isQueuedProviderThreadPlaceholder(event.payload)
+          !isQueuedProviderThreadPlaceholder(event.payload) &&
+          !isBesideConversation(event.payload, base.runs)
             ? {
                 ...base.thread,
                 activeProviderThreadId: event.payload.id,
@@ -2804,7 +2809,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 LIMIT 1
               `;
                 const threadRow = threadRows[0];
-                if (threadRow !== undefined) {
+                const sideRunRows = yield* sql<PayloadRow>`
+                SELECT payload_json
+                FROM orchestration_v2_projection_runs
+                WHERE thread_id = ${event.payload.appThreadId}
+                  AND ordinal >= ${event.payload.lastRunOrdinal ?? 0}
+                  AND json_extract(payload_json, '$.besideConversation') = 1
+              `;
+                const sideRuns = yield* Effect.forEach(sideRunRows, (row) =>
+                  decodeRunPayload(row.payload_json),
+                );
+                if (threadRow !== undefined && !isBesideConversation(event.payload, sideRuns)) {
                   const thread = yield* decodeThreadPayload(threadRow.payload_json);
                   const updatedThread = {
                     ...thread,
@@ -3957,6 +3972,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       SELECT run_id FROM orchestration_v2_projection_runs
                       WHERE thread_id = ${threadId}
                         AND (status <> 'cancelled' OR json_extract(payload_json, '$.startedAt') IS NOT NULL)
+                        AND (json_extract(payload_json, '$.besideConversation') IS NULL
+                          OR json_extract(payload_json, '$.completedAt') IS NULL)
                       ORDER BY ordinal DESC
                       LIMIT 1
                     ))
@@ -8104,11 +8121,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 FROM orchestration_v2_projection_runs r
                   INDEXED BY orchestration_v2_projection_runs_thread_status_idx
                 CROSS JOIN orchestration_v2_projection_turn_items secret
-                  INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+                  INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'starting', 'running', 'waiting')
                   AND secret.thread_id = t.thread_id AND secret.run_id = r.run_id
                   AND secret.type = 'secret_request' AND secret.status = 'waiting'
+                  -- Repeats the index's own condition, so a long turn's settled items stay unread.
+                  AND secret.status IN ('pending', 'running', 'waiting')
                 ORDER BY secret.updated_at DESC, secret.turn_item_id DESC
                 LIMIT 1
               ) AS pending_secret_request_payload_json,
@@ -8296,7 +8315,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       activeRunIds: ReadonlyArray<string> = [],
     ) => sql<ShellPendingTurnItemRow>`
       SELECT i.thread_id, i.payload_json, p.provider_instance_id AS owning_provider_instance_id
+      -- Named, because the (thread_id, type, status) index would walk every settled tool call.
       FROM orchestration_v2_projection_turn_items i
+        INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx
       LEFT JOIN orchestration_v2_projection_provider_threads p
         ON p.provider_thread_id = i.provider_thread_id
       LEFT JOIN orchestration_v2_projection_runs r
@@ -8310,12 +8331,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ? sql``
           : sql`
         -- Preserve the pending-item partial index; read other work only from running runs.
+        -- One seek for each thread: a run_id seek would read every item a long turn has made.
         UNION ALL
         SELECT i.thread_id, i.payload_json, NULL AS owning_provider_instance_id
         FROM orchestration_v2_projection_turn_items i
-        WHERE i.run_id IN (SELECT value FROM json_each(${encodeIdList(activeRunIds)}))
+          INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+        WHERE +i.run_id IN (SELECT value FROM json_each(${encodeIdList(activeRunIds)}))
+          ${threadIds === undefined ? sql`` : sql`AND i.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
           AND i.type IN ('file_change', 'file_search', 'web_search', 'compaction')
-          AND i.status IN ('running', 'waiting')
+          -- The partial index needs its own three statuses spelled out.
+          AND i.status IN ('pending', 'running', 'waiting') AND i.status <> 'pending'
       `
       }
     `;
@@ -8959,7 +8984,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             completedAt: run.completed_at,
           });
         }
-        const activeIds = rows.flatMap((row) => (row.active_id === null ? [] : [row.active_id]));
+        const active = rows.filter((row) => row.active_id !== null);
         const failures = "turn-item:runtime-request-delivery-failure:";
         const requests = yield* sql<PayloadRow & { thread_id: string; failed: number }>`
         SELECT thread_id, payload_json, 0 AS failed, created_at, runtime_request_id
@@ -8967,25 +8992,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         WHERE thread_id IN ${sql.in(ids)} AND status = 'pending'
         UNION ALL
         SELECT q.thread_id, q.payload_json, 1 AS failed, q.created_at, q.runtime_request_id
+        -- A thread has few errors; a run_id seek would read every item the running turn has made.
         FROM orchestration_v2_projection_turn_items e
+          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
         JOIN orchestration_v2_projection_runtime_requests q
           ON q.runtime_request_id = substr(e.turn_item_id, ${failures.length + 1})
           AND q.thread_id = e.thread_id
-        WHERE e.run_id IN (SELECT value FROM json_each(${encodeIdList(activeIds)}))
+        WHERE e.thread_id IN (SELECT value FROM json_each(${encodeIdList(active.map((row) => row.thread_id))}))
+          AND e.run_id IN (SELECT value FROM json_each(${encodeIdList(active.map((row) => row.active_id!))}))
           AND e.type = 'error' AND e.turn_item_id GLOB ${failures + "*"}
         ORDER BY created_at, runtime_request_id
       `;
         const requestIds = [];
+        const asking = new Set<string>();
         for (const row of requests) {
           const status = statuses.get(ThreadId.make(row.thread_id))!;
           const request = yield* decodeRuntimeRequestPayload(row.payload_json);
           (row.failed ? status.undelivered : status.pending).push(request);
           requestIds.push(request.id);
+          asking.add(row.thread_id);
         }
         if (requestIds.length > 0) {
+          // By type, and only where something waits. SQLite would follow the sort instead and read
+          // every item of every thread asked about, for as long as one card is open.
           const items = yield* sql<PayloadRow & { thread_id: string }>`
           SELECT thread_id, payload_json FROM orchestration_v2_projection_turn_items
-          WHERE thread_id IN ${sql.in(ids)} AND type IN ('approval_request', 'user_input_request')
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+          WHERE thread_id IN ${sql.in([...asking])} AND type IN ('approval_request', 'user_input_request')
             AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(requestIds)}))
           ORDER BY thread_id, ordinal, turn_item_id
         `;
@@ -9024,6 +9057,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         )
         SELECT climb.thread_id AS owner_id, q.thread_id, asks.provider_instance_id, q.payload_json, (
           SELECT i.payload_json FROM orchestration_v2_projection_turn_items i
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
           WHERE i.thread_id = q.thread_id AND i.type IN ('approval_request', 'user_input_request')
             AND json_extract(i.payload_json, '$.requestId') = q.runtime_request_id
           ORDER BY i.ordinal, i.turn_item_id LIMIT 1
@@ -9359,12 +9393,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             -- Same predicates as the shell's pending item and link reads, for their partial indexes.
             OR EXISTS (
               SELECT 1 FROM orchestration_v2_projection_turn_items item
+                INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx
               WHERE item.thread_id = t.thread_id
                 AND item.type IN ('command_execution', 'dynamic_tool', 'subagent')
                 AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
             )
             OR EXISTS (
               SELECT 1 FROM orchestration_v2_projection_turn_items link_request
+                INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
               WHERE link_request.thread_id = t.thread_id
                 AND link_request.type = 'link_request' AND link_request.status = 'waiting'
             )

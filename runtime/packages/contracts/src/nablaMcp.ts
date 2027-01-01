@@ -48,6 +48,7 @@ import {
   NablaOrgRequestId,
   NablaOrgSessionsResponse,
   NablaRoutineConversation,
+  NablaRoutineCondition,
   NablaRoutineDetail,
   NablaRoutineEveryMinutes,
   NablaRoutineLimitsInput,
@@ -624,7 +625,9 @@ const TODO_DONE_WHEN = { description: "At most 10 lines of 200 characters." };
 export const NablaMcpOrgTodoAddInput = Schema.Struct({
   title: Schema.String.annotate(TODO_TITLE),
   doneWhen: Schema.optionalKey(Schema.Array(Schema.String)).annotate(TODO_DONE_WHEN),
-  team: Schema.optionalKey(Schema.String),
+  team: Schema.optionalKey(Schema.String).annotate({
+    description: "Omit for your team. Unknown IDs return an error listing saved team IDs.",
+  }),
   links: Schema.optionalKey(Schema.Array(Schema.String)),
   at: Schema.optionalKey(NablaOrgTodoAddRequest.fields.at),
   requestId: Schema.String.annotate({ description: "Reuse only to retry the same addition." }),
@@ -809,6 +812,10 @@ export const NablaMcpRoutineCreateInput = Schema.Struct({
     description:
       "Default `schedule`. `webhook`: a request from another service runs it. Use `on_event` only for team routines.",
   }),
+  condition: Schema.optional(NablaRoutineCondition).annotate({
+    description:
+      "Before scheduled or webhook runs, check one saved Decision tool. Copy tool and version from nabla_tools_read. Give either fixed text or a webhook path such as body.title. For a choice, equals names the option that runs. The local owner must enable it.",
+  }),
   webhook: Schema.optional(NablaRoutineWebhook).annotate({
     description:
       'Which requests run a `webhook` routine. `filters` must all match, e.g. `{path:"body.action",op:"equals",value:"opened"}` (`in` takes `values`). `dedupeKey`, e.g. `{{headers.x-github-delivery}}`, skips repeats. `combine` makes one run of requests with the same `key` within `seconds`. The task can use `{{body.path}}`, `{{headers.name}}`, `{{query.name}}` and `{{body}}`. The user copies the address and sets a signature in Nabla Routines.',
@@ -877,6 +884,10 @@ export const NablaMcpRoutineUpdateInput = Schema.Struct({
   everyMinutes: Schema.optional(NablaRoutineEveryMinutes),
   onceAt: Schema.optional(TrimmedNonEmptyString),
   triggerKind: Schema.optional(NablaRoutineTriggerKind),
+  condition: Schema.optional(Schema.NullOr(NablaRoutineCondition)).annotate({
+    description:
+      "Replace the saved Decision condition (tool, version, path or text, optional equals). Null removes it. Ask the owner to re-enable a changed condition.",
+  }),
   webhook: Schema.optional(NablaRoutineWebhook),
   timezone: Schema.optional(TrimmedNonEmptyString),
   missed: Schema.optional(NablaRoutineMissedPolicy),
@@ -1083,64 +1094,4 @@ export type NablaMcpNetworkStatusInput = typeof NablaMcpNetworkStatusInput.Type;
 export const NablaMcpNetworkStatusResult = NablaNetworkStatusResponse;
 export type NablaMcpNetworkStatusResult = typeof NablaMcpNetworkStatusResult.Type;
 
-// 예전 대화에 남은 도구 호출에만 적용한다. 도구 목록과 검색에는 새 이름만 싣는다.
-export const LEGACY_NABLA_TEAM_TOOLS: ReadonlyMap<string, string> = new Map([
-  ["nabla_squads_list", "nabla_teams_list"],
-  ["nabla_squad_run", "nabla_team_run"],
-  ["nabla_build_squad", "nabla_build_team"],
-]);
-
-export function teamToolArguments(
-  name: string,
-  input: Record<string, unknown>,
-): Record<string, unknown> {
-  switch (name) {
-    case "nabla_build_team":
-    case "nabla_build_squad": {
-      const workflow = input.workflow;
-      return {
-        ...input,
-        ...(input.mode === "team" ? { mode: "dynamic" } : {}),
-        ...(workflow &&
-        typeof workflow === "object" &&
-        "mode" in workflow &&
-        workflow.mode === "fixed"
-          ? { workflow: { ...workflow, mode: "workflow" } }
-          : {}),
-      };
-    }
-    case "nabla_build_workflow":
-      return input.mode === "fixed" ? { ...input, mode: "workflow" } : input;
-    case "nabla_build_summary": {
-      if (!Object.hasOwn(input, "squad")) return input;
-      const { squad, ...rest } = input;
-      return { team: squad, ...rest };
-    }
-    case "nabla_team_run":
-    case "nabla_squad_run":
-    case "nabla_routine_create":
-    case "nabla_routine_update": {
-      if (!Object.hasOwn(input, "squadId")) return input;
-      const { squadId, ...rest } = input;
-      return { teamId: squadId, ...rest };
-    }
-    case "nabla_memory_read":
-    case "nabla_memory_forget": {
-      if (!Object.hasOwn(input, "id")) return input;
-      const { id, ...rest } = input;
-      return { entryId: id, ...rest };
-    }
-    case "nabla_tasks_list": {
-      const result = { ...input };
-      if (result.kind === "squad") result.kind = "team";
-      for (const key of ["manager", "executor"]) {
-        const ref = result[key];
-        if (typeof ref === "string" && ref.startsWith("squad:"))
-          result[key] = `team:${ref.slice(6)}`;
-      }
-      return result;
-    }
-    default:
-      return input;
-  }
-}
+export { LEGACY_NABLA_TEAM_TOOLS, teamToolArguments } from "./nablaMcpNames.ts";

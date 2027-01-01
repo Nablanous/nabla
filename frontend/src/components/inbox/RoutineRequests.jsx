@@ -3,8 +3,10 @@
 // 과제와 설정은 에이전트가 쓴 글이라 글로만 그린다(마크다운 · 링크 · HTML 없음).
 // 승인 · 거절은 이 PC 의 브라우저 세션만 받는다. 보내는 동안 모든 단추와 선택칸을 잠그고, 409 면 서버 문장을 보이며 다시 읽는다.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api } from '../../api.js'
-import { canOpenInChatThread, openInChat } from '../../features/engine-chat/engineStatus.js'
+import { api, computerApi } from '../../api.js'
+import { awayDoorStatus, isOlderAway } from '../../features/chat/awayDoor.js'
+import { canOpenInChatThread, openEnvironmentInChat, openInChat } from '../../features/engine-chat/engineStatus.js'
+import { dropAwayRoutine } from '../../lib/awayWaiting.js'
 import { chatSetup } from '../../lib/chatRoutine.js'
 import { agentNameOf, effortName } from '../../lib/chatStatus.js'
 import { errorText } from '../../lib/errorText.js'
@@ -13,12 +15,31 @@ import { commitAgentRoutine, refreshInbox, useLiveProjects, useLiveRegistry, use
 import { agentRoutineRows } from '../../lib/routinesCopy.js'
 import { ROUTINE_SETUP_COPY, offeredChoice, partitionSetupFields, pendingChoiceFields, setupRequesterName } from '../../lib/routineSetup.js'
 import { routineSetupRows } from '../../lib/waitingDecisions.js'
+import { OtherPictures } from '../AgentAvatar.jsx'
+import { SkeletonLines } from '../Skeleton.jsx'
 import { IconAlertCircle } from '../icons.jsx'
 import { ApprovalActions, Button } from '../ui/index.js'
 import ErrorNote, { DecisionError } from './ErrorNote.jsx'
 import SenderFace from './SenderFace.jsx'
 
 const NONE = Object.freeze([])
+const EMPTY_PICTURES = new Map()
+
+function buildSetupNames(roster, models, teams, projects) {
+  const rosterList = Array.isArray(roster) ? roster : NONE
+  const modelList = Array.isArray(models) ? models : NONE
+  const agentOf = (agentId) => rosterList.find((agent) => agent && agent.id === agentId)
+  const modelOf = (agentId, chat) => {
+    const entry = modelList.find((model) => model && model.id === agentOf(agentId)?.engine?.model_id) || null
+    return [chat.model && friendlyModelLabel(entry, chat.model), effortName(chat.effort)].filter(Boolean).join(' · ')
+  }
+  return {
+    roster: rosterList,
+    teams: Array.isArray(teams) ? teams : NONE,
+    projects: Array.isArray(projects) ? projects : NONE,
+    modelOf,
+  }
+}
 
 function LongText({ text, className = '', testId }) {
   const [expandedFor, setExpandedFor] = useState(null)
@@ -123,8 +144,10 @@ function SetupFieldValue({ field, review, closed, pendingChoice = false, disable
   )
 }
 
-function RoutineRequestCard({ doc, active, names, roster }) {
+function RoutineRequestCard({ doc, active, names, roster, away = null }) {
   const [detail, setDetail] = useState(null)
+  const [awayInfo, setAwayInfo] = useState(null)
+  const [loadError, setLoadError] = useState(null)
   const [picked, setPicked] = useState(undefined)
   const [picking, setPicking] = useState(false)
   const [choiceError, setChoiceError] = useState(null)
@@ -134,62 +157,91 @@ function RoutineRequestCard({ doc, active, names, roster }) {
   const [error, setError] = useState(null)
   const lockedRef = useRef(false)
   const seqRef = useRef(0)
-  const readFor = useRef(undefined)      // 상세를 읽은 때의 목록의 `mark`
+  const readFor = useRef(undefined)      // 상세를 읽은 때의 목록의 `mark` (다른 컴퓨터는 요청 id)
   const pickedRef = useRef(picked)
   pickedRef.current = picked
+
+  const deviceId = away?.deviceId || null
+  const computer = away?.computer || ''
+  const environmentId = away?.environmentId || null
+
+  const readRequest = useCallback(async (set) => {
+    if (!deviceId) return { request: await api.setupRequest(doc.id, set), info: null }
+    const found = await computerApi(deviceId).cards.setupRequest(doc.id, set)
+    const info = {
+      roster: Array.isArray(found?.agents) ? found.agents : NONE,
+      names: buildSetupNames(found?.agents, found?.models, found?.teams, found?.projects),
+    }
+    return { request: found?.request || null, info }
+  }, [deviceId, doc.id])
+
+  const formatError = useCallback((err) => {
+    if (deviceId && (isOlderAway(err) || typeof err?.code === 'string')) {
+      return { line: awayDoorStatus(err, computer).line, detail: '' }
+    }
+    return errorText(err)
+  }, [deviceId, computer])
 
   // 고른 선택이 그사이 막혔으면 원래 요청에서 아직 허용하는 값만 남겨 다시 읽는다.
   const loadDetail = useCallback(async (set) => {
     const seq = ++seqRef.current
-    const applyNext = (next, nextSet) => {
+    setLoadError(null)
+    const applyNext = (next, nextSet, info) => {
       if (seq !== seqRef.current) return
       if (!next || next.state !== 'pending') {
         if (next?.state && next.state !== 'pending') setClosedState(next.state)
-        refreshInbox(true).catch(() => {})
+        if (deviceId) dropAwayRoutine(deviceId, doc.id)
+        else refreshInbox(true).catch(() => {})
         return
       }
+      if (info) setAwayInfo(info)
       setDetail(next)
       setPicked(nextSet)
     }
     try {
-      const next = await api.setupRequest(doc.id, set)
-      applyNext(next, set)
+      const { request: next, info } = await readRequest(set)
+      applyNext(next, set, info)
     } catch (err) {
       if (seq !== seqRef.current) return
       if (set && err?.status === 422) {
         try {
-          const base = await api.setupRequest(doc.id)
+          const { request: base, info } = await readRequest()
           if (seq !== seqRef.current) return
           if (!base || base.state !== 'pending') {
-            applyNext(base, undefined)
+            applyNext(base, undefined, info)
             return
           }
+          const activeNames = info?.names || names
           const [afterRow] = agentRoutineRows([base.after])
           const [beforeRow] = base.before ? agentRoutineRows([base.before]) : [null]
-          const baseReview = afterRow ? chatSetup(beforeRow || null, afterRow, Array.isArray(base.raises) ? base.raises : [], names, base.problem ? null : base.choices) : null
+          const baseReview = afterRow ? chatSetup(beforeRow || null, afterRow, Array.isArray(base.raises) ? base.raises : [], activeNames, base.problem ? null : base.choices) : null
           const keptEntries = Object.entries(set).filter(([key, value]) => offeredChoice(baseReview?.choices, key, value))
           if (keptEntries.length && keptEntries.length < Object.keys(set).length) {
             const kept = Object.fromEntries(keptEntries)
-            const refined = await api.setupRequest(doc.id, kept)
-            applyNext(refined, kept)
+            const refined = await readRequest(kept)
+            applyNext(refined.request, kept, refined.info)
           } else {
-            applyNext(base, undefined)
+            applyNext(base, undefined, info)
           }
           return
         } catch { /* 직전에 본 값을 둔다 */ }
       }
       readFor.current = undefined        // 읽지 못했다 - 이 카드로 다시 올 때 또 읽는다
+      if (deviceId) setLoadError(err)
     }
-  }, [doc.id, names])
+  }, [deviceId, doc.id, names, readRequest])
 
   // 목록의 `mark` 가 바뀔 때마다 한 번 읽는다. 상세가 목록보다 새로우면 다음 목록이 그 `mark` 를 들고 오므로 그때까지 되풀이해 묻지 않는다.
   // 고르는 동안에는 기다렸다가 고른 값으로 읽는다.
+  const readKey = deviceId ? doc.id : doc.mark
   useEffect(() => {
-    if (!active || closedState || picking || readFor.current === doc.mark) return
-    readFor.current = doc.mark
+    if (!active || closedState || picking || readFor.current === readKey) return
+    readFor.current = readKey
     void loadDetail(pickedRef.current)
-  }, [active, closedState, picking, doc.mark, loadDetail])
+  }, [active, closedState, picking, readKey, loadDetail])
 
+  const activeNames = awayInfo?.names || names
+  const activeRoster = awayInfo?.roster || roster
   const view = detail || doc
   const problemText = view.problem ? errorText(Object.assign(new Error(view.problem), { status: 409 })).line : null
   const review = useMemo(() => {
@@ -200,10 +252,10 @@ function RoutineRequestCard({ doc, active, names, roster }) {
       beforeRow || null,
       afterRow,
       Array.isArray(view.raises) ? view.raises : [],
-      names,
+      activeNames,
       problemText ? null : view.choices,
     )
-  }, [view.before, view.after, view.raises, view.choices, names, problemText])
+  }, [view.before, view.after, view.raises, view.choices, activeNames, problemText])
 
   const closed = Boolean(closedState)
   const pendingChoices = useMemo(
@@ -211,15 +263,50 @@ function RoutineRequestCard({ doc, active, names, roster }) {
     [view, detail, closed, problemText],
   )
 
-  if (!review) return null
+  const requester = setupRequesterName(view, { agent: (id) => agentNameOf(activeRoster, id), lists: { roster: activeRoster } })
+  const requesterLine = deviceId
+    ? (requester ? `Requested by ${requester} · ${computer}` : `On ${computer}`)
+    : (requester ? `Requested by ${requester}` : '')
+
+  // 다른 컴퓨터의 대기 목록(`/waiting`)은 요약만 싣는다 - 상세(`GET setup-requests/{id}`)가 오기 전에는 카드 틀과 읽는 중 · 오류만 보인다
+  if (!review) {
+    if (!deviceId) return null
+    return (
+      <article className="card card-raised @container min-w-0 p-4 space-y-4 text-sm" data-testid="routine-request-card"
+        data-request-id={doc.id} data-routine-id={doc.after.id} data-device-id={deviceId} aria-label={doc.name || doc.after.name || doc.after.id}>
+        <header className="flex items-start gap-3 min-w-0">
+          <OtherPictures.Provider value={EMPTY_PICTURES}>
+            <SenderFace assignee={doc.after?.owner} rosterAgentId={doc.after?.owner?.agent_id} size={32} />
+          </OtherPictures.Provider>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <h3 className="text-base font-medium text-ink break-words" data-testid="routine-request-name">{doc.name || doc.after.name || doc.after.id}</h3>
+            {requesterLine && <p className="text-xs text-mut break-words" data-testid="routine-request-by">{requesterLine}</p>}
+          </div>
+        </header>
+        {loadError ? (
+          <div className="space-y-2">
+            <ErrorNote error={formatError(loadError)} testId="routine-request-error" textTestId="routine-request-error-text" />
+            <Button variant="secondary" size="sm" onClick={() => { readFor.current = undefined; void loadDetail(pickedRef.current) }}>Retry</Button>
+          </div>
+        ) : <SkeletonLines rows={3} label="Loading routine request" />}
+      </article>
+    )
+  }
 
   const { main, rest } = partitionSetupFields(review, pendingChoices)
-  const requester = setupRequesterName(view, { agent: (id) => agentNameOf(roster, id), lists: { roster } })
   const warnings = Array.isArray(view.warnings) ? view.warnings.filter((line) => typeof line === 'string' && line.trim()) : NONE
   const sending = busy !== null || sent
   const canApprove = !sending && !picking && !closed && !problemText && typeof view.mark === 'string' && Boolean(view.mark)
   const canDecline = !sending && !picking && !closed
   const approveLabel = review.turnsOn ? ROUTINE_SETUP_COPY.approveOn : ROUTINE_SETUP_COPY.approve
+  const openChatThread = () => {
+    if (deviceId) {
+      if (environmentId) openEnvironmentInChat(environmentId, { label: computer, threadId: view.thread_id })
+    } else {
+      openInChat(view.thread_id)
+    }
+  }
+  const canOpenChat = canOpenInChatThread(view.thread_id) && (!deviceId || Boolean(environmentId))
 
   const choose = async (patch) => {
     if (sending || closed || problemText) return
@@ -229,18 +316,20 @@ function RoutineRequestCard({ doc, active, names, roster }) {
     setChoiceError(null)
     setError(null)
     try {
-      const next = await api.setupRequest(doc.id, nextSet)
+      const { request: next, info } = await readRequest(nextSet)
       if (seq !== seqRef.current) return
       if (!next || next.state !== 'pending') {
         if (next?.state && next.state !== 'pending') setClosedState(next.state)
-        refreshInbox(true).catch(() => {})
+        if (deviceId) dropAwayRoutine(deviceId, doc.id)
+        else refreshInbox(true).catch(() => {})
       } else {
+        if (info) setAwayInfo(info)
         setDetail(next)
         setPicked(nextSet)
       }
     } catch (err) {
       if (seq !== seqRef.current) return
-      setChoiceError(errorText(err))
+      setChoiceError(formatError(err))
     } finally {
       setPicking(false)
     }
@@ -254,32 +343,44 @@ function RoutineRequestCard({ doc, active, names, roster }) {
     setError(null)
     setChoiceError(null)
     try {
-      const answer = action === 'approve'
-        ? await api.approveSetup(doc.id, view.mark, pickedRef.current)
-        : await api.declineSetup(doc.id)
-      if (action === 'approve' && answer?.state === 'applied' && answer.after) {
-        commitAgentRoutine(doc.after.id, answer.after).catch(() => {})
+      if (deviceId) {
+        const { cards } = computerApi(deviceId)
+        if (action === 'approve') await cards.approveSetup(doc.id, view.mark, pickedRef.current)
+        else await cards.declineSetup(doc.id)
+        setSent(true)
+        dropAwayRoutine(deviceId, doc.id)
+      } else {
+        const answer = action === 'approve'
+          ? await api.approveSetup(doc.id, view.mark, pickedRef.current)
+          : await api.declineSetup(doc.id)
+        if (action === 'approve' && answer?.state === 'applied' && answer.after) {
+          commitAgentRoutine(doc.after.id, answer.after).catch(() => {})
+        }
+        setSent(true)
+        await refreshInbox(true)
       }
-      setSent(true)
-      await refreshInbox(true)
     } catch (err) {
-      setError(errorText(err))
-      await loadDetail(pickedRef.current)
-      refreshInbox(true).catch(() => {})
+      setError(formatError(err))
+      if (!deviceId || (!isOlderAway(err) && typeof err?.code !== 'string')) {
+        await loadDetail(pickedRef.current)
+      }
+      if (!deviceId) refreshInbox(true).catch(() => {})
     } finally {
       lockedRef.current = false
       setBusy(null)
     }
   }
 
+  const face = <SenderFace assignee={view.after?.owner} rosterAgentId={view.after?.owner?.agent_id} size={32} />
+
   return (
     <article className="card card-raised @container min-w-0 p-4 space-y-4 text-sm" data-testid="routine-request-card"
-      data-request-id={doc.id} data-routine-id={doc.after.id} aria-label={review.routine.name}>
+      data-request-id={doc.id} data-routine-id={doc.after.id} data-device-id={deviceId || undefined} aria-label={review.routine.name}>
       <header className="flex items-start gap-3 min-w-0">
-        <SenderFace assignee={view.after?.owner} rosterAgentId={view.after?.owner?.agent_id} size={32} />
+        {deviceId ? <OtherPictures.Provider value={EMPTY_PICTURES}>{face}</OtherPictures.Provider> : face}
         <div className="min-w-0 flex-1 space-y-0.5">
           <h3 className="text-base font-medium text-ink break-words" data-testid="routine-request-name">{review.routine.name}</h3>
-          {requester && <p className="text-xs text-mut break-words" data-testid="routine-request-by">Requested by {requester}</p>}
+          {requesterLine && <p className="text-xs text-mut break-words" data-testid="routine-request-by">{requesterLine}</p>}
           {review.routine.when && <p className="text-xs text-mut break-words" data-testid="routine-request-when">{review.routine.when}</p>}
         </div>
       </header>
@@ -355,14 +456,35 @@ function RoutineRequestCard({ doc, active, names, roster }) {
           testId: 'routine-request-decline',
           onClick: () => decide('decline'),
         }}>
-        {canOpenInChatThread(view.thread_id) && (
+        {canOpenChat && (
           <Button variant="ghost" disabled={sending} data-testid="routine-request-open-chat"
-            onClick={() => openInChat(view.thread_id)}>
+            onClick={openChatThread}>
             Open in Chat
           </Button>
         )}
       </ApprovalActions>
     </article>
+  )
+}
+
+const EMPTY_NAMES = buildSetupNames(NONE, NONE, NONE, NONE)
+
+/** 다른 컴퓨터의 루틴 설정 요청 카드(D918 · D919) - 승인 · 거절과 이름 조회가 모두 그 컴퓨터를 지난다 */
+export function AwayRoutineRequests({ rows, active = true }) {
+  if (!Array.isArray(rows) || !rows.length) return null
+  return (
+    <section aria-label="Routine requests" data-testid="inbox-routine-requests" className="space-y-3">
+      {rows.map((entry) => (
+        <RoutineRequestCard
+          key={`${entry.deviceId}:${entry.doc.id}`}
+          doc={entry.doc}
+          active={active}
+          names={EMPTY_NAMES}
+          roster={NONE}
+          away={{ deviceId: entry.deviceId, computer: entry.computer, environmentId: entry.environmentId }}
+        />
+      ))}
+    </section>
   )
 }
 
@@ -374,21 +496,7 @@ export default function RoutineRequests({ rows, error = null, active = true }) {
   const { rows: teams } = useLiveTeams(active && hasTeam)
   const { projects } = useLiveProjects(active && hasProject)
 
-  const names = useMemo(() => {
-    const rosterList = Array.isArray(roster) ? roster : NONE
-    const modelList = Array.isArray(models) ? models : NONE
-    const agentOf = (agentId) => rosterList.find((agent) => agent && agent.id === agentId)
-    const modelOf = (agentId, chat) => {
-      const entry = modelList.find((model) => model && model.id === agentOf(agentId)?.engine?.model_id) || null
-      return [chat.model && friendlyModelLabel(entry, chat.model), effortName(chat.effort)].filter(Boolean).join(' · ')
-    }
-    return {
-      roster: rosterList,
-      teams: Array.isArray(teams) ? teams : NONE,
-      projects: Array.isArray(projects) ? projects : NONE,
-      modelOf,
-    }
-  }, [roster, models, teams, projects])
+  const names = useMemo(() => buildSetupNames(roster, models, teams, projects), [roster, models, teams, projects])
 
   if (!pending.length && !error) return null
   return (

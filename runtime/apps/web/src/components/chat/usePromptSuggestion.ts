@@ -56,7 +56,12 @@ export function usePromptSuggestion(
   environmentId: EnvironmentId,
   thread: Thread | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
-): { readonly suggestion: string | null; readonly dismiss: () => void } {
+  draftKey: string | null = null,
+): {
+  readonly suggestion: string | null;
+  readonly draftDismissed: boolean;
+  readonly dismiss: () => void;
+} {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
   // Tab is the only way to accept one, so skip devices with no mouse or trackpad at all.
@@ -72,12 +77,18 @@ export function usePromptSuggestion(
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
   const offered = offeredPromptSuggestion(data, thread?.latestRun, runs);
+  const key = offered
+    ? dismissKey(environmentId, offered.runId)
+    : draftKey !== null
+      ? `draft\u0000${environmentId}\u0000${draftKey}`
+      : null;
+  const hidden = key !== null && dismissed.has(key);
   return {
-    suggestion:
-      offered && !dismissed.has(dismissKey(environmentId, offered.runId)) ? offered.text : null,
+    suggestion: offered && !hidden ? offered.text : null,
+    draftDismissed: draftKey !== null && hidden,
     dismiss: () => {
-      if (offered === null) return;
-      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, offered.runId));
+      if (key === null) return;
+      dismissedKeys = new Set(dismissedKeys).add(key);
       for (const listener of listeners) listener();
     },
   };

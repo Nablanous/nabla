@@ -25,7 +25,25 @@ import {
 } from "@nabla-engine/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { markdownPlainText } from "../../components/chat/timelineMinimapItems";
+/** A sentence's words without its links and emphasis; a name such as `snake_case` keeps its signs. */
+const plainWords = (text: string) =>
+  text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/(\*\*|~~)(?=\S)(.+?)(?<=\S)\1/gu, "$2")
+    .replace(/(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])/gu, "$1")
+    .replace(/(?<![\w_])(__?)(?=[^\s_])(.+?)(?<=[^\s_])\1(?![\w_])/gu, "$2");
+
+/** One line of Markdown as a reader sees it. The full parser would load with the first picture. */
+function plainMarkdownPreview(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?(?:```|$)/gu, " ")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gmu, "")
+    .split(/(`[^`\n]+`)/u)
+    .map((part, index) => (index % 2 === 1 ? part.slice(1, -1) : plainWords(part)))
+    .join("")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
 
 /** How an agent of a thread's crew stands, in the words its row shows. */
 export type NablaCrewState = "working" | "queued" | "waiting" | "done" | "failed" | "stopped";
@@ -83,7 +101,7 @@ function shellStatus(shell: OrchestrationV2ThreadShell): RuntimeSubagentStatus {
 }
 
 /** The first words of an agent's Markdown as a reader sees them; the row shows one line of it. */
-const readAs = (markdown: string) => markdownPlainText(markdown.slice(0, 1_500));
+const readAs = (markdown: string) => plainMarkdownPreview(markdown.slice(0, 1_500));
 
 /** What the agent said last, for one whose harness reports no progress. */
 const lastWords = (shell: OrchestrationV2ThreadShell | undefined) =>

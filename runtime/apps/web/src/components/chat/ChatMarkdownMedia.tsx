@@ -20,6 +20,9 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 
+import { WorkspaceMutationIdContext } from "../../nabla/workspaceMutationIdContext";
+export { WorkspaceMutationIdContext };
+
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -96,7 +99,7 @@ const CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME = cn(
 );
 export const MarkdownLinkContext = createContext(false);
 /** The thread's workspace mutation id, so a host image the agent rewrites gets a fresh URL. */
-export const WorkspaceMutationIdContext = createContext<string | null | undefined>(undefined);
+// Re-exported from nabla/workspaceMutationIdContext above so ChatView stays off ChatMarkdownMedia.
 
 function expandableMarkdownImageProps(
   onImageExpand: ((preview: ExpandedImagePreview) => void) | undefined,
@@ -185,6 +188,7 @@ export function ChatMarkdownImage(props: {
   readonly src: string | null;
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
+  readonly hideWhenGone?: boolean | undefined;
   readonly alt: string;
   readonly copyMarkdown: string | undefined;
   readonly standalone: boolean;
@@ -249,6 +253,7 @@ export function ChatMarkdownImage(props: {
     );
   }
   if (failed) {
+    if (props.hideWhenGone) return null;
     return (
       <ChatMarkdownImageFallback
         id={props.imageProps?.id}
@@ -410,6 +415,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly fallbackSrc?: string | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly workspaceMutationId?: string | null | undefined;
+  readonly hideWhenGone?: boolean | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
   const resource = props.resource;
@@ -481,6 +487,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       src={src}
       sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}
       unavailableDetail={unavailableDetail}
+      hideWhenGone={props.hideWhenGone && !missingFileAccess}
       alt={props.alt}
       copyMarkdown={props.copyMarkdown}
       standalone={props.standalone ?? true}

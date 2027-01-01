@@ -8,7 +8,7 @@
 - 바깥 어시스턴트 자리(`kind: "seat"`): 그 사람 아래에 이름 하나의 자리를 세운다(`ensure_seat(session=False)`). 열쇠도 토큰도 없고 사람만 켜는
   능력(`tasks.SESSION_ONLY_CAPABILITIES`)과 메시지 짝을 싣지 않는다 — 그 이름의 앱이 Google 로그인으로 동의해야 앉고 주인이 능력을 켠다.
 - 실행 에이전트(`kind: "execution"` 또는 `location: "pc"` · `base_agent` · `persona` 지정): 짝지어진 주인의 PC(없고 `location: "host"` 면 이 설치)에
-  사람이 Agent Hub 에서 만드는 것과 같은 에이전트를 **꺼진 상태(`enabled: False`)** 로 만든다(`chat_engine.save_for_review`). 주인이 Agent Hub 에서 켜기 전에는 돌지 않는다.
+  Agent Hub 의 에이전트를 만든다. 새 Access 선택이 있으면 확인 정책을 거쳐 켜고, 옛 연결의 기본은 꺼짐이다(D929).
 - 이름만 적으면 연결된 컴퓨터가 있을 때는 그 컴퓨터의 실행 에이전트이고, 없을 때는 자리다(D870) - 사람이 말하는 "에이전트 하나" 는 일하는 것이지 다른 앱이 앉을 자리가 아니다.
 
 **맡기기(`agent_invoke`).**
@@ -23,10 +23,11 @@ import json
 import os
 import re
 import secrets
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Optional
 
-from backend import agent_seats, agent_specs, atomic_io, audit, chat_engine, chat_operate, connection_capabilities, filelock, network_mail, optional_modules, pa_questions, pc_home, pc_home_computers, pc_home_links, reports, roster, safepath, storage, tasks
+from backend import agent_seats, agent_specs, assistant_setup, atomic_io, audit, chat_engine, chat_operate, connection_capabilities, connection_reach, filelock, network_mail, optional_modules, pa_questions, pc_home, pc_home_computers, pc_home_links, reports, roster, safepath, storage, tasks
 
 CAPABILITY = "agents"
 MAX_HOST_AGENTS_PER_PERSON = 16
@@ -34,7 +35,10 @@ LOCATIONS = ("host", "pc")
 KINDS = ("seat", "execution")
 TASK_PREFIX = "Task: "
 TARGET_CHARS = 128
-_CREATE_FIELDS = frozenset({"name", "service", "location", "kind", "base_agent", "persona", "description", "model_id", "submodel", "computer"})
+_CREATE_FIELDS = frozenset({
+    "name", "service", "location", "kind", "base_agent", "persona", "description", "model_id", "submodel", "computer",
+    "turn_on", "can_edit", "confirmation_id", "human_confirmed",
+})
 _EXECUTION_HINTS = frozenset({"base_agent", "persona", "description", "model_id", "submodel"})
 _INVOKE_FIELDS = frozenset({"agent", "task", "request_id"})
 _PAIR_FIELDS = frozenset({"computer", "device_id", "sync_memory"})
@@ -363,14 +367,87 @@ def _refused(exc: chat_engine.EngineError) -> tasks.TaskError:
     return {409: tasks.Conflict, 503: Unavailable}.get(exc.status, tasks.Invalid)(exc.message)
 
 
-def _create_local_execution_agent(me: dict[str, Any], base: dict[str, Any], name: str, body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+def _create_local_execution_agent(
+    me: dict[str, Any],
+    base: dict[str, Any],
+    name: str,
+    body: dict[str, Any],
+    *,
+    turn_on: bool = False,
+    can_edit: bool = False,
+    confirmation_id: Optional[str] = None,
+) -> tuple[dict[str, Any], bool]:
+    from backend import pa_confirmation, pc_home_self
+
     wanted = name.strip()
     wanted_id = agent_specs.id_from_name(wanted)
     allowed = set((me.get("allow") or {}).get("agents") or ())
     can_chat = connection_capabilities.capability_on(me.get("can"), me.get("kind"), "chat_operate")
+
+    def _existing_local(doc: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        aid = str(doc["id"])
+        enabled = doc.get("enabled", True) is not False
+        engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
+        row = {
+            "name": doc.get("name") or aid,
+            "agent_id": aid,
+            "connection": None,
+            "kind": "execution",
+            "service": str(engine.get("model_id") or "other"),
+            "main": False,
+            "you": False,
+            "location": "host",
+            "enabled": enabled,
+            "can_message": False,
+            "can_invoke": bool(enabled and aid in allowed and can_chat),
+        }
+        return {"agent": row, "state": "existing", "note": EXISTING_NOTE}, False
+
+    if turn_on:
+        if can_edit and (me.get("allow") or {}).get("max_permission") not in ("edits", "full"):
+            raise tasks.Forbidden(
+                "This assistant is not allowed to edit files (max_permission must allow edits), so it cannot create an agent with can_edit true"
+            )
+        owners_pre = _load_host_agent_owners()
+        try:
+            roster_pre = pc_home.list_roster_checked()
+        except pc_home.HomeUnavailable as exc:
+            raise Unavailable(str(exc)) from None
+        for doc in roster_pre:
+            if _host_agent_visible(doc, allowed, base, owners_pre) and (doc.get("id") == wanted or _same_display_name(doc.get("name"), wanted)):
+                return _existing_local(doc)
+        try:
+            base_info = chat_engine.describe_base_for(body.get("base_agent"), body.get("model_id"), body.get("submodel"), subscription_only=True)
+        except chat_engine.EngineError as exc:
+            raise _refused(exc) from None
+        assistant_setup.check_creation_quota(me["id"])
+        role_line = str(body.get("description") or pc_home_self.AGENT_ROLE)
+        question = pa_questions.create_agent(wanted, role_line, base_info["runs_on"], can_edit=can_edit)
+        args_for_hash = {
+            "name": wanted,
+            "description": str(body.get("description") or ""),
+            "persona": str(body.get("persona") or ""),
+            "base_agent": base_info["base_id"],
+            "model_id": base_info["model_id"],
+            "submodel": str(body.get("submodel") or ""),
+            "turn_on": True,
+            "can_edit": can_edit,
+        }
+        execution = pa_confirmation.format_execution({"agent": base_info["base_id"], "model": base_info["model"]})
+        pa_confirmation.enforce_pa_gate(
+            me,
+            tool="agent_create",
+            args_for_hash=args_for_hash,
+            execution=execution,
+            confirmation_id=confirmation_id,
+            agent_id=base_info["base_id"],
+            question=question,
+        )
+
+    made_by = assistant_setup.creator_info(me["id"], _seat_row(me, me, base)["name"]) if turn_on else None
     try:
         base_dir = pc_home._dir()
-        with filelock.exclusive(base_dir / "lock", timeout=5):
+        with filelock.exclusive(base_dir / "lock", timeout=5), (assistant_setup.creating() if turn_on else nullcontext()):
             owners = _load_host_agent_owners()
             try:
                 roster_docs = pc_home.list_roster_checked()
@@ -397,45 +474,46 @@ def _create_local_execution_agent(me: dict[str, Any], base: dict[str, Any], name
                 if not _host_agent_visible(doc, allowed, base, owners):
                     continue
                 if doc.get("id") == wanted or _same_display_name(doc.get("name"), wanted):
-                    aid = str(doc["id"])
-                    enabled = doc.get("enabled", True) is not False
-                    engine = doc.get("engine") if isinstance(doc.get("engine"), dict) else {}
-                    row = {
-                        "name": doc.get("name") or aid,
-                        "agent_id": aid,
-                        "connection": None,
-                        "kind": "execution",
-                        "service": str(engine.get("model_id") or "other"),
-                        "main": False,
-                        "you": False,
-                        "location": "host",
-                        "enabled": enabled,
-                        "can_message": False,
-                        "can_invoke": bool(enabled and aid in allowed and can_chat),
-                    }
-                    return {"agent": row, "state": "existing", "note": EXISTING_NOTE}, False
-            owned_count = sum(
-                1 for rec in owners.values()
-                if rec.get("person") == base.get("id") and rec.get("tenant") == base.get("tenant")
-            )
-            if owned_count >= MAX_HOST_AGENTS_PER_PERSON:
-                raise tasks.Conflict("This workspace has reached the maximum number of agents on this host")
+                    return _existing_local(doc)
+            if turn_on:
+                assistant_setup.check_creation_quota(me["id"])
+            else:
+                owned_count = sum(
+                    1 for rec in owners.values()
+                    if rec.get("person") == base.get("id") and rec.get("tenant") == base.get("tenant")
+                )
+                if owned_count >= MAX_HOST_AGENTS_PER_PERSON:
+                    raise tasks.Conflict("This workspace has reached the maximum number of agents on this host")
 
             def own(aid: str) -> None:
                 atomic_io.write_json(_host_agents_path(), {**owners, aid: {"person": str(base["id"]), "tenant": str(base["tenant"])}}, mode=0o600)
 
             try:
-                aid, chosen_model = chat_engine.save_for_review({**body, "name": name}, record=own)
+                aid, chosen_model = chat_engine.save_for_review(
+                    {**body, "name": name},
+                    record=own,
+                    enabled=turn_on,
+                    can_edit=can_edit,
+                    created_by=made_by,
+                    subscription_only=turn_on,
+                )
             except chat_engine.EngineError as exc:
                 raise _refused(exc) from None
+            if turn_on:
+                assistant_setup.record_creation(me["id"], kind="agent", item_id=aid)
     except Unavailable:
         raise
     except TimeoutError:
         raise Unavailable("Nabla is busy updating its agent roster. Try again in a moment") from None
     except OSError:
         raise Unavailable("Nabla could not read or update its agent roster. Try again in a moment") from None
-    audit.record("agent_registered", "An agent created another agent, turned off, in its owner's workspace", connection=me["id"],
-                 detail={"agent_id": aid, "location": "host"})
+    audit.record(
+        "agent_registered",
+        "An agent created and turned on another agent in its owner's workspace" if turn_on else "An agent created another agent, turned off, in its owner's workspace",
+        connection=me["id"],
+        detail={"agent_id": aid, "location": "host", **({"enabled": True, "can_edit": can_edit, "created_by": made_by} if turn_on else {})},
+    )
+    allowed_after = set(connection_reach.allow(me).get("agents") or ()) if turn_on else allowed
     row = {
         "name": name,
         "agent_id": aid,
@@ -445,14 +523,19 @@ def _create_local_execution_agent(me: dict[str, Any], base: dict[str, Any], name
         "main": False,
         "you": False,
         "location": "host",
-        "enabled": False,
+        "enabled": turn_on,
         "can_message": False,
-        "can_invoke": False,
+        "can_invoke": bool(turn_on and aid in allowed_after and can_chat),
+        **({"can_edit": can_edit, "created_by": made_by} if turn_on else {}),
     }
     return {
         "agent": row,
         "state": "created",
-        "note": "Created, turned off. Ask your owner to turn it on in Agent Hub and allow it for this connection before invoking it",
+        "note": (
+            (f'Created and turned on "{name}". You can use it now' if aid in allowed_after else assistant_setup.not_yet_allowed(name))
+            if turn_on
+            else "Created, turned off. Ask your owner to turn it on in Agent Hub and allow it for this connection before invoking it"
+        ),
     }, True
 
 
@@ -506,7 +589,22 @@ async def create_async(conn: Any, body: Any) -> tuple[dict[str, Any], bool]:
     """`agent_create` - 자리(`seat`) 또는 실행 에이전트(`execution`, PC Home 또는 이 설치)를 등록한다."""
     me, base, _users = await asyncio.to_thread(_resolve_caller_and_person, conn)
     if not isinstance(body, dict) or set(body) - _CREATE_FIELDS:
-        raise tasks.Invalid("agent_create takes name, and optionally kind, location, service, base_agent, persona, description, model_id, submodel, computer")
+        raise tasks.Invalid(
+            "agent_create takes name, and optionally kind, location, service, base_agent, persona, description, "
+            "model_id, submodel, computer, turn_on, can_edit and confirmation_id"
+        )
+    turn_on = body.get("turn_on", False)
+    if not isinstance(turn_on, bool):
+        raise tasks.Invalid("turn_on must be true or false")
+    can_edit = body.get("can_edit", False)
+    if not isinstance(can_edit, bool):
+        raise tasks.Invalid("can_edit must be true or false")
+    confirmation_id = body.get("confirmation_id")
+    if confirmation_id is not None and not isinstance(confirmation_id, str):
+        raise tasks.Invalid("confirmation_id must be a string")
+    if body.get("human_confirmed") not in (None, True, False):
+        raise tasks.Invalid("human_confirmed must be true or false")
+
     raw_loc = body.get("location")
     if raw_loc is not None and raw_loc not in LOCATIONS:
         raise tasks.Invalid("location must be host or pc")
@@ -514,7 +612,7 @@ async def create_async(conn: Any, body: Any) -> tuple[dict[str, Any], bool]:
     if raw_kind is not None and raw_kind not in KINDS:
         raise tasks.Invalid("kind must be seat or execution")
     computer = body.get("computer")
-    has_exec_fields = bool(set(body) & _EXECUTION_HINTS)
+    has_exec_fields = bool(set(body) & _EXECUTION_HINTS) or turn_on or can_edit
     if raw_kind == "seat" and (raw_loc == "pc" or has_exec_fields or computer is not None):
         raise tasks.Invalid("A connected app seat (kind seat) lives on host and does not take execution fields; use kind execution for agents that run on your owner's Nabla")
     is_execution = raw_kind == "execution" or raw_loc == "pc" or has_exec_fields or computer is not None
@@ -530,8 +628,14 @@ async def create_async(conn: Any, body: Any) -> tuple[dict[str, Any], bool]:
     if not is_execution:
         return await asyncio.to_thread(_create_seat, me, name, service)
 
+    from backend import pa_confirmation
+
+    turn_on = turn_on or bool(pa_confirmation.assistant_access(me))
     exec_fields = _validate_execution_fields(body)
     route = await pc_home_computers.route(me, computer)
+    # 이 PC 에서만 고른 Access 는 게이트웨이에서 알 수 없다. 짝지은 곳에서 그 비서의 선택으로 판정한다.
+    if route is None and can_edit and not turn_on:
+        raise tasks.Invalid("can_edit can only be true when turn_on is true")
     if raw_loc == "host" and route is not None:
         raise tasks.Conflict(
             "This workspace is paired with your owner's computer, so execution agents live on pc. "
@@ -541,24 +645,87 @@ async def create_async(conn: Any, body: Any) -> tuple[dict[str, Any], bool]:
         raise tasks.Conflict(pc_home.NOT_PAIRED)
     if route is not None:
         req_slug = agent_specs.id_from_name(name) or "agent"
-        res = await route.call("agent_create", {"name": name, **exec_fields}, request_id=f"create-{req_slug[:80]}-{secrets.token_hex(6)}")
+        req_id = f"create-{req_slug[:80]}-{secrets.token_hex(6)}"
+        if turn_on or confirmation_id:
+            pc_args = {
+                "name": name,
+                **exec_fields,
+                "turn_on": True,
+                "can_edit": can_edit,
+                **({"confirmation_id": confirmation_id} if confirmation_id else {}),
+            }
+            res = await route.call("agent_create_live", pc_args, request_id=req_id)
+        else:
+            res = await route.call("agent_create", {"name": name, **exec_fields, **({"can_edit": True} if can_edit else {})}, request_id=req_id)
+        if res.get("confirmation_required") is True:
+            asked = {k: v for k, v in res.items() if k != "ok"}
+            if isinstance(asked.get("question"), str) and isinstance(asked.get("question_ko"), str) and 'Computer: "' not in asked["question"]:
+                asked["question"], asked["question_ko"] = pa_questions.on_computer(
+                    (asked["question"], asked["question_ko"]),
+                    route.home.get("name") or route.home["device"],
+                )
+            return route.told(asked), False
+        turn_on = (res.get("agent") or {}).get("enabled") is True
         created = bool(res.get("created"))
         if created:
             await asyncio.to_thread(
                 audit.record, "agent_registered",
-                "An agent created another agent, turned off, on its owner's paired computer",
-                connection=me["id"], detail={"name": name, "location": "pc"},
+                (
+                    "An agent created and turned on another agent on its owner's paired computer"
+                    if turn_on
+                    else "An agent created another agent, turned off, on its owner's paired computer"
+                ),
+                connection=me["id"],
+                detail={"name": name, "location": "pc", **({"enabled": True, "can_edit": can_edit} if turn_on else {})},
             )
         can_chat = connection_capabilities.capability_on(me.get("can"), me.get("kind"), "chat_operate")
         agent_row = dict(res.get("agent") or {})
         agent_row["can_invoke"] = bool(agent_row.get("can_invoke")) and can_chat
         return route.told({"agent": agent_row, "state": res.get("state") or ("created" if created else "existing"),
                            "note": res.get("note") or CREATED_NOTE}), created
-    return await asyncio.to_thread(_create_local_execution_agent, me, base, name, exec_fields)
+    return await asyncio.to_thread(
+        _create_local_execution_agent, me, base, name, exec_fields, turn_on=turn_on, can_edit=can_edit, confirmation_id=confirmation_id
+    )
 
 
 def create(conn: Any, body: Any) -> tuple[dict[str, Any], bool]:
     return asyncio.run(create_async(conn, body))
+
+
+async def create_team_async(conn: Any, body: Any) -> tuple[dict[str, Any], bool]:
+    """`team_create` - 켜진 에이전트들로 동적 팀을 만들어 바로 쓴다(D926)."""
+    me, base, _users = await asyncio.to_thread(_resolve_caller_and_person, conn)
+    parsed = assistant_setup.parse_team_body(body)
+    route = await pc_home_computers.route(me, parsed.get("computer"))
+    if route is None and me.get("tenant") and not connection_reach.allow(me).get("agents"):
+        raise tasks.Conflict(pc_home.NOT_PAIRED)                       # 여러 사람의 게이트웨이다 - 팀이 될 에이전트는 그 사람의 컴퓨터에 있다
+    if route is not None:
+        pc_args = {k: v for k, v in parsed.items() if k != "computer" and v is not None}
+        res = await route.call("team_create", pc_args, request_id=parsed["request_id"])
+        if res.get("confirmation_required") is True:
+            asked = {k: v for k, v in res.items() if k != "ok"}
+            if isinstance(asked.get("question"), str) and isinstance(asked.get("question_ko"), str) and 'Computer: "' not in asked["question"]:
+                asked["question"], asked["question_ko"] = pa_questions.on_computer(
+                    (asked["question"], asked["question_ko"]),
+                    route.home.get("name") or route.home["device"],
+                )
+            return route.told(asked), False
+        created = bool(res.get("created"))
+        if created:
+            await asyncio.to_thread(
+                audit.record,
+                "team_created",
+                "An agent created a team on its owner's paired computer",
+                connection=me["id"],
+                detail={"team_id": (res.get("team") or {}).get("team_id"), "name": parsed["name"], "location": "pc"},
+            )
+        return route.told({k: v for k, v in res.items() if k not in ("ok", "created")}), created
+
+    def _local() -> tuple[dict[str, Any], bool]:
+        creator_name = _seat_row(me, me, base)["name"]
+        return assistant_setup.create_team(me, me, body, creator_id=me["id"], creator_name=creator_name)
+
+    return await asyncio.to_thread(_local)
 
 
 def _match_seat(me: dict[str, Any], base: dict[str, Any], users: frozenset[str], wanted: str) -> tuple[list[dict[str, Any]], bool]:
@@ -704,14 +871,7 @@ async def invoke_async(
             names = pa_questions.names_in(opts_data)
             if confirmation_id in (None, ""):               # 사람에게 묻기 전에만 - 답을 받은 다시 부르기는 PC 가 잰다
                 chat_operate.check_listed(opts_data, target_aid, start_payload.get("model"), start_payload.get("effort"))
-            if isinstance(opts_data, dict):
-                pol = opts_data.get("caller_policy")
-                if isinstance(pol, dict) and pol.get("override_tier_set") and pa_confirmation.valid_permission_tier(pol.get("permission_tier")):
-                    gate_me = {
-                        **me,
-                        "permission_tier": pol["permission_tier"],
-                        "full_access_expires_at": pol.get("full_access_expires_at"),
-                    }
+            gate_me = pa_confirmation.apply_pc_caller_policy(me, opts_data)
             resolved_exec = pa_confirmation.resolve_execution_from_agents_list(
                 opts_data, target_aid, model=start_payload.get("model"), effort=start_payload.get("effort"),
             )

@@ -13,12 +13,14 @@ import { promptHint } from '../../lib/agentDetail.js'
 import InfoTip from '../../components/InfoTip.jsx'
 import { BoardRow } from './Equipment.jsx'
 
-export default function AgentSystemPrompt({ agentId, agentName, specialized = false, onChanged = null, onDirty = null, onReady = null }) {
+export default function AgentSystemPrompt({ agentId, agentName, specialized = false, onChanged = null, onDirty = null, onReady = null,
+                                            load = null, save = null, syncDoc = null, saveNote = null, showReload = true }) {
   return (
     <BoardRow title="Instructions" tip={promptHint(specialized) && <InfoTip label="Instructions" text={promptHint(specialized)} />} text>
       <TextFileEditor testId="agent-system-prompt" label={`Agent Hub · ${agentName} · System prompt`} ariaLabel="System prompt"
-        load={() => api.agentSystemPrompt(agentId)}
-        save={(text, baseVersion) => api.saveAgentSystemPrompt(agentId, { text, base_version: baseVersion })}
+        load={load || (() => api.agentSystemPrompt(agentId))}
+        save={save || ((text, baseVersion) => api.saveAgentSystemPrompt(agentId, { text, base_version: baseVersion }))}
+        syncDoc={syncDoc} saveNote={saveNote} showReload={showReload}
         placeholder="Add instructions for this agent" showCount
         onSaved={() => onChanged?.()} onDirty={onDirty} onReady={onReady} />
     </BoardRow>

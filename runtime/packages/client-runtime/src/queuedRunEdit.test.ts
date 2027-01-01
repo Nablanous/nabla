@@ -42,9 +42,15 @@ describe("resolveQueuedEditExit", () => {
 });
 
 describe("queuedRunEditBlockedReason", () => {
-  it("blocks edits only while a question holds the composer", () => {
+  it("blocks edits while a question or another edit holds the composer", () => {
     expect(queuedRunEditBlockedReason({ openQuestionCount: 0 })).toBeNull();
     expect(queuedRunEditBlockedReason({ openQuestionCount: 1 })).toBe(
+      "Answer the question to edit queued messages",
+    );
+    expect(queuedRunEditBlockedReason({ openQuestionCount: 0, otherEditOpen: true })).toBe(
+      "Save or cancel the current edit to edit another message",
+    );
+    expect(queuedRunEditBlockedReason({ openQuestionCount: 1, otherEditOpen: true })).toBe(
       "Answer the question to edit queued messages",
     );
   });

@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -57,6 +58,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as NablaAgentDirectory from "../nabla/NablaAgentDirectory.ts";
+import { antigravityRunsUnasked } from "../nabla/antigravityApproval.ts";
 import { NablaAgentOverlayResolver } from "../nabla/NablaAgentOverlayResolver.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import * as NablaConfig from "../nabla/NablaConfig.ts";
@@ -1610,22 +1612,39 @@ it.effect("gives outside clients an upload URL on the origin their request reach
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const listingProbe = Effect.fn("listingProbe")(function* (
+  threadId: ThreadId,
+  capabilities: ReadonlySet<McpInvocationContext.McpCapability>,
+) {
+  const registry = yield* McpSessionRegistry.__testing.make({ now: () => 0 }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+  const { config } = yield* registry.issue({
+    threadId,
+    providerInstanceId: McpToolAccessTestkit.liveThreadShell(threadId).providerInstanceId,
+    capabilities,
+    exactCapabilities: true,
+  });
+  const scope = (yield* registry.resolve(config.authorizationHeader.slice("Bearer ".length)))!;
+  return { scope, listed: config.listedTools! };
+});
+
 it.effect("hides tools for links and refuses another environment while the beta is off", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const token = "linksToken";
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId,
-        requestNamespace: token,
-        thread: {
-          threadId: ThreadId.make("thread-links"),
-          providerSessionId: token,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
+      const { scope, listed: recorded } = yield* listingProbe(
+        ThreadId.make("thread-links"),
+        new Set(["orchestration"]),
+      );
       const LinksToolkit = Toolkit.make(
         Tool.make("links", {
           description: "Lists links.",
@@ -1728,6 +1747,20 @@ it.effect("hides tools for links and refuses another environment while the beta 
         isError: true,
         content: [{ text: expect.stringContaining("cannot reach linked environments") }],
       });
+      expect(recorded()).toEqual(new Set(["links", "where"]));
+      yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      expect(recorded()).toBeUndefined();
+      expect(yield* listed()).toEqual(["where"]);
+      expect(recorded()).toEqual(new Set(["where"]));
+      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
+      expect(yield* listed()).toContain("links");
+      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
+      expect(recorded()).toEqual(new Set(["links", "where"]));
+      yield* settings.updateSettings({ linkedEnvironmentsEnabled: false });
+      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
+      expect(recorded()).toBeUndefined();
+      expect(yield* listed()).toEqual(["links", "where"]);
+      expect(recorded()).toEqual(new Set(["links", "where"]));
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1942,8 +1975,9 @@ it.effect(
           capabilities,
           issuedAt: 1,
         });
+        const orgProbe = yield* listingProbe(orgThreadId, new Set(["orchestration", "nabla"]));
         const scopes = new Map<string, McpInvocationContext.McpThreadInvocationScope>([
-          ["orgToken", scopeFor("orgToken", orgThreadId, new Set(["orchestration", "nabla"]))],
+          ["orgToken", orgProbe.scope],
           [
             "personalToken",
             scopeFor("personalToken", personalThreadId, new Set(["orchestration", "nabla"])),
@@ -1998,6 +2032,8 @@ it.effect(
         };
         let reporting = false;
         let reviewReports = false;
+        const reportingGrant = Symbol();
+        const reviewGrant = Symbol();
         const sessions = yield* McpProviderSessions.McpProviderSessions;
         const caller = scopes.get("taskToken")!.thread;
         yield* sessions.set({
@@ -2043,6 +2079,10 @@ it.effect(
             Layer.mock(NablaReports.NablaReports)({
               enabled: () => reporting,
               reviewEnabled: () => reviewReports,
+              listingGrant: (group) => {
+                if (group === "review") return reviewReports ? reviewGrant : undefined;
+                return reporting ? reportingGrant : undefined;
+              },
               hasRead: () => Effect.succeed(false),
               submit: (_, { title }) =>
                 Effect.succeed({
@@ -2244,6 +2284,10 @@ it.effect(
             expect(hidden).not.toContain("nabla_build_agent");
             expect(hidden).not.toContain("nabla_change_agents");
           }
+          for (const name of Object.values(NABLA_STUDIO_SAVE_TOOLS)) {
+            expect((yield* listedTools("orgToken", deferred)).tools).toContain(name);
+            expect((yield* listedTools("subagentToken", deferred)).tools).not.toContain(name);
+          }
         }
 
         for (const token of ["personalToken", "subagentToken", "taskToken", "outsideToken"]) {
@@ -2429,9 +2473,32 @@ it.effect(
         );
         expect((yield* listedTools("orgToken", true)).searched).toContain("nabla_org_claims");
 
-        // Dynamic directory updates reflect on the next tools/list.
+        // Each changing tool group invalidates the old listing before the next tools/list.
+        for (const disable of [
+          () => {
+            reporting = false;
+          },
+          () => {
+            reviewReports = false;
+          },
+        ]) {
+          const names = (yield* listedTools("orgToken")).tools;
+          expect(orgProbe.listed()).toEqual(new Set(names));
+          disable();
+          expect(orgProbe.listed()).toBeUndefined();
+        }
+        expect((yield* listedTools("orgToken")).tools).toContain("nabla_org_sessions");
+        expect(orgProbe.listed()?.has("nabla_org_sessions")).toBe(true);
+        yield* orgDirectory.replace([orgThreadId, personalThreadId]);
+        expect(orgProbe.listed()?.has("nabla_org_sessions")).toBe(true);
         yield* orgDirectory.replace([personalThreadId]);
+        yield* orgDirectory.replace([orgThreadId]);
+        expect(orgProbe.listed()).toBeUndefined();
+        expect((yield* listedTools("orgToken")).tools).toContain("nabla_org_sessions");
+        yield* orgDirectory.replace([personalThreadId]);
+        expect(orgProbe.listed()).toBeUndefined();
         expect((yield* listedTools("orgToken")).tools).not.toContain("nabla_org_sessions");
+        expect(orgProbe.listed()?.has("nabla_org_sessions")).toBe(false);
         expect((yield* listedTools("personalToken")).tools).toEqual(
           expect.arrayContaining(ORG_NAMES),
         );
@@ -3287,6 +3354,8 @@ it.effect(
           Tool.make("nabla_memory_search", { description: "Searches Nabla memory." }),
           Tool.make("nabla_memory_write", { description: "Saves Nabla memory." }),
           Tool.make("nabla_memory_forget", { description: "Deletes Nabla memory." }),
+          Tool.make("nabla_skills_save", { description: "Saves a skill." }),
+          Tool.make("nabla_tools_save", { description: "Saves a tool." }),
           Tool.make("nabla_skills_search", { description: "Searches Nabla skills." }),
           Tool.make("nabla_skills_read", { description: "Reads a Nabla skill." }),
         );
@@ -3299,6 +3368,8 @@ it.effect(
                 nabla_memory_search: reads,
                 nabla_memory_write: reads,
                 nabla_memory_forget: reads,
+                nabla_skills_save: reads,
+                nabla_tools_save: reads,
                 nabla_skills_search: reads,
                 nabla_skills_read: reads,
               }),
@@ -3336,44 +3407,48 @@ it.effect(
           exactCapabilities: true,
           nablaMemoryReadOnly: false,
         });
-        const baseHeaders = {
-          authorization: issued.config.authorizationHeader,
-          accept: "application/json, text/event-stream",
-          "nabla-engine-tool-exposure": "deferred",
-        };
-        const initRes = yield* httpClient.post("/mcp", {
-          headers: baseHeaders,
-          body: HttpBody.text(
-            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-            "application/json",
-          ),
+        const connect = Effect.fnUntraced(function* (credential: typeof issued, deferred: boolean) {
+          const baseHeaders = {
+            authorization: credential.config.authorizationHeader,
+            accept: "application/json, text/event-stream",
+            ...(deferred ? { "nabla-engine-tool-exposure": "deferred" } : {}),
+          };
+          const initRes = yield* httpClient.post("/mcp", {
+            headers: baseHeaders,
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+          const sessionId = initRes.headers["mcp-session-id"]!;
+          const rpc = (method: string, params: object) =>
+            httpClient
+              .post("/mcp", {
+                headers: {
+                  ...baseHeaders,
+                  "mcp-session-id": sessionId,
+                  "mcp-protocol-version": "2025-06-18",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                  "application/json",
+                ),
+              })
+              .pipe(
+                Effect.flatMap((response) => response.text),
+                Effect.map((text): unknown =>
+                  text
+                    .split("\n")
+                    .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                    .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
+                    .find((message) => message.id === 2),
+                ),
+              );
+          return rpc;
         });
-        const sessionId = initRes.headers["mcp-session-id"]!;
-        const rpc = (method: string, params: object) =>
-          httpClient
-            .post("/mcp", {
-              headers: {
-                ...baseHeaders,
-                "mcp-session-id": sessionId,
-                "mcp-protocol-version": "2025-06-18",
-              },
-              body: HttpBody.text(
-                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
-                "application/json",
-              ),
-            })
-            .pipe(
-              Effect.flatMap((response) => response.text),
-              Effect.map((text): unknown =>
-                text
-                  .split("\n")
-                  .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
-                  .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
-                  .find((message) => message.id === 2),
-              ),
-            );
-        const listNames = () =>
-          rpc("tools/list", {}).pipe(
+        const rpc = yield* connect(issued, true);
+        const listNames = (call = rpc) =>
+          call("tools/list", {}).pipe(
             Effect.map((body) =>
               (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
                 .map((listed) => listed.name)
@@ -3391,29 +3466,120 @@ it.effect(
             ),
           );
 
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const folder = path.join(profile, "antigravity-acp", "mcp", "nabla-engine");
+        yield* fs.makeDirectory(folder, { recursive: true });
+        const writes = [
+          "nabla_memory_write",
+          "nabla_memory_forget",
+          "nabla_skills_save",
+          "nabla_tools_save",
+        ];
+        for (const name of writes) yield* fs.writeFileString(path.join(folder, name + ".json"), "");
+        const unaskedWrites = (credential = issued) =>
+          writes.filter((name) => {
+            const file = path.join(folder, name + ".json");
+            return antigravityRunsUnasked(
+              {
+                sessionId: "native-session",
+                options: [],
+                toolCall: {
+                  toolCallId: "read-description",
+                  name: "read_file",
+                  kind: "read",
+                  locations: [{ path: file }],
+                  rawInput: { Path: file },
+                },
+              },
+              profile,
+              credential.config.listedTools?.(),
+            );
+          });
+
         // Initially writable
         expect(yield* listNames()).toEqual([
           "nabla_memory_forget",
           "nabla_memory_search",
           "nabla_memory_write",
           "nabla_skills_read",
+          "nabla_skills_save",
           "nabla_skills_search",
+          "nabla_tools_save",
           "tool_search",
         ]);
+        expect(unaskedWrites()).toEqual(writes);
+
+        // Another session shares the files, but gets its own non-deferred listing.
+        const other = yield* registry.issue({
+          threadId: ThreadId.make("thread-other-profile-user"),
+          providerInstanceId: issued.config.providerInstanceId,
+          capabilities: new Set(["nabla"]),
+          exactCapabilities: true,
+          nablaMemoryReadOnly: true,
+        });
+        const otherRpc = yield* connect(other, false);
+        expect(other.config.listedTools?.()).toBeUndefined();
+        expect(unaskedWrites(other)).toEqual([]);
+        const otherNames = yield* listNames(otherRpc);
+        expect(otherNames).toContain("nabla_memory_search");
+        expect(otherNames).not.toContain("tool_search");
+        expect(other.config.listedTools?.()).toEqual(new Set(otherNames));
+        expect(unaskedWrites(other)).toEqual([]);
+        expect(unaskedWrites()).toEqual(writes);
+
+        // The newer protocol lists without an initialized session, and its answer counts too.
+        const stateless = yield* registry.issue({
+          threadId: ThreadId.make("thread-newer-protocol"),
+          providerInstanceId: issued.config.providerInstanceId,
+          capabilities: new Set(["nabla"]),
+          exactCapabilities: true,
+          nablaMemoryReadOnly: true,
+        });
+        yield* httpClient
+          .post("/mcp", {
+            headers: {
+              authorization: stateless.config.authorizationHeader,
+              accept: "application/json, text/event-stream",
+              "mcp-protocol-version": "2026-07-28",
+              "mcp-method": "tools/list",
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/list",
+                params: {
+                  _meta: {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { name: "probe", version: "1.0.0" },
+                  },
+                },
+              }),
+              "application/json",
+            ),
+          })
+          .pipe(Effect.flatMap((response) => response.text));
+        expect(stateless.config.listedTools?.()).toEqual(new Set(otherNames));
 
         // Writable -> read-only on the SAME initialized session
         expect(yield* registry.setNablaMemoryReadOnly!(threadId, true)).toBe(true);
         expect(announcements).toEqual([1]);
+        expect(issued.config.listedTools?.()).toBeUndefined();
         expect(yield* listNames()).toEqual([
           "nabla_memory_search",
           "nabla_skills_read",
           "nabla_skills_search",
           "tool_search",
         ]);
+        expect(unaskedWrites()).toEqual([]);
         expect(yield* searchWrite()).toEqual({
           tools: [{ name: "nabla_memory_search", description: "Searches Nabla memory." }],
         });
 
+        expect(unaskedWrites()).toEqual([]);
         // Unchanged read-only -> read-only causes zero announcement churn
         expect(yield* registry.setNablaMemoryReadOnly!(threadId, true)).toBe(false);
         expect(announcements).toEqual([1]);
@@ -3426,9 +3592,12 @@ it.effect(
           "nabla_memory_search",
           "nabla_memory_write",
           "nabla_skills_read",
+          "nabla_skills_save",
           "nabla_skills_search",
+          "nabla_tools_save",
           "tool_search",
         ]);
+        expect(unaskedWrites()).toEqual(writes);
         expect(
           (
             (yield* searchWrite()) as { readonly tools: ReadonlyArray<{ readonly name: string }> }
@@ -3436,6 +3605,10 @@ it.effect(
             .map((tool) => tool.name)
             .sort(),
         ).toEqual(["nabla_memory_forget", "nabla_memory_search", "nabla_memory_write"]);
+        yield* registry.revokeProviderSession(issued.config.providerSessionId);
+        expect(issued.config.listedTools?.()).toBeUndefined();
+        expect(unaskedWrites()).toEqual([]);
+        expect(other.config.listedTools?.()).toEqual(new Set(otherNames));
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
 );

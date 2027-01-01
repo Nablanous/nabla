@@ -42,6 +42,7 @@ import { blankTeam, teamSlug, uniqueTeamId, UNTITLED_TEAM } from '../lib/teamDoc
 import { canvasTicket, landCopy } from '../lib/canvasSave.js'
 import BuilderToolbar from './build/BuilderToolbar.jsx'
 import { InspectorResize } from './build/InspectorResize.jsx'
+import DecisionInspector from './inspector/DecisionInspector.jsx'
 import { ShortcutsDialog } from './build/ToolbarMenus.jsx'
 import { MultiSelectPanel } from './build/MultiSelectPanel.jsx'
 import { RunSheet } from './build/RunSheet.jsx'
@@ -1146,6 +1147,8 @@ export default function StructureEditor({
       : conditionProblem ? CONDITION_BLOCK : ''
   // 인스펙터는 선택이 있거나 Team settings 를 열었을 때만 그린다(S1) — 아니면 캔버스가 전폭을 쓴다
   const panelOpen = !!working && (selEdge != null || selectedIds.length > 0 || configOpen)
+  const decision = selEdge == null && selectedIds.length === 1
+    ? working?.graph.nodes.find(node => node.id === selectedIds[0])?.decision : null
   // 팀 고르기에는 저장한 팀만. 숨김 규칙은 Team 홈과 **같은 하나**(isHiddenGroup — 내부 그룹)다. 옛 셀렉트는 내부만 빼서
   // 홈 4개 · 셀렉트 6개로 갈렸다(D118 감사 F-23). 목록에 없는 working(아직 저장 안 한 새 팀 — 서버 목록이 빼는 내부 그룹
   // 팀도 같다)은 목록에 한 줄 더 보이고, 저장한 적이 없으면 `Unsaved` 가 붙는다.
@@ -1305,13 +1308,15 @@ export default function StructureEditor({
             주체가 사람이 아니게 되는 경로는 그 축을 무너뜨린다. 남은 것은 인스펙터 하나라
             세그먼트 탭도 같이 없앴다(선택지가 하나면 탭은 잡음이다). */}
         {panelOpen && (
-        <div data-testid="inspector" style={{ width: inspectorWidth }} className="relative shrink-0 border-l border-line bg-panel flex flex-col">
+        <div data-testid="inspector" style={{ width: inspectorWidth, maxWidth: decision ? '100%' : undefined }} className="relative shrink-0 border-l border-line bg-panel flex flex-col">
           <InspectorResize width={inspectorWidth} onChange={setInspectorWidth} onCommit={(w) => writeStored(INSPECTOR_WIDTH_KEY, String(w))} />
           <div className="flex-1 min-h-0 overflow-y-auto">
           {selEdge != null ? (
             <EdgeEditor key={'e' + selEdge} working={working} onChange={applyEdgeChange}
               edgeIndex={selEdge} onDeselect={clearSel} roster={registry?.roster || EMPTY_ROSTER}
               onSelectEdge={(i) => selectEdge(i)} onConditionProblem={setConditionProblem} />
+          ) : decision ? (
+            <DecisionInspector key={decision.tool + decision.version} decision={decision} onClose={clearSel} />
           ) : selectedIds.length === 1 ? (
             <NodeEditor key={'node-' + nodeEditorKey.current.n} working={working} onChange={applyChange} nodeId={selectedIds[0]}
               registry={registry} refreshRegistry={refreshRegistry} runDetail={runA.runDetail}

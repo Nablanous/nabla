@@ -3754,7 +3754,7 @@
         "yolo": [
           "--dangerously-skip-permissions"
         ],
-        "docs_url": "https://www.antigravity.google/docs/cli/install/",
+        "docs_url": "https://antigravity.google/docs/getting-started/#setup",
         "logged_in": null,
         "model_id": "antigravity",
         "adapter": "agy",
@@ -3779,7 +3779,7 @@
           "name": "Antigravity",
           "install": "irm https://antigravity.google/cli/install.ps1 | iex",
           "update": null,
-          "guide": "https://www.antigravity.google/docs/cli/install/",
+          "guide": "https://antigravity.google/docs/getting-started/#setup",
           "note": null
         }
       },
@@ -3793,13 +3793,13 @@
           "name": "Antigravity",
           "install": "irm https://antigravity.google/cli/install.ps1 | iex",
           "update": null,
-          "guide": "https://www.antigravity.google/docs/cli/install/",
+          "guide": "https://antigravity.google/docs/getting-started/#setup",
           "note": null
         }
       },
       "expect": {
         "install": "irm https://antigravity.google/cli/install.ps1 | iex",
-        "guide": "https://www.antigravity.google/docs/cli/install/",
+        "guide": "https://antigravity.google/docs/getting-started/#setup",
         "note": null,
         "install_unix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
         "login": {
@@ -4876,7 +4876,7 @@
         "yolo": [
           "--yolo"
         ],
-        "docs_url": "https://cursor.com/docs/cli/installation",
+        "docs_url": "https://docs.grok.com/build/whats-new",
         "logged_in": null,
         "model_id": null,
         "adapter": null,

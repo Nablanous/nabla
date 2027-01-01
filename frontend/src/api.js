@@ -387,6 +387,7 @@ const computerCalls = (deviceId) => {
     engine: { targets: () => apiFetch(`${base}/engine/targets`).then(EJ) },
     stopRun: (id) => POST(`${base}/runs/${seg(id)}/stop`, {}),
     agentHub: () => apiFetch(`${base}/agent-hub`).then(J),
+    agentHubAgent: (id) => apiFetch(`${base}/agent-hub/agents/${seg(id)}`).then(J),
     providerAccounts: ({ opened = false, signal } = {}) => apiFetch(`${base}/provider-accounts${opened ? '?opened=true' : ''}`, { signal }).then(J),
     startSignIn: (agentId, attempt) => POST(`${base}/provider-sign-ins`, { agent_id: agentId, attempt }),
     signIn: (attempt, signal) => apiFetch(signIn(attempt), { signal }).then(J),
@@ -401,11 +402,12 @@ const computerCalls = (deviceId) => {
   }
 }
 
-/** 그 컴퓨터의 대화에 선 나머지 카드(D886) - 팀 · 도구 · 평가 · 능력 · 루틴 · 공급자와, 카드 하나(`{ thread, item }`)가 시작한 스웜이나 시험. 이미 카드의 것이 있으면 저장은 그것으로 답한다 */
+/** 그 컴퓨터의 대화에 선 나머지 카드와 목록(D886 · D918 · D919) - 팀 · 도구 · 평가 · 능력 · 루틴 · 설정 요청 · 기다림 · 공급자와, 카드 하나(`{ thread, item }`)가 시작한 스웜이나 시험. 이미 카드의 것이 있으면 저장은 그것으로 답한다 */
 function cardCalls(base) {
-  const read = (path) => apiFetch(`${base}/${path}`).then(J)
+  const read = (path, signal) => apiFetch(`${base}/${path}`, signal ? { signal } : undefined).then(J)
   const send = (path, body) => POST(`${base}/${path}`, body)
   const routine = (id) => `routines/${seg(id)}`
+  const setup = (id) => `setup-requests/${seg(id)}`
   return {
     models: () => read('models'),
     teams: (ids) => read(`teams?${new URLSearchParams(ids.map((id) => ['id', id]))}`),
@@ -415,9 +417,18 @@ function cardCalls(base) {
     createEval: (definition) => send('evals', { definition }),
     attachEval: (id, target, targetId) => send('evals/attach', { eval: id, target, targetId }),
     decideCapability: (decision) => send('capability', decision),
+    routines: (signal) => read('routines', signal),
     routine: (id) => read(routine(id)),
     turnRoutineOn: (id, seen) => send(`${routine(id)}/on`, { seen }),
+    turnRoutineOff: (id, seen) => send(`${routine(id)}/off`, { seen: seen ?? '' }),
     runRoutine: (id, seen) => send(`${routine(id)}/run`, { seen }),
+    waiting: (signal) => read('waiting', signal),
+    setupRequest: (id, set) => {
+      const qs = set ? new URLSearchParams(Object.entries(set).filter(([, value]) => value != null)).toString() : ''
+      return read(`${setup(id)}${qs ? `?${qs}` : ''}`)
+    },
+    approveSetup: (id, seen, set) => send(`${setup(id)}/approve`, set && Object.keys(set).length ? { seen, set } : { seen }),
+    declineSetup: (id) => send(`${setup(id)}/decline`, {}),
     providers: () => read('providers'),
     crew: (ask) => send('crew', ask),
     testPlan: (ask) => send('test-plan', ask),
@@ -446,6 +457,9 @@ function readSettings(fresh = false) {
 }
 
 export const api = {
+  forwardAssistantWork: (id) => POST('/api/assistant-work/' + seg(id) + '/forwarded', {}),
+  withdrawAssistantWork: (id) => POST('/api/assistant-work/' + seg(id) + '/withdraw', {}),
+  assistantStrengths: (address, strengths) => PUT('/api/assistant-work/assistants/' + seg(address), { strengths }),
   onboarding: () => apiFetch('/api/onboarding').then(J),
   saveOnboarding: (state) => PUT('/api/onboarding', { state }),
   hermesConnectStatus: ({ cachedOnly = false } = {}) => apiFetch(`/api/hermes/connect/status${cachedOnly ? '?cached_only=1' : ''}`).then(J),
@@ -456,6 +470,8 @@ export const api = {
   importHermes: (body, signal) => POST('/api/hermes-import/import', body, signal),
   hermesRoutines: (signal) => apiFetch('/api/hermes-import/status', { signal }).then(J),
   routines: (projectId = '') => apiFetch(projectId ? `/api/automations/routines?project_id=${encodeURIComponent(projectId)}` : '/api/automations/routines').then(J),
+  routineDecisions: (id = 'pending', signal) => apiFetch('/api/automations/routines?decisions=' + seg(id), { signal, cache: 'no-store' }).then(J),
+  answerRoutineDecision: (routine, id, run) => POST(`/api/automations/routines/${seg(routine)}/decision`, { id, run }),
   share: () => apiFetch('/api/share').then(J),
   setReportMode: (reports) => PUT('/api/share', { reports }),
   deleteReports: () => SEND('DELETE', '/api/share'),
@@ -621,6 +637,7 @@ export const api = {
   inboxOverdue: () => apiFetch('/api/inbox/overdue').then(J),
   personalAgents: () => apiFetch('/api/personal-agents').then(J),
   // Agents 탭의 Personal agents 구역 - 읽기 전용 개요(이름 · 서비스 · 연결 상태 · 권한 상한 · 마지막 보고). 열쇠 · 담당 업무 · 폴더 경로는 오지 않는다
+  assistantWork: (filter = {}) => apiFetch('/api/assistant-work?' + new URLSearchParams(filter)).then(J),
   personalAgentsOverview: () => apiFetch('/api/personal-agents?view=overview').then(J),
   // 지우기(하네스 에이전트 상세의 Remove - 연결도 철회한다). 서버의 `require_human` 이다(D634)
   removePersonalAgent: (id) => apiFetch(`/api/personal-agents/${seg(id)}`, { method: 'DELETE' }).then(J),
@@ -869,6 +886,13 @@ export const api = {
   // `opened` 는 사람이 화면을 열거나 창으로 돌아와서 한 읽기다 - 서버가 로그아웃된 CLI 를 다시 자주 확인한다(D864)
   agentStatus: (id, fresh = false, { cachedOnly = false, opened = false } = {}) =>
     apiFetch(`/api/registry/roster/${seg(id)}/status${cachedOnly ? `?cached_only=1${opened ? '&opened=1' : ''}` : fresh ? '?fresh=1' : opened ? '?opened=1' : ''}`).then(J),
+  // 에이전트 상태 묶음 읽기(D927, 최대 200개) - `fresh` 는 단건 라우트(`agentStatus`)만 쓴다
+  agentStatuses: (ids, { cachedOnly = false, opened = false } = {}) => {
+    const params = new URLSearchParams({ ids: (ids || []).join(',') })
+    if (cachedOnly) params.set('cached_only', '1')
+    if (opened) params.set('opened', '1')
+    return apiFetch(`/api/registry/roster/statuses?${params}`).then(J)
+  },
 
   // Studio 카드 계약(NablaStudioSkill)과 기존 편집기는 같은 버전의 파일을 읽는다.
   studioSkills: {
@@ -889,7 +913,7 @@ export const api = {
     unpublish: (id, baseVersion) => POST(`/api/studio/tools/${seg(id)}/unpublish`, { baseVersion }),
     delete: (id, baseVersion) => apiFetch(`/api/studio/tools/${seg(id)}?baseVersion=${seg(baseVersion)}`, { method: 'DELETE' }).then(J),
     // 저장한 도구를 부르기 · 저장하지 않은 정의를 한 번 돌려 보기(D768 - 본문은 정의의 칸과 `arguments` 다)
-    call: (id, args) => POST(`/api/studio/tools/${seg(id)}/call`, { arguments: args }),
+    call: (id, args, baseVersion) => POST(`/api/studio/tools/${seg(id)}/call`, { arguments: args, baseVersion }),
     try: (body, signal) => POST('/api/studio/tools/try', body, signal),
   },
   // 특화 에이전트에 도구 · MCP 서버 붙이기와 떼기(D769) - `kind` 는 tool | mcp. 스킬은 patchAgentAttachment 가 붙인다
@@ -1278,7 +1302,7 @@ export const api = {
   // ── 채팅 엔진(D648 · D651) — Nabla 화면의 주인 API(포크 저장소의 계약 `docs/nabla/interface.md` 5절). 엔진의 웹 · 서버 출처는 `status()` 가 실행 중에 알려 주고
   // 빌드에 굽지 않는다. `embed()` 는 브라우저 세션만 받고 한 번 쓰는 주소 `{url}` 를 준다 - Chat 의 네이티브 런타임이 처음과 끊긴 뒤에 그 `#token=` 으로
   // 로그인한다(features/chat/runtimeHost.js, D685 M3).
-  // `setAgent` 는 `require_human` 이고 본문은 `{enabled?, delegatable?}` 이거나 `{localModel}` · `{tools}` 하나이거나, 다른 계정이나 회사로 옮기는
+  // `setAgent` 는 `require_human` 이고 본문은 `{enabled}` 이거나 `{localModel}` · `{tools}` 하나이거나, 다른 계정이나 회사로 옮기는
   // `{baseAgent, model?, effort?, permissionCeiling?, runtimeModeCeiling?}` 다(D848). `createAgent`(특화 에이전트 만들기)는 계약 5절의 표에 없는 길이라 본문 꼴은
   // `backend/chat_engine.py` 의 `create_agent` 가 정한다. 오류 본문은 FastAPI 의 `{detail}` 이거나 계약 4절의 `{error: {code, message, hint}}` 다 - 둘 다 읽는다 ──
   engine: {
@@ -1432,12 +1456,15 @@ function connectionAttempt(options) {
 export const connectApi = {
   getStatus: () => apiFetch('/api/connect/status').then(J),
   updateSettings: (patch) => PUT('/api/connect/settings', patch),
-  // 이 컴퓨터와 주인의 AI 앱(D870) - `notice` 는 알림을 띄울지 묻는 되풀이다. 아래 둘은 이 컴퓨터 앞의 사람이 누른 것만 받는다
+  // 이 컴퓨터와 주인의 AI 앱(D870) - `notice` 는 알림을 띄울지 묻는 되풀이다. 연결, 기본 선택, 앱 제거는 이 컴퓨터 앞의 사람이 누른 것만 받는다
   pcHome: ({ notice = false } = {}) => apiFetch(`/api/connect/pc-home${notice ? '?notice=1' : ''}`).then(JE),
   usePcHome: () => POST('/api/connect/pc-home', {}),
   makePcHomeMain: () => PUT('/api/connect/pc-home/main', {}),
+  removePcHomeApp: (id) => apiFetch(`/api/connect/pc-home/apps/${seg(id)}`, { method: 'DELETE' }).then(JE),
   closePcHomeNotice: (kind) => PUT('/api/connect/pc-home/notice', { kind }),
   revokePcHome: () => apiFetch('/api/connect/pc-home', { method: 'DELETE' }).then(JE),
+  pendingAssistantAccess: () => apiFetch('/api/connect/assistant-access').then(J),
+  chooseAssistantAccess: (body) => PUT('/api/connect/assistant-access', body),
   pcHomeCallers: () => apiFetch('/api/connect/pc-home/callers').then(J),
   updatePcHomeCaller: (callerId, body) => PUT(`/api/connect/pc-home/callers/${seg(callerId)}`, body),
   pcHomeCallerActivity: (callerId, limit = 40) => apiFetch(`/api/connect/pc-home/callers/${seg(callerId)}/activity?limit=${Number(limit) || 40}`).then(J),

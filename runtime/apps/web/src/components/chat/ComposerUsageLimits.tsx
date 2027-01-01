@@ -1,16 +1,28 @@
-import type { EnvironmentId, UsageLimitsReport } from "@nabla-engine/contracts";
+import type { EnvironmentId, ServerProvider, UsageLimitsReport } from "@nabla-engine/contracts";
 import type { TimestampFormat } from "@nabla-engine/contracts/settings";
 import { limitsNotice } from "@nabla-engine/shared/usageLimits";
 import { GaugeIcon } from "lucide-react";
 
+import { usePrimarySettings } from "../../hooks/useSettings";
 import { ensureLocalApi } from "../../localApi";
+import { activeClosed, describeAccountClosed } from "../../nabla/accountClosed";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { providerClients } from "../settings/providerDriverMeta";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
-import { LimitWindows, ResetCredits } from "../usage/UsageLimits";
+import { laterPart } from "../../nabla/laterPart";
 import { ComposerBanner } from "./ComposerBanner";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+
+// Nabla: the bars load when the limits are asked for (D927).
+const LimitWindows = laterPart(
+  () => import("../usage/UsageLimits").then((module) => module.LimitWindows),
+  { ahead: 3 },
+);
+const ResetCredits = laterPart(
+  () => import("../usage/UsageLimits").then((module) => module.ResetCredits),
+  { ahead: 3 },
+);
 
 function accountLabel(account: UsageLimitsReport["accounts"][number]): string {
   if (!account.instanceId) return account.label;
@@ -49,6 +61,7 @@ export function usageLimitsBannerItem(
   report: UsageLimitsReport,
   environmentId: EnvironmentId,
   onDismiss: () => void,
+  providers?: readonly ServerProvider[],
 ): ComposerBannerStackItem {
   const [first] = report.accounts;
   const single = report.accounts.length === 1 && first ? first : null;
@@ -65,7 +78,9 @@ export function usageLimitsBannerItem(
     description: summary,
     dismissLabel: "Dismiss usage limits",
     onDismiss,
-    children: <UsageLimitsBannerBody report={report} environmentId={environmentId} />,
+    children: (
+      <UsageLimitsBannerBody report={report} environmentId={environmentId} providers={providers} />
+    ),
   };
 }
 
@@ -105,10 +120,13 @@ export function modelFallbackBannerItem({
 function UsageLimitsBannerBody({
   report,
   environmentId,
+  providers,
 }: {
   readonly report: UsageLimitsReport;
   readonly environmentId: EnvironmentId;
+  readonly providers?: readonly ServerProvider[] | undefined;
 }) {
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const now = Date.parse(report.createdAt);
   return (
     <ComposerBanner.Scroll>
@@ -117,6 +135,11 @@ function UsageLimitsBannerBody({
           const resetCreditInput =
             account.resetCreditInput ??
             (account.instanceId ? { instanceId: account.instanceId } : undefined);
+          const provider = account.instanceId
+            ? providers?.find((candidate) => candidate.instanceId === account.instanceId)
+            : undefined;
+          const closed = activeClosed(provider?.closed, now);
+          const closedInfo = closed ? describeAccountClosed(closed, timestampFormat, now) : null;
           const notice = limitsNotice(account.limits);
           const externalUsage = account.limits.externalUsage;
           return (
@@ -126,8 +149,15 @@ function UsageLimitsBannerBody({
                   <AccountSummary account={account} />
                 </span>
               ) : null}
-              {notice ? (
-                <span className="text-xs text-muted-foreground">{notice}</span>
+              {closedInfo ? (
+                <span
+                  className={`text-xs font-medium ${closedInfo.tone === "error" ? "text-destructive-foreground" : "text-warning-foreground"}`}
+                >
+                  {closedInfo.summary}
+                </span>
+              ) : null}
+              {closed?.why === "refused" ? null : notice ? (
+                !closedInfo && <span className="text-xs text-muted-foreground">{notice}</span>
               ) : (
                 <LimitWindows
                   compact

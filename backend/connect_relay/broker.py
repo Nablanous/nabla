@@ -154,6 +154,7 @@ class HostConnection:
     hook_window: asyncio.BoundedSemaphore = field(default_factory=lambda: asyncio.BoundedSemaphore(HOOK_WINDOW), init=False, repr=False)
     big_hook: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)  # one at a time: side by side on a slow line, all would be late and small ones would find no slot
     ready: bool = True  # False until `greet` - a Host drops a connection whose first message is not hello_ok
+    _queued_before_greet: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
     closed: bool = False
     _close_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
 
@@ -165,7 +166,11 @@ class HostConnection:
         """Tell the Host it is connected. Requests are taken from here on and wait for the lock, so they arrive after it."""
         async with self.send_lock:
             self.ready = True
+            queued = list(self._queued_before_greet)
+            self._queued_before_greet.clear()
             await self.websocket.send_json(hello_ok)
+            for notice in queued:
+                await self.websocket.send_json(notice)
 
     def fail_engine_requests(self) -> None:
         for pending in (*self.pending_mcp.values(), *self.pending_guests.values()):
@@ -411,6 +416,27 @@ class RelayBroker:
         if conn is not None:
             closes.append(conn.close(code=1001, reason=reason))
         await self._close_together(closes)
+
+    async def _deliver_device_removed(self, conn: HostConnection, payload: dict[str, Any]) -> None:
+        """Send one device_removed notice without letting a slow or failing peer delay delete (D924)."""
+        if not self.is_current_host(conn):
+            return
+        try:
+            async with asyncio.timeout(CLOSE_WAIT_S):
+                await conn.send_json(payload)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def notify_device_removed(self, owner_user_id: str, device_id: str, removed_at: int) -> None:
+        """Notify other connected computers of this owner that `device_id` was removed (D924)."""
+        payload = {"type": "device_removed", "device_id": device_id, "removed_at": int(removed_at)}
+        for conn in list(self._hosts.values()):
+            if conn.owner_user_id != owner_user_id or conn.device_id == device_id or not conn.is_open:
+                continue
+            if not conn.ready:
+                conn._queued_before_greet.append(payload)
+            else:
+                self._spawn_cleanup(self._deliver_device_removed(conn, payload))
 
     async def request_engine_mcp(
         self, *, device_id: str, owner: str, issuer: str, operation: str,

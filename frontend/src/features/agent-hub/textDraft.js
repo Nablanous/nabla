@@ -10,6 +10,15 @@ export function draftReducer(state, action) {
   switch (action.type) {
     case 'loaded':
       return { phase: 'ready', doc: action.doc, draft: action.doc.text, saving: false, saved: false, error: null }
+    case 'sync':
+      if (!state.doc) return { phase: 'ready', doc: action.doc, draft: action.doc.text, saving: false, saved: false, error: null }
+      // 이미 고친 글이 있으면 쓴 글을 남기고 기준 판만 갈아 끼운다
+      return {
+        ...state,
+        phase: 'ready',
+        doc: action.doc,
+        draft: state.draft === state.doc.text ? action.doc.text : state.draft,
+      }
     case 'loadFailed':
       return state.doc
         ? { ...state, error: action.problem }

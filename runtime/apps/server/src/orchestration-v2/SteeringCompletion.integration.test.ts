@@ -4,8 +4,6 @@ import {
   ChatAttachmentId,
   CommandId,
   EnvironmentId,
-  GuestMessageId,
-  GuestShareId,
   MessageId,
   EventId,
   NodeId,
@@ -41,6 +39,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { submitGuestMessage } from "../nabla/guestMessageTestkit.ts";
 import { callingTurn } from "../mcp/toolkits/nabla/callingTurn.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -2109,36 +2108,13 @@ it.effect.each(declinedSteerTimings)(
             );
         }
         const messageId = MessageId.make("message:declined");
-        const guestMessageId = GuestMessageId.make("guest-message");
-        if (timing === "guest") {
-          const shareId = GuestShareId.make("share");
-          yield* orchestrator.dispatch({
-            type: "thread.guest-share.open",
-            commandId: CommandId.make("open"),
-            threadId,
-            shareId,
-            host: "env.nabla-engine.test",
-            expiresAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 })),
-          });
-          yield* orchestrator.dispatch({
-            type: "thread.guest-share.redeem",
-            commandId: CommandId.make("redeem"),
-            threadId,
-            shareId,
-            guestName: "Sam",
-          });
-          yield* orchestrator.dispatch({
-            type: "thread.guest-message.submit",
-            commandId: CommandId.make("submit"),
-            threadId,
-            shareId,
-            guestMessageId,
-            text: "Open Paint",
-          });
-        }
+        const guestMessageId =
+          timing === "guest"
+            ? yield* submitGuestMessage(orchestrator.dispatch, threadId)
+            : undefined;
         yield* orchestrator.dispatch({
           type: "message.dispatch",
-          ...(timing === "guest" ? { guestMessageId } : {}),
+          ...(guestMessageId === undefined ? {} : { guestMessageId }),
           commandId: CommandId.make("steer"),
           threadId,
           messageId,
@@ -2172,6 +2148,12 @@ it.effect.each(declinedSteerTimings)(
           const retry = pending.messages.find((message) => message.id === messageId);
           assert.include(retry?.text ?? "", "Open Paint");
           assert.equal(retry?.creationSource, "server");
+          assert.equal(retry?.context?.guest?.name, "Sam");
+          const item = pending.turnItems.find(
+            (row) => row.type === "user_message" && row.messageId === messageId,
+          );
+          assert.ok(item?.type === "user_message");
+          assert.deepEqual(item.context?.guest, retry?.context?.guest);
         }
         if (timing === "queued-model") {
           assert.deepEqual(queued?.modelSelection, steerSelection);
@@ -5204,6 +5186,185 @@ it.effect.each(["running", "ended"] as const)(
         );
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.effect.each([
+  "agent then force",
+  "person then force",
+  "force",
+  "force before start",
+  "force before start with queue",
+  "force with queue",
+  "agent only",
+] as const)("holds peer messages only after a person's Stop (%s)", (scenario) =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const agentOnly = scenario === "agent only";
+    const beforeStart = scenario.startsWith("force before start");
+    const queued = scenario.endsWith("with queue");
+    const { started, events, layer, prepareFirstTurn, startFirstTurn } =
+      yield* nextTurnSelectionHarness(
+        `stop-peer-${scenario.replaceAll(" ", "-")}`,
+        false,
+        true,
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(agentOnly ? Effect.succeed("defer terminal" as const) : Effect.never),
+        ),
+      );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = beforeStart ? (yield* prepareFirstTurn).threadId : yield* startFirstTurn;
+      const read = orchestrator.getThreadProjection(threadId);
+      const peer = (text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(text),
+          text,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("peer"),
+        });
+      if (queued) yield* peer("earlier");
+      if (agentOnly || scenario.endsWith("then force")) {
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop"),
+          threadId,
+          ...(scenario === "person then force" ? {} : { reason: "Stopped by an agent" }),
+        });
+        const draining = yield* worker.runOnce().pipe(Effect.forkScoped);
+        yield* Deferred.await(entered);
+        // Without a terminal event the worker settles an acknowledged interrupt itself.
+        yield* TestClock.adjust(ProviderSessionManager.PROVIDER_INTERRUPT_TIMEOUT_MS);
+        yield* Fiber.join(draining);
+        if (!agentOnly) {
+          assert.isTrue(
+            (yield* read).turnItems.some(
+              (item) => item.type === "run_interrupt_request" && item.unresponsiveAt !== undefined,
+            ),
+          );
+        }
+      }
+      if (!agentOnly) yield* threads.forceStopThread({ threadId });
+      yield* worker.drain();
+      assert.equal((yield* read).runs[0]?.status, "interrupted");
+      yield* peer("later");
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+      const after = yield* read;
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        agentOnly ? ["first", "later"] : beforeStart ? [] : ["first"],
+      );
+      assert.deepEqual(
+        after.runs
+          .filter((run) => run.status === "queued" && run.queueHeld)
+          .map((run) => run.userMessageId),
+        agentOnly ? [] : queued ? ["earlier", "later"] : ["later"],
+      );
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "run_interrupt_request" ? [item.message] : [],
+        ),
+        [
+          agentOnly
+            ? "Stopped by an agent"
+            : scenario === "person then force"
+              ? "Stopped by user"
+              : "Force stopped by user",
+        ],
+      );
+      if (beforeStart || (!queued && scenario !== "force")) return;
+      const watchRunning = orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const running = yield* watchRunning;
+      const text = queued ? "continue" : "scheduled";
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(text),
+        threadId,
+        messageId: MessageId.make(text),
+        text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: queued ? "web" : "server",
+        ...(queued ? {} : { scheduledTaskId: ScheduledTaskId.make("nightly") }),
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["first", text],
+      );
+      if (!queued) return;
+      for (const next of ["earlier", "later"]) {
+        const nextRunning = yield* watchRunning;
+        const current = started.at(-1)!;
+        const turn = (yield* read).providerTurns.find(
+          (candidate) => candidate.runAttemptId === current.attemptId,
+        )!;
+        const settled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === current.runId &&
+              event.payload.status === "waiting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: current.runOrdinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(settled);
+        yield* worker.drain();
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        assert.equal(started.at(-1)?.message.messageId, next);
+        yield* Fiber.join(nextRunning);
+      }
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["first", "continue", "earlier", "later"],
+      );
+    }).pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provideMerge(layer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          ),
+        ),
+      ),
+    );
+  }),
 );
 
 it.effect("keeps unresponsiveAt when an overlapping Stop arrives on an unresponsive run", () =>

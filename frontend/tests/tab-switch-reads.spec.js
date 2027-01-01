@@ -155,7 +155,7 @@ test('a screen whose code failed to load offers a reload that brings it back', a
   await expect(page.getByTestId('automations-tab')).toBeVisible(SCREEN)
 })
 
-test('the first load and the idle time leave the other screens out, and pointing at or focusing a rail item reads its screen', async ({ page }) => {
+test('first load leaves other screens out, pointing or focusing reads immediately, and idle read-ahead loads screens one by one', async ({ page }) => {
   await stubAdoptAll(page)
   await fixture(page)
   const modules = []
@@ -164,11 +164,12 @@ test('the first load and the idle time leave the other screens out, and pointing
   const screens = /\/(Inbox|Tasks|AgentHub|Workspace|BuilderStudio|Automations|Runs|Stats|Repository)\.jsx$/
   await page.goto('/')
   await expect(page.getByTestId('runtime-chat')).toBeVisible()
-  await page.waitForTimeout(6000)                                                // 옛 미리 읽기는 4초 뒤의 쉬는 틈에 시작했다
+  // 첫 화면이 막 섰을 때는 다른 탭 코드가 아직 불리지 않았다
   expect(modules.filter((m) => screens.test(m))).toEqual([])
   await rail(page, 'Routines').hover()
   await expect.poll(() => asked('Automations.jsx')).toBe(true)
   await rail(page, 'Workspace').focus()
   await expect.poll(() => asked('Workspace.jsx')).toBe(true)
-  expect(asked('AgentHub.jsx')).toBe(false)
+  // 유휴 시간이 지나면 읽어두기(D927)가 다른 탭의 코드도 미리 읽어 둔다
+  await expect.poll(() => asked('AgentHub.jsx'), { timeout: 10_000 }).toBe(true)
 })

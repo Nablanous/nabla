@@ -103,7 +103,8 @@ for (const [tools, label, words, absent] of [
     const connections = { ...CONNECTIONS, connections: [{ ...grok, can: { ...grok.can, handoffs: true } }, ...rest],
       remote: { configured: true, oauth_connections: ['grok-bot'], access: { 'grok-bot': { tools } } } }
     const { detail } = await openGrokPage(page, { connections })
-    await detail.getByTestId('personal-agent-tools').click()
+    await detail.getByTestId('agent-detail-more').click()
+    await page.getByRole('menuitem', { name: 'Connection details…' }).click()
     const row = page.getByTestId('personal-cap-handoffs')
     await expect(row).toHaveText(`Handoffs${label}`)
     await expect(row.getByText('Handoffs', { exact: true })).toHaveAttribute('title', words)       // 낱말 목록 그대로 - 없는 낱말 · 도구 이름이 끼지 않는다

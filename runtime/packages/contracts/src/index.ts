@@ -79,6 +79,8 @@ export * from "./nablaBuild.ts";
 export * from "./nablaCapability.ts";
 export * from "./nablaComputerUse.ts";
 export * from "./nablaEngines.ts";
+export * from "./nablaMcpNames.ts";
 export * from "./nablaMcp.ts";
 export * from "./nablaOpenCards.ts";
+export * from "./nablaThreadHelpers.ts";
 export * from "./nablaThreads.ts";

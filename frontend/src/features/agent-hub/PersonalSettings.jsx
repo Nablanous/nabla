@@ -1,5 +1,4 @@
-// 개인 에이전트의 설정 한 묶음(D813). 무엇을 쓸 수 있는지는 고르지 않는다 - 이 PC 의 에이전트 · 팀 · 프로젝트를 모두 쓴다. 남는 것은 일을 시작하기 전에 묻는가(D763), 파일을 고쳐도 되는가,
-// 그리고 이 PC 의 연결이면 켜 둔 도구(`Tools` 창)다. 예전에 사람이 범위를 좁혀 둔 에이전트에만 그 범위가 한 줄로 서고, `Allow all` 이 한 번에 푼다.
+// 비서는 Access 한 줄에서 고른다. 비서가 아닌 연결은 이 PC 의 앱 설정을 그대로 둔다(D929).
 import { api } from '../../api.js'
 import { useAsk } from '../../components/AskBox.jsx'
 import { PrivateInline } from '../../components/PrivateText.jsx'
@@ -10,6 +9,7 @@ import { allowAll, canEditFiles, limitsText, saveCanEdit } from '../../lib/assis
 import { DONT_ASK, START_CHOICES, dontAskQuestion, saveStartMode, startChoices, startMode } from '../../lib/assistantStart.js'
 import { fmtClock } from '../../lib/format.js'
 import { capabilitiesOf } from './personalCapabilities.js'
+import { ACCESS_NOTICE, ASK_NOTICE, chooseAccess } from './AssistantAccess.jsx'
 import { useSave } from './useSave.js'
 
 const FOR = [[24, '24 hours'], [168, '7 days']]        // 그동안만 묻지 않는다
@@ -31,8 +31,55 @@ function StartRow({ connection, start, until, busy, onChoose }) {
   )
 }
 
-/** `connection` 은 이 PC 의 연결 문서, `pcCaller` 는 PC Home 으로 온 원격 앱의 줄(둘 중 하나다). `home` 은 원격 앱들이 함께 지나는 연결, `limits` 는 좁혀 둔 범위(서버가 센 수)다 */
-export default function PersonalSettings({ name, connection = null, pcCaller = null, home = null, limits = null, isCloud = false, access = null, onChanged, onTools }) {
+export default function PersonalSettings(props) {
+  const { connection, pcCaller } = props
+  if (!pcCaller && (!connection || connection.revoked_at)) return null
+  if (!pcCaller && (connection.kind !== 'personal' || connection.personal_assistant === false)) return <ConnectionSettings {...props} />
+  return <AccessRow {...props} />
+}
+
+function AccessRow({ name, connection, pcCaller, onChanged }) {
+  const { busy, error, save } = useSave(onChanged)
+  const { askConfirm, askEl } = useAsk()
+  const doc = pcCaller || connection
+  const start = startMode(connection, { caller: pcCaller })
+  const legacy = !['full', 'ask'].includes(doc.assistant_access)
+  const full = doc.assistant_access === 'full' && start === DONT_ASK
+  const until = full && doc.full_access_expires_at
+  const value = legacy ? 'legacy' : until ? 'until' : full ? 'full' : 'ask'
+  const choose = async (option) => {
+    const [access, hours] = option.split(':')
+    if (access === 'full' && !full && !(await askConfirm('Give ' + name + ' full access?', {
+      hint: ACCESS_NOTICE, confirmLabel: 'Give full access', danger: true,
+    }))) return
+    if (access === 'ask' && legacy && !(await askConfirm('Change ' + name + ' to Ask first?', {
+      hint: ASK_NOTICE, confirmLabel: 'Use Ask first', danger: true,
+    }))) return
+    const target = (pcCaller ? 'remote:' : 'local:') + doc.id
+    await save('access', 'save the change', () => chooseAccess({ target, access, hours: hours ? Number(hours) : null }))
+  }
+  return (
+    <div className="settings-group" data-testid="personal-agent-settings">
+      {error && <p role="alert" className="settings-row text-sm text-err" data-testid="personal-agent-settings-error"><PrivateInline text={error} /></p>}
+      <label className="settings-row flex-wrap" data-testid="personal-agent-start">
+        <span className="settings-row-title">Access</span>
+        <select className="input w-auto max-w-full" value={value} disabled={!!busy || Boolean(connection?.tenant)} data-testid="personal-start"
+          title={connection?.tenant ? 'Choose access when signing in' : full ? ACCESS_NOTICE : ASK_NOTICE} onChange={(event) => choose(event.target.value)}>
+          {value === 'legacy' && <option value="legacy" disabled>{START_CHOICES[start].label} (limited)</option>}
+          <option value="ask">Ask first</option>
+          <option value="full">Full access</option>
+          {until && <option value="until" disabled>Full access until {fmtClock(until)}</option>}
+          {FOR.map(([hours, word]) => <option key={hours} value={'full:' + hours}>Full access for {word}</option>)}
+        </select>
+        {value === 'ask' && <span className="basis-full text-xs text-mut">After you say yes in chat, it can edit files and run commands on this PC for that job without asking again.</span>}
+      </label>
+      {askEl}
+    </div>
+  )
+}
+
+/** 일반 연결은 다음 판에서 바꾼다. */
+function ConnectionSettings({ name, connection = null, pcCaller = null, home = null, limits = null, isCloud = false, access = null, onChanged, onTools }) {
   const { busy, error, save } = useSave(onChanged)
   const { askConfirm, askEl } = useAsk()
   if (!pcCaller && (!connection || connection.revoked_at)) return null

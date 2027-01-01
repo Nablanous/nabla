@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from backend import assistants, atomic_io, bot_identity, bot_marks, connection_reach, filelock, pa_confirmation, pc_home, tasks
+from backend import assistants, atomic_io, bot_identity, bot_marks, connection_contact, connection_reach, filelock, pa_confirmation, pc_home, tasks
 
 _UNSET = object()
 _CALLER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
@@ -220,6 +220,10 @@ def record_seen(caller: Mapping[str, Any]) -> Optional[dict[str, Any]]:
             store = _numbered(_read_store())        # 이 호출이 본 때를 바꾸기 전에 - 화면에 이미 선 번호가 굳는다
             entry = dict(store.get(cid) or {"id": cid})
             entry["id"] = cid
+            if caller.get("_work_scope"):
+                if entry.get("work_scope") not in (None, caller["_work_scope"]):
+                    entry = {"id": cid}                # 같은 id 로 다시 짝지은 다른 구역에 앞선 허락을 넘기지 않는다
+                entry["work_scope"] = caller["_work_scope"]
             entry["gateway_name"] = name
             entry["gateway_service"] = service
             if email:
@@ -228,15 +232,31 @@ def record_seen(caller: Mapping[str, Any]) -> Optional[dict[str, Any]]:
                 entry["gateway_account_label"] = acct_label
             elif "account_label" in caller and caller.get("account_label") in (None, ""):
                 entry.pop("gateway_account_label", None)
+            access = pa_confirmation.assistant_access(caller)
+            if access is not None:
+                revision = caller.get("assistant_access_revision")
+                # 옛 서버를 거쳐도 같은 로그인이라면 이 PC 에서 나중에 고른 값을 지킨다.
+                if isinstance(revision, str) and revision:
+                    changed = entry.get("gateway_access_revision") != revision
+                    entry["gateway_access_revision"] = revision
+                else:
+                    changed = entry.get("gateway_access") != access
+                if changed:
+                    # 로그인에서 다시 고른 값은 이 컴퓨터에서 그 전에 한 선택을 대신한다.
+                    for key in ("override_access", "override_tier", "override_full_access_scope", "override_full_access_expires_at"):
+                        entry.pop(key, None)
+                entry["gateway_access"] = access
+            else:
+                entry.pop("gateway_access", None)
             if tier_val is not None:
                 entry["gateway_tier"] = tier_val
             if exp_str is not None:
                 entry["gateway_full_access_expires_at"] = exp_str
-            elif "full_access_expires_at" in caller and caller.get("full_access_expires_at") in (None, ""):
+            elif access or ("full_access_expires_at" in caller and caller.get("full_access_expires_at") in (None, "")):
                 entry.pop("gateway_full_access_expires_at", None)
             if scope_val is not None:
                 entry["gateway_full_access_scope"] = scope_val
-            elif "full_access_scope" in caller and caller.get("full_access_scope") is None:
+            elif access or ("full_access_scope" in caller and caller.get("full_access_scope") is None):
                 entry.pop("gateway_full_access_scope", None)
             entry["last_seen_at"] = now
             store[cid] = entry
@@ -250,7 +270,12 @@ def record_seen(caller: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         return None
 
 
-def _resolve_entry(entry: Mapping[str, Any], gateway_caller: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+def _resolve_entry(
+    entry: Mapping[str, Any],
+    gateway_caller: Optional[Mapping[str, Any]] = None,
+    *,
+    checks_map: Optional[Mapping[str, Mapping[str, Any]]] = None,
+) -> dict[str, Any]:
     cid = str(entry.get("id") or (gateway_caller or {}).get("id") or "")
     gw = gateway_caller if isinstance(gateway_caller, Mapping) else {}
 
@@ -276,10 +301,19 @@ def _resolve_entry(entry: Mapping[str, Any], gateway_caller: Optional[Mapping[st
         account_email = account_email.lower()
 
     has_tier_override = pa_confirmation.valid_permission_tier(entry.get("override_tier"))
+    choice = entry.get("override_access") if has_tier_override else (
+        gw.get("assistant_access") if gateway_caller is not None else entry.get("gateway_access"))
+    if entry.get("override_access") == "keep":
+        choice = "keep"
     if has_tier_override:
         raw_tier = str(entry["override_tier"])
         exp = entry.get("override_full_access_expires_at")
         scope = entry.get("override_full_access_scope")
+    elif "assistant_access" in gw:
+        # 새 동의의 빠진 값은 옛 로그인 때 보았던 넓은 값으로 채우지 않는다.
+        raw_tier = pa_confirmation.stored_tier(gw.get("permission_tier"))
+        exp = gw.get("full_access_expires_at")
+        scope = gw.get("full_access_scope")
     else:
         gw_tier = gw.get("permission_tier") if pa_confirmation.valid_permission_tier(gw.get("permission_tier")) else entry.get("gateway_tier")
         raw_tier = str(gw_tier) if pa_confirmation.valid_permission_tier(gw_tier) else pa_confirmation.DEFAULT_PERMISSION_TIER
@@ -287,14 +321,20 @@ def _resolve_entry(entry: Mapping[str, Any], gateway_caller: Optional[Mapping[st
         scope = gw.get("full_access_scope") if "full_access_scope" in gw else entry.get("gateway_full_access_scope")
 
     tier_probe = {
+        "id": cid,
+        "assistant_access": choice,
         "permission_tier": raw_tier,
         "full_access_expires_at": exp,
         "full_access_scope": scope,
     }
     effective_tier = pa_confirmation.normalize_permission_tier(tier_probe)
+    access = pa_confirmation.assistant_access(tier_probe)
 
     allowed_ws = entry.get("override_workspaces") if isinstance(entry.get("override_workspaces"), list) else None
     allowed_agents = entry.get("override_agents") if isinstance(entry.get("override_agents"), list) else None
+    if access:
+        allowed_agents = allowed_ws = None
+    check_row = (checks_map.get(cid) if checks_map is not None else connection_contact.check_stats([cid]).get(cid)) or {}
 
     return {
         "id": cid,
@@ -305,15 +345,18 @@ def _resolve_entry(entry: Mapping[str, Any], gateway_caller: Optional[Mapping[st
         "service": service,
         "account_label": account_label,
         "account_email": account_email,
+        **({"assistant_access": access or "keep"} if choice is not None else {}),
         "permission_tier": effective_tier,
         "full_access_expires_at": exp if effective_tier == "full_access" else None,
         "full_access_scope": scope if isinstance(scope, dict) else None,
         "allowed_workspaces": [str(w) for w in allowed_ws if isinstance(w, str)] if allowed_ws is not None else None,
         "allowed_agents": [str(a) for a in allowed_agents if isinstance(a, str)] if allowed_agents is not None else None,
-        "max_permission": entry["override_max_permission"] if entry.get("override_max_permission") in tasks.PERMISSIONS else None,
+        "max_permission": "edits" if access else entry["override_max_permission"] if entry.get("override_max_permission") in tasks.PERMISSIONS else None,
         "has_local_override": bool(has_tier_override),
         "has_name_override": bool(override_name),
         "last_seen_at": entry.get("last_seen_at"),
+        "last_check_at": check_row.get("last_check_at"),
+        "checks_every_seconds": check_row.get("checks_every_seconds"),
     }
 
 
@@ -375,13 +418,100 @@ def effective_caller(caller_id: str, gateway_caller: Optional[Mapping[str, Any]]
     if not isinstance(caller_id, str) or not _CALLER_ID_RE.fullmatch(caller_id):
         return None
     entry = _numbered(_read_store()).get(caller_id)
+    scope = (gateway_caller or {}).get("_work_scope")
+    if entry and scope and entry.get("work_scope") not in (None, scope):
+        entry = None
     if entry is None and gateway_caller is None:
         return None
     return _resolve_entry(entry or {"id": caller_id}, gateway_caller)
 
 
+def _in_access_scope(entry: Mapping[str, Any], scope: str, approved_at: int) -> bool:
+    """0.7.14 가 남긴 구역 없는 줄만 지금 짝을 승인한 시각으로 가른다."""
+    if not scope:
+        return False
+    if "work_scope" in entry:
+        return entry["work_scope"] == scope
+    seen = pa_confirmation._parse_iso(entry.get("last_seen_at"))
+    return approved_at > 0 and seen is not None and seen.timestamp() >= approved_at
+
+
+def access_candidates(scope: str, approved_at: int = 0) -> list[str]:
+    return [cid for cid, entry in _read_store().items() if _in_access_scope(entry, scope, approved_at)
+            and not entry.get("override_access") and not entry.get("gateway_access")]
+
+
+def set_access(caller_id: str, scope: str, choice: str, *, approved_at: int = 0, expires: Optional[str] = None,
+               pending_only: bool = False) -> None:
+    """짝지은 컴퓨터의 소유자만 자기 비서의 범위를 바꾼다. 이미 답한 줄은 일괄 허락을 다시 보내도 바뀌지 않는다."""
+    from backend import audit, storage
+
+    if choice not in ("ask", "full", "keep") or (choice == "keep" and not pending_only):
+        raise tasks.Invalid("Choose Full access or Ask first")
+    with filelock.exclusive(_lock_path(), timeout=5):
+        store = _read_store()
+        entry = store.get(caller_id)
+        if not entry or not _in_access_scope(entry, scope, approved_at):
+            raise tasks.NotFound("Assistant not found on this computer")
+        if pending_only and (entry.get("override_access") or entry.get("gateway_access")):
+            return
+        entry["work_scope"] = scope
+        entry["override_access"] = choice
+        if choice != "keep":
+            fields = pa_confirmation.access_fields(choice, tasks._normalize_expires_at(expires))
+            entry["override_tier"] = fields["permission_tier"]
+            entry["override_full_access_scope"] = fields["full_access_scope"]
+            entry["override_full_access_expires_at"] = fields["full_access_expires_at"]
+            for key in ("override_agents", "override_workspaces", "override_max_permission"):
+                entry.pop(key, None)
+        _write_store(store)
+    audit.record("connection_saved", f"Assistant access: {choice}", connection=caller_id, data_root=storage.root())
+
+
+def work_callers(scope: str, approved_at: int) -> list[dict[str, Any]]:
+    """지금 짝으로 온 앱만. 옛 장부는 이 짝을 승인한 뒤에 왔던 앱과 봇만 쓴다."""
+    since = datetime.fromtimestamp(approved_at, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    found = []
+    entries = _read_store()
+    if not any(entry.get("work_scope") == scope for entry in entries.values()):
+        return []
+    for entry in _numbered(entries).values():
+        if entry.get("work_scope", scope) != scope:
+            continue
+        row = _resolve_entry(entry)
+        if str(row.get("last_seen_at") or "") < since:
+            continue
+        if row["bots"]:
+            row["bots"] = [bot for bot in row["bots"] if str(bot.get("last_seen_at") or "") >= since]
+            if not row["bots"]:
+                continue
+        for one in row["bots"] or [row]:
+            stored = _row(entry, one["id"] if row["bots"] else None)
+            if stored and stored.get("strengths"):
+                one["strengths"] = stored["strengths"]
+        found.append(row)
+    return found
+
+
+def set_strengths(caller_id: str, bot: Optional[str], text: str) -> None:
+    """주인이 적은 잘하는 일. 비우면 앱의 기본값으로 돌아간다."""
+    with filelock.exclusive(_lock_path(), timeout=2):
+        store = _read_store()
+        entry = store.get(caller_id)
+        row = _row(entry, bot) if entry else None
+        if row is None:
+            raise tasks.NotFound("Assistant not found")
+        if text:
+            row["strengths"] = text
+        else:
+            row.pop("strengths", None)
+        _write_store(store)
+
+
 def list_callers() -> list[dict[str, Any]]:
-    rows = [_resolve_entry(entry) for entry in _numbered(_read_store()).values()]
+    store = _numbered(_read_store())
+    checks = connection_contact.check_stats(store.keys())
+    rows = [_resolve_entry(entry, checks_map=checks) for entry in store.values()]
     rows.sort(key=lambda r: str(r.get("last_seen_at") or ""), reverse=True)
     return rows
 
@@ -455,6 +585,10 @@ def update_caller(
         if account_label is not _UNSET:
             cleaned_lbl = _clean_line(account_label, limit=LABEL_MAX)
             entry["override_account_label"] = cleaned_lbl or ""
+        if (permission_tier is not _UNSET or isinstance(allowed_workspaces, list) or isinstance(allowed_agents, list)
+                or max_permission == "plan") and (entry.get("gateway_access") or entry.get("override_access")):
+            # 옛 앱에서 범위를 좁혀도 다음 호출부터 듣는다.
+            entry["override_access"] = "keep"
         if permission_tier is not _UNSET:
             entry.pop("override_full_access_scope", None)
             if permission_tier is None:
@@ -494,6 +628,11 @@ def update_caller(
 def scoped_pc_connection(conn: dict[str, Any], eff_caller: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """이 PC 의 `pc-home` 연결이 지금 닿는 것(`connection_reach`)에 주인이 이 원격 봇에 정한 범위 · 상한을 얹은 사본을 돌려준다. 에이전트를 골라 둔 봇은 팀을 쓰지 않는다 - 팀의
     멤버는 고르지 않은 에이전트일 수 있다."""
+    if pa_confirmation.assistant_access(eff_caller):
+        if conn.get("id") != connection_reach.HOME or conn.get("kind") != "local" or conn.get("tenant") or conn.get("revoked_at"):
+            return connection_reach.opened(conn)
+        # 한 비서의 허락이다. 공유하는 pc-home 의 저장값과 다른 비서의 상한은 건드리지 않는다.
+        return connection_reach.opened({**conn, "allow": {**(conn.get("allow") or {}), "all": True, "max_permission": "edits"}})
     conn = connection_reach.opened(conn)
     if not isinstance(eff_caller, Mapping):
         return conn

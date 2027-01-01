@@ -2656,6 +2656,7 @@ class _ProvisionalPairing:
     client_label: str = ""
     client_jwk: Mapping[str, Any] = field(default_factory=dict)
     sent_to_relay: bool = False
+    delivery_task: asyncio.Task[None] | None = field(default=None, repr=False)
     human_approved: bool = False
     connection_unchanged: Callable[[str], bool] = field(default=lambda _: True, repr=False)
     # "delivering" -> "tunnel_confirmed" | "cancelling" | "confirmed" | "revoked"
@@ -2696,6 +2697,25 @@ class _ArrivingHook:
     body: bytearray = field(default_factory=bytearray, repr=False)
 
 
+def _parse_removed_device_notice(item: Any, *, self_device_id: str) -> tuple[str, int] | None:
+    """릴레이가 보낸 지운 컴퓨터 알림 한 줄의 모양을 확인한다(D924). 자기 자신이나 어긋난 줄은 버린다."""
+    if not isinstance(item, Mapping):
+        return None
+    device_id = item.get("device_id")
+    removed_at = item.get("removed_at")
+    if (
+        not isinstance(device_id, str)
+        or not device_id
+        or len(device_id) > 128
+        or any(ch.isspace() or ord(ch) < 32 for ch in device_id)
+        or device_id == self_device_id
+    ):
+        return None
+    if type(removed_at) is not int or removed_at <= 0 or removed_at > (1 << 62):
+        return None
+    return device_id, removed_at
+
+
 class HostTunnelRunner:
     """Maintains the Host's persistent outbound WSS tunnel to the Relay."""
 
@@ -2709,6 +2729,7 @@ class HostTunnelRunner:
         on_schedule_revocation_retry: Callable[[], None] | None = None,
         retry_interval_provider: Callable[[], float] | None = None,
         connection_guard: Callable[[], Callable[[str], bool]] | None = None,
+        on_device_removed: Callable[[str, str, str, int], Awaitable[None]] | None = None,
         heartbeat_interval_s: float = _HEARTBEAT_INTERVAL_S,
         backoff_initial_s: float = 0.5,
         backoff_max_s: float = 30.0,
@@ -2720,6 +2741,7 @@ class HostTunnelRunner:
         self._on_schedule_revocation_retry = on_schedule_revocation_retry
         self._retry_interval_provider = retry_interval_provider or (lambda: _REVOCATION_FLUSH_INTERVAL_S)
         self._connection_guard = connection_guard or (lambda: lambda _: True)
+        self._on_device_removed = on_device_removed
         self._heartbeat_interval_s = float(heartbeat_interval_s)
         self._backoff_initial_s = float(backoff_initial_s)
         self._backoff_max_s = float(backoff_max_s)
@@ -2862,8 +2884,9 @@ class HostTunnelRunner:
             return False
         prov.human_approved = False
         self._begin_provisional_cancel(client_jkt)
-        if prov.req_id is not None:
-            self._cancel_mints(prov.req_id)
+        # 철회는 전송만 끊는다. 릴레이가 아직 기다리는 요청에는 거절을 돌려줘야 한다.
+        if prov.delivery_task is not None:
+            prov.delivery_task.cancel()
         return True
 
     def _begin_provisional_cancel(self, client_jkt: str) -> None:
@@ -4127,6 +4150,25 @@ class HostTunnelRunner:
                           if self.guests_open else None)
             self.hooks_open = self.hooks is not None and hello_ok.get("hooks") == connect_hooks.HOOK_VERSION
             self._hook_key = connect_hooks.key_of(priv) if self.hooks_open else b""
+            # 릴레이가 이 계정의 호스트로 확인한 연결의 hello_ok 목록을 먼저 반영한다(D924).
+            # 옛 릴레이(removed 없음)나 어긋난 모양은 무시하고, 어긋난 줄만 버린다.
+            hello_dev = hello_ok.get("device_id")
+            notices_allowed = bool(owner_user_id and (hello_dev is None or hello_dev == device_id))
+            raw_removed = hello_ok.get("removed")
+            if notices_allowed and self._on_device_removed is not None and isinstance(raw_removed, list):
+                for entry in reversed(raw_removed):
+                    parsed = _parse_removed_device_notice(entry, self_device_id=device_id)
+                    if parsed is None:
+                        continue
+                    target_id, removed_at = parsed
+                    await self._apply_removed_notice(
+                        relay_url=relay_url,
+                        owner_user_id=owner_user_id,
+                        device_id=target_id,
+                        removed_at=removed_at,
+                    )
+            if self._ws is not ws or self._stop_event.is_set():
+                return
             self._connected_at = self._heard_at = time.monotonic()
             self._connected = True
             self._connected_event.set()
@@ -4145,7 +4187,7 @@ class HostTunnelRunner:
                             await self._handle_control_json(
                                 envelope,
                                 relay_url=relay_url,
-                                owner_user_id=owner_user_id,
+                                owner_user_id=owner_user_id if notices_allowed else "",
                             )
                     elif isinstance(msg, (bytes, bytearray)):
                         await self._take_session_frame(bytes(msg))
@@ -4198,6 +4240,24 @@ class HostTunnelRunner:
 
     # ── Control Envelopes (Mint & Session Lifecycle) ──────────────────────────
 
+    async def _apply_removed_notice(
+        self,
+        *,
+        relay_url: str,
+        owner_user_id: str,
+        device_id: str,
+        removed_at: int,
+    ) -> None:
+        """지운 컴퓨터 알림 하나를 처리한다(D924). 실패하면 기록하지 않고 연결은 유지한다."""
+        if self._on_device_removed is None or not owner_user_id:
+            return
+        try:
+            await self._on_device_removed(relay_url, owner_user_id, device_id, removed_at)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("connect host could not apply device_removed notice (%s)", type(exc).__name__)
+
     async def _handle_control_json(
         self,
         msg: Mapping[str, Any],
@@ -4206,6 +4266,25 @@ class HostTunnelRunner:
         owner_user_id: str,
     ) -> None:
         mtype = msg.get("type")
+        if mtype == "device_removed":
+            if not owner_user_id or self._on_device_removed is None:
+                return
+            _, _, self_device_id = self.store.get_or_create_device_key()
+            parsed = _parse_removed_device_notice(msg, self_device_id=self_device_id)
+            if parsed is None:
+                return
+            target_id, removed_at = parsed
+            # 릴레이에서 읽는 줄이 엔진 응답을 기다리지 않도록 별도 작업으로 거둔다(D924).
+            self._spawn(
+                self._apply_removed_notice(
+                    relay_url=relay_url,
+                    owner_user_id=owner_user_id,
+                    device_id=target_id,
+                    removed_at=removed_at,
+                )
+            )
+            return
+
         if mtype == "heartbeat_ack":
             self._record_relay_ack(msg.get("ts"))
             ack_id = msg.get("id")
@@ -5002,9 +5081,8 @@ class HostTunnelRunner:
 
                     self._provisional[client_jkt] = prov
                     try:
+                        deliver_task = prov.delivery_task = asyncio.create_task(_deliver_provisional())
                         if pairing_reply is not None and redeemed_offer is not None:
-                            deliver_task = asyncio.create_task(_deliver_provisional())
-
                             def _cancel_provisional_on_offer_end() -> None:
                                 if not prov.human_approved and prov.phase == "delivering":
                                     self._begin_provisional_cancel(client_jkt)
@@ -5032,17 +5110,7 @@ class HostTunnelRunner:
                                 else:
                                     watch_task.cancel()
                                     await asyncio.gather(watch_task, return_exceptions=True)
-                                    try:
-                                        await deliver_task
-                                    except asyncio.CancelledError:
-                                        if (
-                                            not prov.human_approved
-                                            and prov.phase != "tunnel_confirmed"
-                                            and not self.pairing.is_offer_active(redeemed_offer, client_jkt)
-                                        ):
-                                            self._begin_provisional_cancel(client_jkt)
-                                            raise _PairingOfferEndedError from None
-                                        raise
+                                    await deliver_task
                                     _check_provisional_offer()
                             finally:
                                 try:
@@ -5054,17 +5122,22 @@ class HostTunnelRunner:
                                         pending_task.cancel()
                                 await asyncio.gather(deliver_task, watch_task, return_exceptions=True)
                         else:
-                            await _deliver_provisional()
+                            await deliver_task
                         prov.phase = "confirmed"
                         self._promote_provisional(prov)
-                    except _PairingOfferEndedError:
+                    except (_PairingOfferEndedError, asyncio.CancelledError) as exc:
                         await _to_the_end(self._rollback_provisional(prov))
+                        # mint_cancel, 연결 종료와 시간 초과는 전송뿐 아니라 요청 자체를 취소한다.
+                        task = asyncio.current_task()
+                        if isinstance(exc, asyncio.CancelledError) and (task is None or task.cancelling()):
+                            raise
                         _log.warning("connect host revoked a provisional approval whose request had ended")
-                        return (
-                            None
-                            if (prov.sent_to_relay or prov.phase in ("tunnel_confirmed", "confirmed"))
-                            else ended or {"status": "approval_denied"}
-                        )
+                        # 같은 기기의 터널이 먼저 확인돼도 이번 답이 나갔다는 뜻은 아니다.
+                        if prov.sent_to_relay or self._stop_event.is_set():
+                            return None
+                        if prov.phase == "tunnel_confirmed":
+                            return {"status": "approval_denied"}
+                        return ended or {"status": "approval_denied"}
                     except BaseException:
                         await _to_the_end(self._rollback_provisional(prov))
                         raise
@@ -5235,8 +5308,9 @@ class HostTunnelRunner:
             if ended is not None:
                 raise _RequestOver(ended)
 
+        deadline = asyncio.timeout(cp.MINT_TIMEOUT_S)
         try:
-            async with asyncio.timeout(cp.MINT_TIMEOUT_S):  # The Relay gives up then, and an older one does not say so.
+            async with deadline:  # The Relay gives up then, and an older one does not say so.
                 try:
                     result = await self.process_mint_assertion(
                         assertion,
@@ -5272,6 +5346,8 @@ class HostTunnelRunner:
                 {"type": "mint_response", "req_id": req_id, "status": "error", "code": exc.code}
             )
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, TimeoutError) and deadline.expired():
+                return  # 확인만 늦었을 수도 있다. 끝난 요청에는 오류를 덧보내지 않는다.
             if isinstance(exc, ConnectError) and exc.code == "connect_pairing_rollback_failed":
                 _log.error("connect host mint rollback incomplete (%s: %s)", exc.code, exc)
             else:
@@ -7399,11 +7475,13 @@ class ConnectManager:
             on_schedule_revocation_retry=self._schedule_revocation_retry,
             retry_interval_provider=lambda: self._revocation_flush_interval_s,
             connection_guard=self._connection_guard,
+            on_device_removed=self._handle_device_removed_notice,
         )
         self.guest_caller = connect_guest.GuestCaller(self._relay_client, self._guest_token, lambda: self.store.get_or_create_device_key()[0])
         self._code_worker = connect_pairing.TagWorker()
         self._pairing_create_gen = 0
         self._pairing_create_lock = asyncio.Lock()
+        self._removal_notice_lock = asyncio.Lock()
         self._proxies: dict[str, LocalDeviceProxy] = {}
         self._device_generation: dict[str, int] = {}
         self._device_disconnect_epoch: dict[str, int] = {}
@@ -8634,18 +8712,62 @@ class ConnectManager:
             raise ConnectError(409, "not_connected", "Connect to that computer first")
         return await proxy.line.ask(question, body)
 
+    async def _revoke_device_approvals(self, device_id: str) -> None:
+        """지운 컴퓨터(client_device_id == device_id)의 승인과 미확정 임시 승인을 모두 거둔다(D924)."""
+        _, _, self_device_id = await asyncio.to_thread(self.store.get_or_create_device_key)
+        if not device_id or device_id == self_device_id:
+            return
+        await _store_write(self.store.expire_device_approvals, device_id)
+        jkts = list(await asyncio.to_thread(self.store.client_jkts_for_device, device_id))
+        for jkt, prov in list(self.host_runner._provisional.items()):
+            if prov.client_device_id == device_id and jkt not in jkts:
+                jkts.append(jkt)
+        for client_jkt in jkts:
+            try:
+                await self.revoke_client(client_jkt)
+            except ConnectError as exc:
+                if exc.code != "client_not_found":
+                    raise
+
+    async def _handle_device_removed_notice(
+        self,
+        relay_url: str,
+        owner_user_id: str,
+        device_id: str,
+        removed_at: int,
+    ) -> None:
+        """릴레이의 지운 컴퓨터 알림을 받아 한 번만 승인을 거두고, 끝난 뒤에만 처리 완료를 적는다(D924)."""
+        if not owner_user_id or not device_id:
+            return
+        async with self._removal_notice_lock:
+            auth = await asyncio.to_thread(self.store.load_auth, relay_url)
+            current_owner = str(((auth or {}).get("account") or {}).get("user_id") or "")
+            if not current_owner or current_owner != owner_user_id:
+                return
+            if await asyncio.to_thread(self.store.is_removal_handled, owner_user_id, device_id, removed_at):
+                return
+            await self._revoke_device_approvals(device_id)
+            # Chat 엔진이 꺼져 pending_revocations 에 남은 것은 거둔 것으로 치고 완료를 적는다.
+            await _store_write(self.store.mark_removal_handled, owner_user_id, device_id, removed_at)
+
     async def delete_device(self, device_id: str) -> dict[str, Any]:
         self._begin_device_teardown(device_id)
         try:
             # 프록시 종료나 릴레이 응답을 기다리는 사이에도 양쪽 모두 자동으로 이어지지 않는다.
             self.store.disconnect_device(device_id, both_directions=True)
             _, _, self_device_id = self.store.get_or_create_device_key()
+            # 릴레이를 부르기 전에 이 컴퓨터에 남아 있는 상대의 승인을 모두 거둔다(D924).
+            # 자기 자신을 지우는 경우(may_return)는 제외한다.
+            if device_id != self_device_id:
+                await self._revoke_device_approvals(device_id)
             proxy = self._proxies.pop(device_id, None)
             if proxy is not None:
                 await proxy.stop()
 
             settings = self.store.get_settings()
             auth = self.store.load_auth(settings["relay_url"])
+            owner_user_id = str(((auth or {}).get("account") or {}).get("user_id") or "")
+            removed_at: int | None = None
             if auth is not None and not device_id.startswith("direct_"):
                 try:
                     relay_url, token, _ = await self._require_access_token(settings["relay_url"])
@@ -8657,11 +8779,22 @@ class ConnectManager:
                         )
                     if not resp.is_success and resp.status_code != 404:
                         raise _relay_error(resp, "device_delete_failed", "Could not remove the computer.")
+                    if resp.is_success and device_id != self_device_id:
+                        try:
+                            doc = resp.json()
+                        except ValueError:
+                            doc = None
+                        if isinstance(doc, Mapping):
+                            raw_at = doc.get("removed_at")
+                            if type(raw_at) is int and 0 < raw_at <= (1 << 62):
+                                removed_at = raw_at
                 except ConnectError:
                     raise
                 except (httpx.HTTPError, OSError) as exc:
                     raise ConnectError(502, "relay_unreachable", f"Could not reach relay: {type(exc).__name__}") from exc
 
+            if removed_at is not None and owner_user_id:
+                await _store_write(self.store.mark_removal_handled, owner_user_id, device_id, removed_at)
             self.store.delete_saved_device(device_id)
             trailing = self._proxies.pop(device_id, None)
             if trailing is not None:

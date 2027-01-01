@@ -48,7 +48,7 @@ describe("Codex runtime context", () => {
 });
 
 describe("Codex orchestration context", () => {
-  it("routes subagents native first, delegate_task for the rest", () => {
+  it("prefers matching specialists before the native subagent default", () => {
     const orchestration = Object.entries(buildCodexAdditionalContext({ model: "gpt-6.1-sol" }))
       .filter(([key]) => key.startsWith("nabla_engine_orchestration_"))
       .map(([, entry]) => entry.value)
@@ -57,6 +57,7 @@ describe("Codex orchestration context", () => {
     NodeAssert.ok(orchestration.includes("nabla-capability"));
     NodeAssert.ok(orchestration.includes("nabla_skills_save"));
     NodeAssert.ok(orchestration.includes("nabla_tools_save"));
+    NodeAssert.ok(orchestration.includes("prefer a Nabla specialist"));
     NodeAssert.ok(orchestration.includes("use your native tool when the child uses your provider"));
     NodeAssert.ok(orchestration.includes("`run_in_background:false`"));
     NodeAssert.ok(orchestration.includes("A native type on another provider's model"));

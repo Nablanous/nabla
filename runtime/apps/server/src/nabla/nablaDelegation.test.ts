@@ -20,6 +20,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  OrchestratorMcpListScheduledTasksResult,
   OrchestratorMcpTarget,
   type RuntimeMode,
   type ScheduledTask,
@@ -121,7 +122,7 @@ const hunter = agent({
   delegatable: true,
 });
 
-const reasoning = (id: string) => ({
+const reasoning = (id: string, levels = ["low", "high"]) => ({
   optionDescriptors: [
     {
       id,
@@ -129,7 +130,7 @@ const reasoning = (id: string) => ({
       type: "select" as const,
       ...(id === "thought_level" ? { role: "reasoning" as const } : {}),
       currentValue: "low",
-      options: ["low", "high"].map((value) => ({ id: value, label: value })),
+      options: levels.map((value) => ({ id: value, label: value })),
     },
   ],
 });
@@ -683,6 +684,7 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
     }) as unknown as OrchestrationV2ThreadProjection;
 
   interface World {
+    readonly standalone?: boolean;
     readonly tasks?: ReadonlyArray<ScheduledTask>;
     readonly shells?: ReadonlyArray<OrchestrationV2ThreadShell>;
     /** The instances the engine lists, looked up on every read. */
@@ -704,6 +706,7 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
       scope: McpInvocationContext.McpInvocationScope,
     ) => Effect.Effect<A, E>,
     {
+      standalone = false,
       tasks = [],
       shells = [],
       listed = () => providers,
@@ -757,7 +760,14 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
               } as unknown as ProviderAdapter.ProviderAdapterV2["Service"]),
           }),
         ),
-        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () =>
+            Effect.succeedSome({
+              id: projectId,
+              workspaceRoot: "/project",
+              defaultModelSelection: parentSelection,
+            } as never),
+        }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
@@ -765,6 +775,14 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
           upsert: (input) =>
             Effect.suspend(() => {
               upserted.push(input);
+              if (input.id === undefined) {
+                return Effect.succeed({
+                  task: scheduledTask("task:new", {
+                    modelSelection: input.modelSelection,
+                    threadId: input.threadId ?? null,
+                  }),
+                });
+              }
               const saved = tasks.find((task) => task.id === input.id);
               return saved === undefined
                 ? Effect.die(`unknown task ${input.id}`)
@@ -772,13 +790,17 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
             }),
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
-        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+          resolveDefaultBranchName: () => Effect.succeed("main"),
+          resolveCommit: () => Effect.succeed({ commitSha: "abc123" }),
+        }),
         ServerSettings.layerTest({
           providerInstances: Object.fromEntries(
             listed().map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
           ),
         }),
-        directoryWith(agents),
+        standalone ? Layer.empty : directoryWith(agents),
       );
       const outcome = yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -820,6 +842,78 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
         { driverKind: claude },
       );
       expect(byDriver.dispatched[0]?.modelSelection).toMatchObject({ instanceId: claudeAgent });
+    }),
+  );
+
+  it.effect("describes only listed specialists with a nonblank description", () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* callFrom(
+        on(claudeAgent),
+        (service, scope) => service.capabilities(scope),
+        {
+          agents: [
+            agent(),
+            { ...helper, description: "  Reviews diffs.\r\n  Checks tests.\n" },
+            { ...writer, description: " \n " },
+            hunter,
+          ],
+        },
+      );
+      if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause);
+      const rows = outcome.value.providers;
+      expect(rows.map((row) => row.providerInstanceId)).toEqual([
+        helperId,
+        writerId,
+        claudeAgent,
+        codexInstance,
+      ]);
+      expect(rows[0]).toHaveProperty("about", "Reviews diffs. Checks tests.");
+      for (const row of rows.slice(1)) expect(row).not.toHaveProperty("about");
+    }),
+  );
+
+  it.effect("explains working levels once even when only specialists are listed", () =>
+    Effect.gen(function* () {
+      const model = "gpt-5.6";
+      const agents = Array.from({ length: 12 }, (_, i) =>
+        agent({
+          ...helper,
+          agentId: `review_${i}`,
+          instanceId: NablaInstanceId.make(`nabla-review_${i}`),
+          baseDriver: "codex",
+          description:
+            "Reviews engine changes for regressions in delegation, model selection and account limits.",
+          model,
+          allowedModels: [model],
+        }),
+      );
+      const effort = reasoning("reasoningEffort", ["low", "high", "ultra", "persistent"]);
+      const instance = (id: ProviderInstanceId) => ({
+        ...provider(id, codex),
+        models: [{ slug: model, name: model, isCustom: false, capabilities: effort }],
+      });
+      const specialists = agents.map(({ instanceId }) => instance(instanceId));
+      for (const listed of [[instance(codexInstance), ...specialists], specialists]) {
+        const { outcome } = yield* callFrom(
+          { instanceId: codexInstance, model },
+          (service, scope) => service.capabilities(scope),
+          { agents, listed: () => listed },
+        );
+        if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause);
+        if (listed.length > agents.length) {
+          // The same Codex instance and twelve specialists at 1bdb0ee45.
+          expect(Buffer.byteLength(JSON.stringify(outcome.value))).toBeLessThanOrEqual(6_409);
+        }
+        const rows = outcome.value.providers;
+        expect(rows).toHaveLength(listed.length);
+        const options = rows.map((row) => row.models[0]?.options?.[0]);
+        expect(options[0]?.descriptions?.ultra).toContain("subagents");
+        expect(options[0]?.descriptions?.persistent).toContain("long-running");
+        for (const option of options.slice(1)) {
+          expect(option?.values).toContain("ultra");
+          expect(option).not.toHaveProperty("descriptions");
+        }
+      }
     }),
   );
 
@@ -1475,6 +1569,176 @@ describe("delegate_task, create_threads and schedule_task from and to Nabla agen
           _tag: "Failure",
           cause: { reasons: [{ error: { code: "orchestration_error" } }] },
         });
+      }),
+  );
+
+  const reminder = {
+    prompt: "Review the open pull requests.",
+    schedule: { type: "interval", everyMs: 3_600_000 },
+  } as const;
+
+  const createSchedule = (caller: ProviderInstanceId, bindToCurrentThread: boolean) =>
+    callFrom(
+      on(caller),
+      (service, scope) => service.scheduleTask(scope, { ...reminder, bindToCurrentThread }),
+      { shells: [shellOn(parentThreadId, caller)] },
+    );
+
+  it.effect.each([true, false])(
+    "refuses an undeliverable schedule before saving (bound: %s)",
+    (bindToCurrentThread) =>
+      Effect.gen(function* () {
+        const { outcome, upserted } = yield* createSchedule(reviewerId, bindToCurrentThread);
+        expect(outcome).toMatchObject({
+          _tag: "Failure",
+          cause: {
+            reasons: [
+              {
+                error: {
+                  code: "invalid_request",
+                  message:
+                    'Nothing was scheduled. "Code reviewer" requires a person to start it. Choose another agent.',
+                },
+              },
+            ],
+          },
+        });
+        expect(upserted).toEqual([]);
+      }),
+  );
+
+  it.effect.each([true, false])(
+    "saves a schedule for a delegatable or basic agent (bound: %s)",
+    (bindToCurrentThread) =>
+      Effect.gen(function* () {
+        for (const caller of [helperId, claudeAgent, codexInstance]) {
+          const { outcome, upserted } = yield* createSchedule(caller, bindToCurrentThread);
+          expect(outcome).toMatchObject({ _tag: "Success" });
+          expect(upserted).toMatchObject([
+            {
+              modelSelection: on(caller),
+              threadId: bindToCurrentThread ? parentThreadId : null,
+              createdBy: "agent",
+              creationSource: "mcp",
+            },
+          ]);
+        }
+      }),
+  );
+
+  it.effect("keeps external clients and servers without Nabla out of the creation check", () =>
+    Effect.gen(function* () {
+      const external = yield* callFrom(on(reviewerId), (service, scope) =>
+        service.scheduleTask(
+          {
+            ...scope,
+            thread: undefined,
+            client: { sessionId: "outside", label: "Outside", access: "approval-required" },
+          },
+          { ...reminder, projectId },
+        ),
+      );
+      expect(external.outcome).toMatchObject({ _tag: "Success" });
+      expect(external.upserted).toMatchObject([{ modelSelection: on(reviewerId), threadId: null }]);
+
+      const standalone = yield* callFrom(
+        on(claudeAgent),
+        (service, scope) => service.scheduleTask(scope, reminder),
+        { standalone: true },
+      );
+      expect(standalone.outcome).toMatchObject({ _tag: "Success" });
+      expect(standalone.upserted).toMatchObject([
+        { modelSelection: on(claudeAgent), threadId: parentThreadId },
+      ]);
+    }),
+  );
+
+  it.effect("refuses a new schedule bound to a delegated Task's thread", () =>
+    Effect.gen(function* () {
+      const { outcome, upserted } = yield* callFrom(on(claudeAgent), (service, scope) =>
+        service.scheduleTask(scope, reminder).pipe(
+          Effect.provideService(
+            NablaTaskThreads.NablaTaskThreads,
+            NablaTaskThreads.NablaTaskThreads.of({
+              mark: () => Effect.void,
+              isTaskThread: (id) => Effect.succeed(id === parentThreadId),
+            }),
+          ),
+        ),
+      );
+      expect(outcome).toMatchObject({
+        _tag: "Failure",
+        cause: {
+          reasons: [
+            {
+              error: {
+                code: "invalid_request",
+                message: `Thread ${parentThreadId} runs a task Nabla delegated. Only the user can change or run a scheduled task bound to it.`,
+              },
+            },
+          ],
+        },
+      });
+      expect(upserted).toEqual([]);
+    }),
+  );
+
+  it.effect("lists the failure and reason from a refused scheduled delivery", () =>
+    Effect.gen(function* () {
+      const lastRunError = "Only a person can start Code reviewer.";
+      const task = scheduledTask("task:refused", {
+        modelSelection: on(reviewerId),
+        threadId: null,
+      });
+      const { outcome } = yield* callFrom(
+        on(claudeAgent),
+        (service, scope) =>
+          service
+            .listScheduledTasks(scope, {})
+            .pipe(Effect.map(Schema.encodeSync(OrchestratorMcpListScheduledTasksResult))),
+        {
+          tasks: [{ ...task, lastRunStatus: "failed", lastRunError }],
+        },
+      );
+      expect(outcome).toMatchObject({
+        _tag: "Success",
+        value: { tasks: [{ scheduledTaskId: task.id, lastRunStatus: "failed", lastRunError }] },
+      });
+    }),
+  );
+
+  it.effect.each(["read-only", "approval-required"] as const)(
+    "lists a failure without its reason for an outside client (%s)",
+    (access) =>
+      Effect.gen(function* () {
+        const task = scheduledTask("task:refused", {
+          modelSelection: on(reviewerId),
+          threadId: null,
+        });
+        const list = (lastRunError: string | null) =>
+          callFrom(
+            on(claudeAgent),
+            (service, scope) =>
+              service
+                .listScheduledTasks(
+                  {
+                    ...scope,
+                    thread: undefined,
+                    client: { sessionId: "outside", label: "Outside", access },
+                  },
+                  {},
+                )
+                .pipe(Effect.map(Schema.encodeSync(OrchestratorMcpListScheduledTasksResult))),
+            { tasks: [{ ...task, lastRunStatus: "failed", lastRunError }] },
+          );
+        const { outcome } = yield* list("ENOENT: C:/Users/someone/private/project");
+        expect(outcome).toMatchObject({
+          _tag: "Success",
+          value: { tasks: [{ scheduledTaskId: task.id, lastRunStatus: "failed" }] },
+        });
+        // The same answer as for a task that recorded no reason.
+        expect(outcome).toEqual((yield* list(null)).outcome);
+        expect(JSON.stringify(outcome)).not.toContain("lastRunError");
       }),
   );
 

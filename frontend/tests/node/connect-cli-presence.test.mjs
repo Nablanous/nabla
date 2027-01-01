@@ -124,7 +124,14 @@ async function setup(t, { hermesInstalled = true, hermesRegistered = false, herm
       if (!cachedOnly && window.authRows && id in window.mockStatuses) return { ...window.mockStatuses[id], logged_in: id === 'devin' }
       return { ...(window.mockStatuses[id] || window.mockStatus) }
     }
-    if (!window.httpStatus) api.agentStatus = window.readSyntheticStatus
+    if (!window.httpStatus) {
+      api.agentStatus = window.readSyntheticStatus
+      api.agentStatuses = async (ids, opts) => ({
+        statuses: Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await window.readSyntheticStatus(id, false, opts)]))),
+        missing: [],
+        failed: [],
+      })
+    }
     api.apiKeys = async () => ({ keys: [] })
     api.connections = async () => ({ connections: [], remote_mcp: null })
     api.connect.pcHomeCallers = async () => ({ callers: [] })
@@ -240,15 +247,27 @@ async function setup(t, { hermesInstalled = true, hermesRegistered = false, herm
   await mockRoute('**/*', r => r.abort())
   await page.routeWebSocket('**/*', ws => ws.close())
   await mockRoute('https://presence.invalid/', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
-  if (httpStatus) await mockRoute('https://presence.invalid/api/registry/roster/*/status*', async (route) => {
-    const url = new URL(route.request().url())
-    const id = url.pathname.split('/').at(-2)
-    const json = await page.evaluate(({ id, query }) => {
-      const params = new URLSearchParams(query)
-      return window.readSyntheticStatus(id, params.get('fresh') === '1', { cachedOnly: params.get('cached_only') === '1', opened: params.get('opened') === '1' })
-    }, { id, query: url.search })
-    await route.fulfill({ json })
-  })
+  if (httpStatus) {
+    await mockRoute('https://presence.invalid/api/registry/roster/statuses*', async (route) => {
+      const url = new URL(route.request().url())
+      const ids = (url.searchParams.get('ids') || '').split(',').filter(Boolean)
+      const statuses = await page.evaluate(async ({ ids, query }) => {
+        const params = new URLSearchParams(query)
+        const opts = { cachedOnly: params.get('cached_only') === '1', opened: params.get('opened') === '1' }
+        return Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await window.readSyntheticStatus(id, false, opts)])))
+      }, { ids, query: url.search })
+      await route.fulfill({ json: { statuses, missing: [], failed: [] } })
+    })
+    await mockRoute('https://presence.invalid/api/registry/roster/*/status*', async (route) => {
+      const url = new URL(route.request().url())
+      const id = url.pathname.split('/').at(-2)
+      const json = await page.evaluate(({ id, query }) => {
+        const params = new URLSearchParams(query)
+        return window.readSyntheticStatus(id, params.get('fresh') === '1', { cachedOnly: params.get('cached_only') === '1', opened: params.get('opened') === '1' })
+      }, { id, query: url.search })
+      await route.fulfill({ json })
+    })
+  }
   await mockRoute(url => url.origin === 'https://presence.invalid' && url.pathname === '/api/hermes/connect/status', async (route) => {
     const query = new URL(route.request().url()).search
     const json = await page.evaluate(query => {

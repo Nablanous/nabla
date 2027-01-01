@@ -120,7 +120,7 @@ export const BUILD_TOOLS = [
   buildTool(
     "nabla_build_tools",
     "Make small tools",
-    "Ask the person whether to make small tools of your own for a calculation, check or conversion the work keeps needing. You write the code and its tests; they run only after the person's click. First read `build_tools` with `nabla_skills_read`.",
+    "Propose a tool for approval. For text classification or scoring, send decision with examples and the provider and model from the build_tools skill. Otherwise send code with tests. Read build_tools with nabla_skills_read first. Nothing runs here.",
   ),
   buildTool(
     "nabla_build_evals",
@@ -158,11 +158,22 @@ const repeatedProblem = (what: string, values: ReadonlyArray<string>) => {
 const flowProblem = (steps: ReadonlyArray<NablaBuildStep>) => {
   const checks = new Set(steps.filter(({ sendBack }) => sendBack).map(({ id }) => id));
   // Each step with every step it waits for, directly or through others.
+  const decisions = new Set(steps.filter((step) => step.decision).map((step) => step.id));
+  const branches = new Set<string>();
   const upTo = new Map<string, ReadonlySet<string>>();
   const used = new Set<string>();
-  for (const [index, { id, after, sendBack, approval }] of steps.entries()) {
+  for (const [index, { id, after, sendBack, approval, decision, when }] of steps.entries()) {
     const previous = steps[index - 1];
     const waitsFor = after ?? (previous ? [previous.id] : []);
+    const gated = waitsFor.some((from) => decisions.has(from));
+    if (gated && waitsFor.length !== 1) return "Wait for only the Decision step on this branch.";
+    if (!gated && when) return "A route requires a Decision step in after.";
+    if (decision?.input === "handoff" && !waitsFor.length)
+      return "A handoff needs an earlier step.";
+    if (sendBack && (decision || decisions.has(sendBack.to))) {
+      return "A Decision cannot check work or be the target of sendBack.";
+    }
+    if (gated) branches.add(id);
     const before = new Set(waitsFor.flatMap((from) => [...(upTo.get(from) ?? [])]));
     upTo.set(id, new Set([...before, id]));
     for (const from of waitsFor) used.add(from);
@@ -183,7 +194,7 @@ const flowProblem = (steps: ReadonlyArray<NablaBuildStep>) => {
       }
     }
   }
-  const lost = steps.slice(0, -1).find(({ id }) => !used.has(id));
+  const lost = steps.slice(0, -1).find(({ id }) => !used.has(id) && !branches.has(id));
   return (
     lost &&
     `No later step waits for \`${lost.id}\`, so its answer is lost. Add it to the \`after\` of a later step, or make it the last step.`
@@ -249,8 +260,7 @@ const knownAgents = Effect.fn("NablaToolkit.knownAgents")(function* () {
 });
 
 /**
- * Why a lead in Chat could not hand this agent work, unless the person has nothing to change. An
- * agent whose Allow delegation is off is fine: approving the card turns it on.
+ * Why a lead in Chat could not hand this agent work, unless the person has nothing to change.
  */
 const memberRefusal = (agent: KnownAgent) => {
   const { refusal } = agent;
@@ -470,22 +480,24 @@ const wordsProblem = Effect.fn("NablaToolkit.wordsProblem")(function* (
   agents: NablaBuildAgentInput["agents"],
 ) {
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
-  const { problems } = yield* controlPlane
-    .agentsCheck({
-      agents: agents.map(({ name, description, instructions, newSkills = [] }) => ({
-        name,
-        description,
-        instructions,
-        skills: newSkills.map(
-          ({ title, description, whenToUse, tools, task, procedure, checks }) => ({
-            title,
-            text: [title, description, whenToUse, tools, task, procedure, checks].join("\n"),
-          }),
-        ),
-      })),
-    })
-    // Creating checks it again, so a check that fails stops no card.
-    .pipe(Effect.orElseSucceed(() => ({ problems: [] })));
+  const { problems } = yield* (
+    controlPlane
+      .agentsCheck({
+        agents: agents.map(({ name, description, instructions, newSkills = [] }) => ({
+          name,
+          description,
+          instructions,
+          skills: newSkills.map(
+            ({ title, description, whenToUse, tools, task, procedure, checks }) => ({
+              title,
+              text: [title, description, whenToUse, tools, task, procedure, checks].join("\n"),
+            }),
+          ),
+        })),
+      })
+      // Creating checks it again, so a check that fails stops no card.
+      .pipe(Effect.orElseSucceed(() => ({ problems: [] })))
+  );
   return notShownYet(problems);
 });
 
@@ -514,8 +526,10 @@ const toolsProblem = Effect.fn("NablaToolkit.toolsProblem")(function* ({
     (tool) =>
       controlPlane.toolsCheck(studioToolOf(tool)).pipe(
         Effect.map(({ problems }) => problems.map((problem) => `${tool.name}: ${problem}`)),
-        // The person's click checks it again, so a check that fails stops no card.
-        Effect.orElseSucceed(() => []),
+        // A Decision card must verify its destination and example text before showing them.
+        Effect.orElseSucceed(() =>
+          "decision" in tool ? ["Could not check the Decision tool. Try again."] : [],
+        ),
       ),
     { concurrency: 3 },
   );
@@ -908,10 +922,12 @@ const providerProblem = Effect.fn("NablaToolkit.providerProblem")(function* ({
   provider,
 }: NablaBuildProviderInput) {
   const controlPlane = yield* NablaControlPlane.NablaControlPlane;
-  const { connectable, installed } = yield* controlPlane
-    .listAgents()
-    // The card looks for itself, so a list that can't be read keeps no card away.
-    .pipe(Effect.orElseSucceed(() => ({ connectable: undefined, installed: undefined })));
+  const { connectable, installed } = yield* (
+    controlPlane
+      .listAgents()
+      // The card looks for itself, so a list that can't be read keeps no card away.
+      .pipe(Effect.orElseSucceed(() => ({ connectable: undefined, installed: undefined })))
+  );
   if (connectable === undefined) return undefined;
   const wanted = nameKey(provider);
   // Nothing is left of a name in another script, such as `딥시크`.

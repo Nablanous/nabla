@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-28",
+  "updated": "2027-01-01",
   "efforts": [
     "none",
     "minimal",
@@ -1208,6 +1208,31 @@
       ]
     },
     {
+      "harness": "grok",
+      "endpoint": "xai-subscription",
+      "model": "grok-5-beta",
+      "label": "Grok 5 Beta",
+      "status": "active",
+      "discovery_only": true,
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "effort_default": "medium",
+      "thinking": true,
+      "images": true,
+      "context": 576000,
+      "price": null,
+      "sources": [
+        "https://docs.grok.com/build/agents-window/models/grok-5-beta.md",
+        "https://docs.grok.com/build/agents-window/models-and-pricing.md",
+        "https://docs.grok.com/developers/grok-5-beta.md"
+      ],
+      "verified": "2027-01-01"
+    },
+    {
       "harness": "agy",
       "endpoint": "google-subscription",
       "model": "Gemini 4 Neon (High)",
@@ -1681,11 +1706,23 @@
         "input": 0.75,
         "cached_input": 0.075,
         "output": 3.75,
-        "note": "Secondary source: the model is no longer on Google's pricing page; cached_input comes from cursor.com/docs/models.",
-        "sources": [
-          "https://cursor.com/docs/models"
+        "steps": [
+          {
+            "from": "2027-01-01",
+            "input": 1.5,
+            "cached_input": 0.15,
+            "output": 7.5
+          }
         ],
-        "verified": "2026-10-28"
+        "note": "Google announced the input and output rates for 3.7 Flash. Requests route to 3.8 Flash. Cached input matches the 3.8 Flash API and Google Cloud 3.7 Flash tables, but the Developer API lists no separate 3.7 Flash cache rate.",
+        "sources": [
+          "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-3-7-flash/",
+          "https://aistudio.google.com/docs/deprecations",
+          "https://aistudio.google.com/docs/pricing#gemini-3.8-flash",
+          "https://cloud.google.com/model-garden/pricing",
+          "https://models.dev/api.json"
+        ],
+        "verified": "2027-01-01"
       },
       "unverified": [
         "price"

@@ -417,7 +417,7 @@ def _text(value: Any, limit: int, *, what: str, required: bool = True) -> str:
 # ── 연결(Connection) ─────────────────────────────────────────────────
 _CONN_FIELDS = ("kind", "service", "transport", "can", "allow", "auto_accept", "tenant", "seat_of", "seat_app")
 _CONN_REQUEST = ("create_only",)  # 저장하지 않는 쓰기 조건은 같은 잠금 안에서 판정한다
-_CONN_STORED = ("schema", "id", "created_at", "updated_at", "revoked_at", "seat_consented")   # GET 으로 받은 문서를 그대로 PUT 해도 된다
+_CONN_STORED = ("schema", "id", "created_at", "updated_at", "revoked_at", "seat_consented", "assistant_access", "assistant_access_revision")   # GET 으로 받은 문서를 그대로 PUT 해도 된다
 _CONN_FIELDS_HINT = "Connection fields are kind, service, transport, can, allow, auto_accept, tenant, seat_of and seat_app"
 # 연결의 소유 구역(D550) - 한 설치를 여러 사람이 나눠 쓸 때 "이 연결은 누구의 것인가" 다. 칸이 없으면 지금까지와 같고(설치 주인의 것), 있으면 그 구역의 기억만 닿는다(`connection_memory_owner`).
 _TENANT = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
@@ -630,7 +630,10 @@ def connection_path(conn_id: Any) -> Optional[Path]:
 def _shut_shells(doc: Any) -> Any:
     """구역(`tenant`)이 있는 연결은 터미널 · 웹 칸 능력이 손으로 고친 파일에서 참이어도 닫혀 읽힌다(D595) - 공개 게이트웨이 호스트에 셸이 열리지 않는 마지막 줄이다."""
     can = doc.get("can") if isinstance(doc, dict) else None
-    if isinstance(doc, dict) and doc.get("tenant") is not None and isinstance(can, dict) and any(can.get(name) is True for name in SHELL_CAPABILITIES):
+    limited = isinstance(doc, dict) and (doc.get("tenant") is not None or (
+        doc.get("assistant_access") not in (None, pa_confirmation.ACCESS_KEEP)
+        and pa_confirmation.assistant_access(doc) != pa_confirmation.ACCESS_FULL))
+    if limited and isinstance(can, dict) and any(can.get(name) is True for name in SHELL_CAPABILITIES):
         return {**doc, "can": {**can, **{name: False for name in SHELL_CAPABILITIES}}}
     return doc
 
@@ -1141,6 +1144,19 @@ def _normalize_connection(conn_id: Any, body: Any, *, existing_tenant: Optional[
             **({"seat_of": seat_of} if seat_of is not None else {}), **({"seat_app": seat_app} if seat_app is not None else {})}
 
 
+def _retire_assistant_access(before: dict[str, Any], doc: dict[str, Any]) -> None:
+    """옛 화면이나 CLI 에서 범위를 좁히면 새 Access 선택과 그때 열린 셸 권한을 거둔다."""
+    if before.get("assistant_access") not in (pa_confirmation.ACCESS_ASK, pa_confirmation.ACCESS_FULL):
+        return
+    previous, current = before.get("allow") or {}, doc.get("allow") or {}
+    if (any(doc.get(k) != before.get(k) for k in (*_CONN_TIER_FIELDS, "personal_assistant"))
+            or (previous.get("max_permission") == "edits" and current.get("max_permission") != "edits")
+            or (previous.get("all") is True and current.get("all") is not True)
+            or any(on is True and doc["can"].get(k) is not True for k, on in (before.get("can") or {}).items())):
+        doc["assistant_access"] = pa_confirmation.ACCESS_KEEP
+        doc["can"].update(dict.fromkeys(SHELL_CAPABILITIES, False))
+
+
 def put_connection(conn_id: Any, body: Any, *, create_only: bool = False, session: bool = True,
                    expect: Optional[dict[str, Any]] = None, said: str = "Connection saved",
                    unconsented_seat: bool = False) -> dict[str, Any]:
@@ -1202,6 +1218,12 @@ def put_connection(conn_id: Any, body: Any, *, create_only: bool = False, sessio
                 doc.pop("full_access_expires_at", None)
             elif session and (cur or {}).get("permission_tier") != pa_confirmation.DONT_ASK:
                 doc["full_access_scope"] = {**(doc.get("full_access_scope") or {}), "work": pa_confirmation.ALL_WORK}      # 지금 고른 "묻지 않음"이다
+        # D929. 일반 PUT 은 선택을 만들지 못한다. 옛 화면에서 단계를 바꾸면 새 허락은 거둔다.
+        if cur and "assistant_access" in cur:
+            doc["assistant_access"] = cur["assistant_access"]
+            if "assistant_access_revision" in cur:
+                doc["assistant_access_revision"] = cur["assistant_access_revision"]
+            _retire_assistant_access(cur, doc)
         effective_cur = research_connection.effective(conn_id, cur) if cur is not None else None
         if not session:
             if doc.get("pa_auto_mode") is True and (effective_cur or {}).get("pa_auto_mode") is not True:
@@ -1348,6 +1370,58 @@ def set_connection_pa_mode(conn_id: Any, *, auto_mode: Optional[bool] = None, pe
         return doc if updated else None
 
     return edit_connection(conn_id, change, session=session, said="Updated personal-assistant settings")
+
+
+def selectable_assistant(doc: Any) -> bool:
+    """이 PC 의 주인이 고를 수 있는 개인 연결. 게이트웨이의 자리는 로그인에서만 고른다."""
+    return (isinstance(doc, dict) and not doc.get("tenant") and doc.get("kind") == "personal"
+            and doc.get("id") not in ("chat-engine", connection_reach.HOME)
+            and not research_connection.is_research_id(doc.get("id")) and not doc.get("revoked_at")
+            and pa_confirmation.is_personal_assistant(doc))
+
+
+def set_assistant_access(conn_id: str, choice: str, *, expires: Optional[str] = None, consent: bool = False,
+                         pending_only: bool = False) -> None:
+    """D929. 이 PC 의 소유자 세션 또는 검증한 OAuth 동의에서만 부른다. 제안할 때와 같은 연결인지 잠금 안에서 다시 본다."""
+    from backend import audit, connection_capabilities
+
+    path = connection_path(conn_id)
+    if path is None or choice not in ("full", "ask", "keep") or (choice == "keep" and not pending_only):
+        raise Invalid("Choose Full access or Ask first")
+    expires = _normalize_expires_at(expires)
+    with _lock():
+        doc, unreadable = _read_obj_checked(path)
+        if unreadable:
+            raise Conflict("This connection could not be read")
+        if not doc or doc.get("revoked_at") or doc.get("kind") != "personal" or not pa_confirmation.is_personal_assistant(doc):
+            raise NotFound("Assistant not found")
+        if not consent and not selectable_assistant(doc):
+            raise Forbidden("Manage this assistant where you signed it in")
+        if pending_only and "assistant_access" in doc:
+            return
+        if choice == "keep":
+            doc["assistant_access"] = choice
+        else:
+            for key, value in pa_confirmation.access_fields(choice, expires).items():
+                if value is None:
+                    doc.pop(key, None)
+                else:
+                    doc[key] = value
+            doc["pa_auto_mode"] = choice == "full"
+            if consent:
+                # 같은 단계를 로그인에서 다시 골랐을 때도 이전 PC 선택과 구별한다. 서명에 실리는 비교용 번호다.
+                doc["assistant_access_revision"] = secrets.token_hex(12)
+            else:
+                # 이 PC 에서만. 원격 앱은 OAuth 가 내준 범위와 PC Home 이 지원하는 도구 안에서만 쓴다.
+                can = dict(doc.get("can") or {})
+                for name, kinds in connection_capabilities.capability_kinds().items():
+                    if name != "agents" and (not kinds or "personal" in kinds):
+                        can[name] = choice == "full" or name not in SHELL_CAPABILITIES
+                doc["can"] = can
+                doc["allow"] = {**connection_reach.widened(doc.get("allow") or {}), "max_permission": "edits"}
+        doc["updated_at"] = _now()
+        atomic_io.write_json(path, doc)
+    audit.record("connection_saved", f"Assistant access: {choice}", connection=conn_id, data_root=storage.root())
 
 
 def set_connection_permission_tier(
@@ -1540,8 +1614,8 @@ def memory_capabilities(mode: Any) -> dict[str, bool]:
 
 
 def set_connection_memory(conn_id: Any, mode: Any) -> tuple[dict[str, Any], bool]:
-    """이미 있는 연결의 기억 능력만 바꾼다(`nabla connections set --memory`). 고치는 것은 저장된 문서의 `can.memory_read` · `can.memory_write` 와 `updated_at` 뿐이고
-    허용 목록 · 뿌리 · 에이전트 · 팀 · 자동 수락 규칙 · 다른 능력 · `created_at` 은 읽은 그대로 다시 쓴다. 연결 열쇠는 문서 밖의 저장소(`connection_keys`)라 건드리지 않는다.
+    """이미 있는 연결의 기억 능력을 바꾼다(`nabla connections set --memory`). 기억 권한을 줄이면 다른 도구를 끌 때와 같이 Access 선택도 거둔다.
+    허용 목록 · 뿌리 · 에이전트 · 팀 · 자동 수락 규칙 · `created_at` 은 읽은 그대로 다시 쓴다. 연결 열쇠는 문서 밖의 저장소(`connection_keys`)라 건드리지 않는다.
 
     `put_connection` 으로 같은 일을 하지 않는 까닭: 그것은 문서를 통째로 다시 검증 · 정규화해서 쓴다. 손대지 않은 칸까지 다시 재면(뿌리 경로의 `resolve()`, 자동 수락 규칙의
     로스터 대조) 기억 한 칸을 바꾸다가 다른 칸이 달라지거나 기억과 상관없는 이유로 거절된다. 그래서 읽고-고치고-쓰기를 잠금 하나 안에서 하고 그 두 칸만 바꾼다.
@@ -1571,13 +1645,13 @@ def set_connection_memory(conn_id: Any, mode: Any) -> tuple[dict[str, Any], bool
             raise Invalid("A research connection stands alone and has no memory tools to change")
         if all((can.get(name) is True) == on for name, on in wanted.items()):
             return cur, False
-        cur["can"] = {**can, **wanted}
-        cur["updated_at"] = _now()
-        atomic_io.write_json(path, cur)
+        updated = {**cur, "can": {**can, **wanted}, "updated_at": _now()}
+        _retire_assistant_access(cur, updated)
+        atomic_io.write_json(path, updated)
     from backend import audit
 
     audit.record("connection_saved", f"Connection memory set to {mode}", connection=conn_id, data_root=storage.root())
-    return cur, True
+    return updated, True
 
 
 def set_connection_access(conn_id: Any, *, chat_operate: Optional[bool] = None, add_agents: Any = (),
@@ -1732,6 +1806,7 @@ def set_connection_access(conn_id: Any, *, chat_operate: Optional[bool] = None, 
         if fresh:
             allow["workspace_roots"] = normalize_roots(old_roots + fresh)
             said.append("workspace roots " + ", ".join(r["name"] for r in fresh) + " added")
+        before = cur.copy()
         if pa_auto_mode is not None:
             if not isinstance(pa_auto_mode, bool):
                 raise Invalid("pa_auto_mode must be true or false")
@@ -1767,6 +1842,7 @@ def set_connection_access(conn_id: Any, *, chat_operate: Optional[bool] = None, 
         if not said:
             return cur, []
         cur["can"], cur["allow"], cur["updated_at"] = can, allow, _now()
+        _retire_assistant_access(before, cur)
         atomic_io.write_json(path, cur)
     from backend import audit
 

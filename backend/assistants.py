@@ -15,16 +15,17 @@ class Assistant(NamedTuple):
     service: str                            # 연결 문서의 `service` 칸(dot 은 ChatGPT 의 커넥터로 붙는다)
     aliases: tuple[str, ...]                # 메시지의 받는 이로 알아듣는 이름
     title: str                              # 어디의 비서인지까지 적은 이름 - 붙은 비서가 이 이름으로 선다(D775)
+    strengths: str                          # 연결한 비서에게 맡길 만한 일(D925)
     many: bool = False                      # 한 앱에서 봇을 여럿 만든다 - 봇마다 제 이름으로 선다
 
 
 #: Agent Hub 에 늘 서는 클라우드 비서 - 차례가 화면의 차례다(D634)
 ASSISTANTS: tuple[Assistant, ...] = (
-    Assistant("grok-bot", "Grok Bot", "grok-bot", ("grok", "grok bot"), "Grok Bot", many=True),
-    Assistant("dot", "Dots", "chatgpt", ("chatgpt", "dot", "dots", "chatgpt dot", "chatgpt dots"), "ChatGPT dot"),
-    Assistant("muse", "Muse", "muse", ("muse", "meta muse"), "Meta Muse"),
-    Assistant("claude-duet", "Duet", "claude-duet", ("duet", "claude duet"), "Claude Duet"),
-    Assistant("gemini", "Gemini", "gemini", ("gemini", "google gemini"), "Gemini"),
+    Assistant("grok-bot", "Grok Bot", "grok-bot", ("grok", "grok bot"), "Grok Bot", "News and trends on X", many=True),
+    Assistant("dot", "Dots", "chatgpt", ("chatgpt", "dot", "dots", "chatgpt dot", "chatgpt dots"), "ChatGPT dot", "Scheduled checks and phone alerts"),
+    Assistant("muse", "Muse", "muse", ("muse", "meta muse"), "Meta Muse", "Reminders and phone updates"),
+    Assistant("claude-duet", "Duet", "claude-duet", ("duet", "claude duet"), "Claude Duet", "Follow-ups while this computer is off"),
+    Assistant("gemini", "Gemini", "gemini", ("gemini", "google gemini"), "Gemini", "Email and calendar"),
 )
 IDS: tuple[str, ...] = tuple(a.id for a in ASSISTANTS)
 

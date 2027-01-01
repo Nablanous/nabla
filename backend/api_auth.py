@@ -22,6 +22,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from contextvars import ContextVar
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,9 @@ from starlette.requests import Request
 from backend import atomic_io, filelock, ingress, owner_identity
 
 TOKEN_ENV = "NABLA_API_TOKEN"
+# 실행 태스크에도 요청 출처의 판정만 잇는다. 원격 주인도 이 PC 의 키로 Decision 을 부르지 못한다.
+local_decision_access = ContextVar("local_decision_access", default=False)
+local_decision_session = ContextVar("local_decision_session", default=False)
 SESSION_TTL = 30 * 24 * 60 * 60
 SESSION_TOUCH = 10 * 60
 MAX_SESSIONS = 50                                     # 계정 세션(초대받은 사람 · 멤버)은 세지 않는다 - 그것은 사람마다 `MAX_PER_PERSON` 이 센다
@@ -1247,9 +1251,15 @@ class ApiAuth:
             from backend import audit
 
             context = audit.bind(auth)
+            access = local_decision_access.set(
+                bool(auth and auth.get("kind") in ("session", "token") and not auth.get("remote") and not auth.get("tailnet")
+                     and not lan and not ingress.forwarded_trace(scope) and ingress.peer(scope) in ("127.0.0.1", "::1")))
+            person = local_decision_session.set(local_decision_access.get() and auth.get("kind") == "session")
             try:
                 await self.app(scope, receive, send)
             finally:
+                local_decision_session.reset(person)
+                local_decision_access.reset(access)
                 audit.reset(context)
         elif kind == "websocket":
             msg = await receive()

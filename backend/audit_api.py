@@ -51,5 +51,6 @@ def activity(request: Request, since: str | None = None, until: str | None = Non
              run: str | None = None, kind: str | None = None, limit: int = 100,
              category: str | None = None, node: str | None = None):
     rows = audit.read(since=_stamp(since), until=_stamp(until, end=True),
-                      agent=agent, run=run, kind=kind, category=category, node=node, limit=limit)
+                      agent=agent, run=run, kind=kind, category=category, node=node, limit=limit,
+                      early_stop=True)
     return {"items": _named(rows, request)}

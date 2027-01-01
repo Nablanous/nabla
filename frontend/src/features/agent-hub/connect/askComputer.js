@@ -1,33 +1,85 @@
-// 본인의 다른 컴퓨터에 묻는 화면의 공용 부품(D883) - 읽기 하나, 그리고 못 읽은 까닭 한 줄과 다시 할 일. Providers(OtherComputer.jsx)와 New agent 창(NewAgentDialog.jsx, D886)이 쓴다.
+// 본인의 다른 컴퓨터에 묻는 화면의 공용 부품(D883 · D927) - 읽기 하나, 그리고 못 읽은 까닭 한 줄과 다시 할 일.
+// Providers(OtherComputer.jsx) · New agent 창(NewAgentDialog.jsx, D886) · OtherHub.jsx 가 쓴다. 마지막 답은 `lastSeen` 메모리에 둔다.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { computerApi } from '../../../api.js'
 import { connectSiblingHost } from '../../../lib/connectHosts.js'
+import { lastSeen, onForgetLastSeen } from '../../../lib/lastSeen.js'
 import { needsConnecting } from '../../../lib/ownComputer.js'
 
 const EVERY_MS = 60_000
 const NOTHING = { id: null, data: null, error: null, reading: false }
 
-/** 그 컴퓨터에 물은 것 하나 - `{ data, error, reading, load(opened) }`. 못 읽었으면 앞의 것을 두고 `error` 를 싣는다. `ask(그 컴퓨터의 길, opened)` 은 늘 같은 함수다.
- *  보이는 동안 1분마다, 그리고 창이 초점을 되찾을 때 조용히(`opened` 거짓) 다시 읽는다 */
-export function useAskComputer(deviceId, visible, ask) {
-  const [state, setState] = useState(NOTHING)
+const cacheKeyFor = (deviceId, kind) => (deviceId && kind ? `computer:${deviceId}:${kind}` : '')
+const scopesFor = (deviceId) => ['remote', `computer:${deviceId}`]
+const initialFor = (deviceId, kind) => {
+  const key = cacheKeyFor(deviceId, kind)
+  if (!key || !lastSeen.has(key)) return NOTHING
+  return { id: deviceId, data: lastSeen.peek(key), error: null, reading: false }
+}
+
+/** 그 컴퓨터에 물은 것 하나 - `{ data, error, reading, load(opened) }`. 다시 열면 기억한 답을 바로 내고 뒤에서 새로 읽는다(D927).
+ *  `kind` 는 물은 것의 이름이고 기억의 열쇠가 된다. 못 읽었으면 열려 있는 화면에는 앞의 것을 두고 `error` 를 싣되, 승인을 잃었으면 저장소는 즉시 비워 다시 열 때 옛 답이 안 남게 한다. */
+export function useAskComputer(deviceId, visible, ask, kind) {
+  const cacheKey = cacheKeyFor(deviceId, kind)
+  const [state, setState] = useState(() => initialFor(deviceId, kind))
   const seq = useRef(0)
-  const load = useCallback(async (opened = true) => {
+
+  // 저장소가 비워지거나(로그아웃 · 계정 전환) 다른 자리에서 새 답이 들어오면(읽어두기 · 수정 패치) 맞춘다(D927)
+  useEffect(() => {
+    if (!cacheKey) return undefined
+    const unsubKey = lastSeen.subscribe(cacheKey, () => {
+      if (!lastSeen.has(cacheKey)) return
+      const next = lastSeen.peek(cacheKey)
+      setState((cur) => (cur.id === deviceId && Object.is(cur.data, next)
+        ? cur
+        : { ...(cur.id === deviceId ? cur : NOTHING), id: deviceId, data: next }))
+    })
+    const unsubForget = onForgetLastSeen((ev) => {
+      if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'remote')) {
+        seq.current += 1
+        setState(NOTHING)
+      }
+    })
+    return () => { unsubKey(); unsubForget() }
+  }, [cacheKey, deviceId])
+
+  const load = useCallback(async (opened = true, { force = true } = {}) => {
     if (!deviceId) return
     const turn = ++seq.current
-    const take = (next) => { if (turn === seq.current) setState((cur) => ({ ...(cur.id === deviceId ? cur : NOTHING), id: deviceId, ...next })) }
+    const key = cacheKeyFor(deviceId, kind)
+    const take = (next) => {
+      if (turn === seq.current) {
+        setState((cur) => {
+          const base = cur.id === deviceId ? cur : initialFor(deviceId, kind)
+          return { ...base, id: deviceId, ...next }
+        })
+      }
+    }
     take({ reading: true })
-    try { take({ data: await ask(computerApi(deviceId), opened), error: null, reading: false }) } catch (error) { take({ error, reading: false }) }
-  }, [deviceId, ask])
+    try {
+      const data = await lastSeen.read(key, () => ask(computerApi(deviceId), opened), {
+        scopes: scopesFor(deviceId),
+        force,
+        shouldDrop: (error) => (needsConnecting(error?.code) ? `computer:${deviceId}` : false),
+      })
+      take({ data, error: null, reading: false })
+    } catch (error) {
+      take({ error, reading: false })
+    }
+  }, [deviceId, ask, kind])
+
   useEffect(() => {
     if (!deviceId || !visible) return undefined
-    load()
-    const again = () => load(false)
+    // 첫 진입은 같은 키의 진행 중인 읽어두기가 있으면 합류하고, 아니면 곧바로 새로 읽는다(D927)
+    void load(true, { force: false })
+    const again = () => { void load(false, { force: true }) }
     window.addEventListener('focus', again)
     const timer = setInterval(again, EVERY_MS)
     return () => { window.removeEventListener('focus', again); clearInterval(timer) }
   }, [deviceId, visible, load])
-  return { ...(state.id === deviceId ? state : NOTHING), load }
+
+  const current = state.id === deviceId ? state : initialFor(deviceId, kind)
+  return { ...current, load }
 }
 
 /** 못 읽은 까닭 한 줄과 다시 할 일 `{ line, action }`, 읽었으면 null - 이음이 까닭이면(`needsConnecting`) 다시 잇고, 나머지는 다시 묻는다 */

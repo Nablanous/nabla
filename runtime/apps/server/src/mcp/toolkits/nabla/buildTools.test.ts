@@ -393,6 +393,10 @@ const skill = {
   checks: "- It is dimensioned.",
 };
 const step = { id: "draw", agent: "claude", name: "Draw", task: "Draw the part." };
+const classify = {
+  ...step,
+  decision: { tool: "bug", version: "a".repeat(64), input: "query" },
+};
 const check = { ...step, id: "check", name: "Check", sendBack: { to: "draw" } };
 const ship = { ...step, id: "ship", name: "Ship" };
 const workflow = { id: "part_flow", name: "Part flow", description: "Draws a part", steps: [step] };
@@ -618,6 +622,8 @@ it.layer(layer)("builder tools", (it) => {
         { agents: [{ ...agent, description, instructions: description, tools: ["unknown"] }] },
       ],
     ),
+    ["nabla_build_team", { ...team, workflow: { ...workflow, steps: [classify, ship] } }],
+    ["nabla_build_workflow", { ...workflow, steps: [classify, { ...ship, when: "no" }] }],
     ["nabla_build_team", { ...team, workflow }],
     // Approving the card lets this member take work.
     ["nabla_build_team", reviewedBy("loner")],
@@ -651,6 +657,27 @@ it.layer(layer)("builder tools", (it) => {
       },
     ],
     ["nabla_build_tools", makeTools],
+    [
+      "nabla_build_tools",
+      {
+        question: "Create this tool?",
+        tools: [
+          {
+            id: "bug",
+            name: "Bug report",
+            description: "Find bug reports",
+            decision: {
+              provider: "sample",
+              model: "sample-model",
+              type: "predicate",
+              question: "A bug?",
+              threshold: 0.8,
+              examples: [{ input: "Crashes", expect: true }],
+            },
+          },
+        ],
+      },
+    ],
     [
       "nabla_change_agents",
       { changes: [], teams: Array.from({ length: 8 }, (_, i) => ({ ...team, id: `team_${i}` })) },
@@ -921,6 +948,22 @@ it.layer(layer)("builder tools", (it) => {
       "not an earlier step",
       "nabla_build_team",
       { ...team, workflow: { ...workflow, steps: [{ ...step, after: ["check"] }] } },
+    ],
+    [
+      "requires a Decision",
+      "nabla_build_workflow",
+      { ...workflow, steps: [step, { ...ship, when: "yes" }] },
+    ],
+    [
+      "only the Decision",
+      "nabla_build_team",
+      {
+        ...team,
+        workflow: {
+          ...workflow,
+          steps: [step, { ...classify, id: "gate" }, { ...ship, after: ["draw", "gate"] }],
+        },
+      },
     ],
     ["Two steps", "nabla_build_workflow", { ...workflow, steps: [step, step] }],
     [

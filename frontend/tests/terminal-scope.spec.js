@@ -3,6 +3,7 @@
 // 격리 mock 서버(`NABLA_MOCK_E2E=1`)에서만 돈다: 연결 · 열쇠를 심고 지운다(연결은 지울 수 없어 철회한다 - 인스턴스의 데이터 폴더가 임시라 남아도 상관없다). 이 파일은 셸을 열지 않는다 -
 // 열쇠의 문이 열리고 닫히는 것만 본다(`GET /api/terminals`). 화면의 토글이 서버의 연결 문서를 정말 바꾸는지는 API 로 다시 읽어 확인한다. 셸이 사이드바에 뜨는 것은 agent-terminals.spec.js.
 import { test, expect, request } from '@playwright/test'
+import { stubConnections } from './agentsTab.js'
 import { openFolds } from './folds.js'
 import { railItem } from './frame.js'
 
@@ -47,6 +48,44 @@ async function cleanup({ id, personal, tenant, admin, agent }) {
 
 const doorStatus = async ({ id, agent }) => (await agent.get('/api/terminals', { params: { connection: id } })).status()
 const savedTerminal = async ({ id, admin }) => (await (await admin.get(`/api/connections/${id}`)).json()).can.terminal
+
+test('Agents saves only the fresh permission and waits for confirmation when enabling', async ({ page }) => {
+  const connection = { id: 'muse', kind: 'personal', tenant: 'lab', service: 'muse', can: { agents: true } }
+  const state = await stubConnections(page, { connections: [
+    connection,
+    { ...connection, id: 'offline', tenant: null },
+    { ...connection, id: 'local', kind: 'local' },
+    { ...connection, id: 'service', kind: 'service' },
+    { ...connection, id: 'research', can: { research_scan: true } },
+    { ...connection, id: 'revoked', revoked_at: '2026-01-01' },
+  ] })
+  const section = await openConnectionKeys(page)
+  const toggle = section.getByTestId('agents-scope-toggle')
+  await expect(toggle).toHaveCount(1)
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+  // 목록을 연 뒤 다른 창에서 바꾼 능력과 허용 목록도 보존한다.
+  const fresh = { ...connection, can: { agents: true, threads: true }, allow: { agents: ['editor'] } }
+  state.connections.muse = fresh
+  await toggle.click()
+  const ask = page.getByTestId('ask-box')
+  await expect(ask).toHaveCount(0)
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect(state.puts).toEqual([{ id: 'muse', body: { ...fresh, can: { ...fresh.can, agents: false } } }])
+
+  await toggle.press('Space')
+  await expect(ask).toContainText('create agents')
+  await expect(ask).toContainText('sync your personal memories between the computer or server running Nabla and a linked computer')
+  await ask.getByRole('button', { name: 'Cancel' }).click()
+  await expect(ask).toHaveCount(0)
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect(state.puts).toHaveLength(1)
+
+  await toggle.click()
+  await ask.getByRole('button', { name: 'Allow agents' }).click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  expect(state.puts.map(put => put.body.can.agents)).toEqual([false, true])
+})
 
 test('the toggle is off by default, and turning it on asks first and then opens the key\'s terminal door', async ({ page }) => {
   const s = await seed(page)

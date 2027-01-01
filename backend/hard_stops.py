@@ -61,6 +61,7 @@ AUTH_NAMES = frozenset({"require_human", "require_session", "own_device", "Human
 # 문을 새로 부르는 기능(새 Task 길 · 새 라우트)은 맑다. 보호 경로 모듈의 칸(임베딩의 `CLOSE_PAID_PROVIDERS` 등)은 다른 파일의 쓰기를 따로 막는다
 PAYMENT_NAMES = frozenset({"spends_money", "backend.spend_gate.node_chat_door", "backend.task_cost.gate", "backend.task_cost.needs_approval",
                            "backend.spend_guard.guard_of", "_spend_guard", "_reserve", "backend.spend_diagnostic.door",
+                           "backend.spend_decisions.reserve_decision_cost",
                            "backend.spend_diagnostic.agent_refusal", "run_admission", "SPEND_BOUNDARY",
                            "COST_DOOR", "backend.tenancy_license.require_pro"})
 PROTECTED_NAMES = AUTH_NAMES | PAYMENT_NAMES
@@ -133,7 +134,7 @@ PROTECTED_PATHS = {
              "backend/connect_guest.py", "backend/people_guests.py", "backend/people_joined.py",
              # 본인의 다른 컴퓨터가 이 앱에 부탁하는 문(D883): 틀과 두 끝 · 부탁받는 쪽 · 보는 쪽 · 로그인 · 대화에 선 카드(D886)
              "backend/connect_own.py", "backend/own_computers.py", "backend/computers_api.py", "backend/away_sign_ins.py", "backend/away_door.py", "backend/away_agents.py",
-             "backend/away_cards.py", "backend/away_runs.py",
+             "backend/away_cards.py", "backend/away_lists.py", "backend/away_runs.py",
              # 바깥 서비스의 요청이 로그인 없이 들어오는 문(D824): 주소의 토큰과 받는 쪽
              "backend/connect_hooks.py", "backend/automations/webhook.py",
              # Nabla Connect (D684): 원격 터널 프로토콜 · 키 저장소 · 호스트/클라이언트 터널 · API · 자가 호스팅 릴레이
@@ -165,7 +166,8 @@ PROTECTED_PATHS = {
 }
 # 다른 파일에서 바꿔 끼우면 경계가 꺼지는 대상 - 보호 경로의 모듈 전체(아래 `_module_area`)와, 보호 경로 밖에 사는 실행 이음매
 # (`RunManager` - 모든 run 이 `app.state.run_admission` 을 지나는 자리, `TeamRunner` - 호출마다 `_spend_guard` 를 싣는 자리, D610)
-WRITE_TARGETS = {"backend.run_manager.RunManager": "payment", "backend.executor.team_runner.TeamRunner": "payment"}
+WRITE_TARGETS = {"backend.run_manager.RunManager": "payment", "backend.executor.team_runner.TeamRunner": "payment",
+                 "backend.decision_tools": "payment"}  # 예약과 전송을 잇는 run 이나 모듈 자체의 교체
 # 파일은 보호 경로지만 내용을 읽어 맑음을 증명할 수 있는 변경. 증명하지 못하면 보통의 보호 경로다
 CONTENT_RULES = {"backend/route_capabilities.py": "host_rows_only"}
 # 바뀐 줄 규칙(1): CI 워크플로가 저장소 비밀 · 토큰 권한 · 실행기를 바꾸는 줄. 출시 워크플로는 위 경로 표가 통째로 본다

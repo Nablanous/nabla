@@ -3,7 +3,7 @@
 - 대상: `/api/connections/{conn_id}/routines` · `/api/connections/{conn_id}/routines/{routine_id}`.
 - 문: `connection_keys.ROUTES` 의 `routines` 줄과 처리기의 `_connection` 검사(연결 존재 · 철회 안 됨 · 능력 `routines` 켬 · 열쇠가 자기 연결임).
 - 쓰기: `agent_authoring.create_routine` / `update_routine` → `authoring.create` / `update`.
-  새 Routine 은 언제나 `enabled=False` 로 저장되어 Routines 탭에 나타나며, 켜기는 사람의 문(`require_human`)을 그대로 따른다. 하는 일을 고치면 다시 꺼진다 -
+  새 Access 를 고른 비서가 확인을 마친 일반 Routine 은 예약한다. 나머지는 꺼진 채로 둔다. 하는 일을 고치면 다시 꺼진다 -
   웹도 없는 읽기 전용 보고서만 켜 둔 채다(D823).
 """
 from __future__ import annotations
@@ -83,24 +83,43 @@ def connection_routine_get(conn_id: str, routine_id: str, request: Request):
 @router.post("/connections/{conn_id}/routines", status_code=201)
 def connection_routine_create(conn_id: str, request: Request, body: Any = Body(None)):
     conn = _connection(request, conn_id)
+    payload = dict(body) if isinstance(body, dict) else {}
+    access = pa_confirmation.assistant_access(conn)
+    confirmation = payload.pop("confirmation_id", None)
+    payload.pop("human_confirmed", None)
+
+    def before_start(doc: dict[str, Any]) -> bool:
+        # 조건 판단과 팀의 외부 도구 사용은 별도의 권한 부여다. 대신 동의하지 않는다.
+        if doc.get("condition") or ((doc.get("owner") or {}).get("team_id") and doc.get("network")):
+            return False
+        execution = pa_confirmation.resolve_routine_execution(doc)
+        pa_confirmation.enforce_pa_gate(
+            conn, tool="create_routine", args_for_hash=payload, execution=execution, confirmation_id=confirmation,
+            question=pa_questions.create_routine(doc["name"], pa_questions.who(execution)),
+        )
+        return True
+
     try:
         saved, warnings = agent_authoring.create_routine(
-            body if isinstance(body, dict) else {},
-            origin={"kind": "connection", "connection": conn["id"]},
-            by=conn["id"],
+            payload, origin={"kind": "connection", "connection": conn["id"]}, by=conn["id"],
+            before_start=before_start if access else None,
         )
+    except pa_confirmation.ConfirmationRequired as exc:
+        return exc.response
+    except tasks.TaskError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
     except agent_authoring.RoutineAuthoringError as exc:
         raise _http(exc) from None
     return {
         "routine": team_compat.response_aliases(agent_authoring.format_detail(saved, redact=chat_engine._redacted_text, camel=False)),
         "warnings": warnings,
-        "next": "Saved and visible in Nabla's Routines tab (paused). The user turns it on in Nabla Routines.",
+        "next": "Scheduled in Nabla's Routines tab." if saved["enabled"] else "Saved and visible in Nabla's Routines tab (paused). The user turns it on in Nabla Routines.",
     }
 
 
 _ROUTINE_RETARGET_KEYS = frozenset({
     "agentId", "agent_id", "teamId", "team_id", "squadId", "squad_id",
-    "task", "mode", "network", "projectId", "project_id", "runsIn", "runs_in", "triggerKind", "trigger_kind", "webhook", *chat_runs.FIELDS,
+    "task", "mode", "network", "projectId", "project_id", "runsIn", "runs_in", "triggerKind", "trigger_kind", "webhook", "condition", "remove_condition", *chat_runs.FIELDS,
 })
 
 

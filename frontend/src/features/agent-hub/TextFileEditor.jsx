@@ -24,20 +24,25 @@ function parseDoc(doc) {
 }
 
 export default function TextFileEditor({ load, save, testId, label, ariaLabel, placeholder = '', showCount = false,
-                                         above = null, confirm = null, onSaved = null, onDirty = null, onReady = null }) {
-  const [state, dispatch] = useReducer(draftReducer, initialDraft)
+                                         above = null, confirm = null, syncDoc = null, saveNote = null, showReload = true,
+                                         onSaved = null, onDirty = null, onReady = null }) {
+  const [state, dispatch] = useReducer(draftReducer, syncDoc ? { ...initialDraft, phase: 'ready', doc: parseDoc(syncDoc), draft: syncDoc.text } : initialDraft)
   const [reads, setReads] = useState(0)                   // Reload · Retry 가 올린다
   const [confirming, setConfirming] = useState(false)
   const latest = useRef({ load, onDirty, onReady })
   latest.current = { load, onDirty, onReady }
   useEffect(() => {
+    if (syncDoc) {
+      dispatch({ type: 'sync', doc: parseDoc(syncDoc) })
+      return undefined
+    }
     let stale = false
     latest.current.load()
       .then(parseDoc)
       .then((doc) => { if (!stale) dispatch({ type: 'loaded', doc }) })
       .catch((err) => { if (!stale) dispatch({ type: 'loadFailed', problem: studioError(err, { doing: 'read this file' }) }) })
     return () => { stale = true }
-  }, [reads])
+  }, [reads, syncDoc?.version, syncDoc?.text, syncDoc?.editable, syncDoc?.reason])
   const dirty = isDirty(state)
   useEffect(() => { latest.current.onDirty?.(dirty) }, [dirty])
   useEffect(() => () => latest.current.onDirty?.(false), [])
@@ -78,6 +83,7 @@ export default function TextFileEditor({ load, save, testId, label, ariaLabel, p
       ) : null}
       {doc.editable && (
         <div className="flex items-center justify-end gap-2 mt-1.5 flex-wrap">
+          {dirty && saveNote && <span className="mr-auto text-xs text-mut" data-testid={`${testId}-save-note`}>{saveNote}</span>}
           {state.saved && !dirty && <span className="text-xs text-ok" role="status" data-testid={`${testId}-status`}>Saved</span>}
           {showCount && limit !== null && (
             <span className={`text-xs tabular-nums ${over ? 'text-err' : 'text-dim'}`} data-testid={`${testId}-count`}>
@@ -101,7 +107,7 @@ export default function TextFileEditor({ load, save, testId, label, ariaLabel, p
       {state.error && (
         <div className="mt-1.5 flex items-start gap-2 flex-wrap">
           <StudioError error={state.error} />
-          {state.error.kind === 'conflict' && <Button size="sm" onClick={() => setReads((n) => n + 1)}>Reload</Button>}
+          {showReload && state.error.kind === 'conflict' && <Button size="sm" onClick={() => setReads((n) => n + 1)}>Reload</Button>}
         </div>
       )}
     </div>

@@ -13,7 +13,7 @@ import {
   sanitizeLabsDisplayName,
   sanitizeLocalModelDisplayName,
 } from "@nabla-engine/shared/model";
-import { useGT } from "gt-react";
+import { useGT } from "../../nabla/lazyGt";
 import {
   createContext,
   memo,

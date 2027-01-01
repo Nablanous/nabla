@@ -609,7 +609,7 @@ def test_provider_keeps_the_cached_429_until_retry_at_even_when_forced(monkeypat
 def test_failure_kind_matrix(tmp_path, monkeypatch):
     cases = [
         (_http_error(401), "auth_expired", "stale-token"),
-        (_http_error(403), "auth_expired", "stale-token"),
+        (_http_error(403), "error", "refused"),
         (_http_error(429, 30), "error", "rate-limited"),
         (_http_error(500), "error", "server"),
         (_http_error(404), "error", "server"),

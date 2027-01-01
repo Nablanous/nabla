@@ -10,10 +10,24 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Awaitable, Callable, Mapping, Optional
+import contextlib
+import contextvars
+from typing import Any, Awaitable, Callable, Iterator, Mapping, Optional
 
-from backend import chat_engine, chat_operate, open_work, pc_home, pc_home_links, roster, task_conditions, tasks
+from backend import assistant_setup, chat_engine, chat_operate, connection_contact, open_work, pc_home, pc_home_links, roster, task_conditions, tasks
 from backend.version import app_version
+
+_OVERVIEW_CALLER: contextvars.ContextVar[Optional[tuple[str, str]]] = contextvars.ContextVar("nabla_overview_caller", default=None)
+
+
+@contextlib.contextmanager
+def for_caller(caller_id: str, caller_key: str) -> Iterator[None]:
+    """`overview` 호출 동안 현재 원격 비서의 id 와 열쇠를 문맥으로 전달한다(함수 서명은 그대로 둔다)."""
+    token = _OVERVIEW_CALLER.set((caller_id, caller_key))
+    try:
+        yield
+    finally:
+        _OVERVIEW_CALLER.reset(token)
 
 PARTS = ("threads", "projects", "chats", "defaults", "others")
 OTHERS_SECONDS = 2.0                 # 릴레이에 계정의 컴퓨터를 묻는 시간 - 늦으면 이 칸만 비운다
@@ -35,19 +49,45 @@ async def overview(args: Mapping[str, Any], app: Any, *, threads: Callable[[str,
                    chats: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
     """청한 칸(`args` 의 참인 `PARTS`)의 답. `threads(op, args)` 와 `chats()` 는 그 비서의 허락으로 읽는 `pc_home_forward` 의 것이다."""
     out: dict[str, Any] = {"ops": sorted(pc_home.OPS)}
+    want_waiting = args.get("waiting") is True
+    ctx = _OVERVIEW_CALLER.get()
+    caller_id, caller_key = ctx if ctx is not None else (None, None)
+    prev_check: Optional[str] = None
+    curr_check: Optional[str] = None
+    if caller_id:
+        prev_check = await asyncio.to_thread(connection_contact.last_check, caller_id)
+        if args.get("check") is True:
+            await asyncio.to_thread(connection_contact.record_check, caller_id)
+            curr_check = await asyncio.to_thread(connection_contact.last_check, caller_id)
+        else:
+            curr_check = prev_check
+    raw_threads: Any = None
     if args.get("threads") is True:
-        out["threads"] = await _part(lambda: _threads(threads))
+        raw_threads = await _part(lambda: threads("thread_list", {"status": None, "limit": str(chat_operate.LIST_MAX)}))
+        out["threads"] = raw_threads if isinstance(raw_threads, dict) and "unavailable" in raw_threads else open_work.counts(raw_threads)
     # 옛 게이트웨이만 projects를 생략한다. 그때는 0.7.8처럼 담당 id와 이름만 보낸다.
     projects = args.get("projects") is True
+    raw_projects: Any = None
     if projects or ("projects" not in args and args.get("threads") is True):
-        status = await _part(lambda: threads("project_status", {}))
-        out.update(project_summary(status, context=projects))
+        raw_projects = await _part(lambda: threads("project_status", {}))
+        out.update(project_summary(raw_projects, context=projects))
+    raw_chats: Any = None
     if args.get("chats") is True:
-        out["chats"] = await _part(lambda: _chats(chats))
+        raw_chats = await _part(chats)
+        out["chats"] = raw_chats if isinstance(raw_chats, dict) and "unavailable" in raw_chats else own_chats(raw_chats)
     if args.get("defaults") is True:
         out["defaults"] = {"agent": await _part(lambda: asyncio.to_thread(new_agent)), "thread": await _part(lambda: _new_thread(threads))}
     if args.get("others") is True and (others := await _others(app)) is not None:
         out["others"] = others
+    if want_waiting:
+        out["_waiting"] = await asyncio.to_thread(
+            assistant_setup.collect_pc_waiting,
+            threads_data=raw_threads if isinstance(raw_threads, dict) and "unavailable" not in raw_threads else None,
+            chats_data=raw_chats if isinstance(raw_chats, dict) and "unavailable" not in raw_chats else None,
+            projects_data=raw_projects if isinstance(raw_projects, dict) and "unavailable" not in raw_projects else None,
+            caller_key=caller_key,
+        )
+        out["_check"] = {"previous": prev_check, "current": curr_check}
     return out
 
 

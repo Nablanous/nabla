@@ -717,6 +717,13 @@ const makeNabla = Effect.fn("makeNabla")(function* (
                 },
                 {
                   address: "pa:claude-duet",
+                  service: "claude-duet",
+                  last_contact_at: "2027-01-01T00:00:00Z",
+                  picture: null,
+                  checks_every_seconds: 3600,
+                  next_check_at: "2027-01-01T01:00:00Z",
+                  waiting: 2,
+                  strengths: "Cloud follow-ups",
                   kind: "agent",
                   name: "Claude Duet",
                   tier: "pull",
@@ -1434,22 +1441,26 @@ it.effect.each([
   }),
 );
 
-it.effect("refuses Studio writes in Plan and read-only threads even on direct invocation", () =>
-  Effect.gen(function* () {
-    const nabla = yield* makeNabla();
-    const scope = threadCaller(basicThreadId);
-    for (const [tool, input] of [
-      [NABLA_STUDIO_SAVE_TOOLS.skill, skillInput],
-      [NABLA_STUDIO_SAVE_TOOLS.tool, toolInput],
-    ] as const) {
-      const result = yield* call(tool, input, {
-        ...scope,
-        thread: { ...scope.thread!, nablaMemoryReadOnly: true },
-      }).pipe(Effect.provide(nabla.layer));
-      expect(result).toMatchObject({ _tag: "NablaMcpFailure", code: "forbidden" });
-    }
-    expect(yield* nabla.calls).toEqual([]);
-  }),
+it.effect(
+  "refuses Studio writes in Plan, read-only and delegated threads on direct invocation",
+  () =>
+    Effect.gen(function* () {
+      const nabla = yield* makeNabla();
+      const scope = threadCaller(basicThreadId);
+      for (const thread of [{ nablaMemoryReadOnly: true }, { subagent: true }]) {
+        for (const [tool, input] of [
+          [NABLA_STUDIO_SAVE_TOOLS.skill, skillInput],
+          [NABLA_STUDIO_SAVE_TOOLS.tool, toolInput],
+        ] as const) {
+          const result = yield* call(tool, input, {
+            ...scope,
+            thread: { ...scope.thread!, ...thread },
+          }).pipe(Effect.provide(nabla.layer));
+          expect(result).toMatchObject({ _tag: "NablaMcpFailure", code: "forbidden" });
+        }
+      }
+      expect(yield* nabla.calls).toEqual([]);
+    }),
 );
 
 it.effect("runs a Studio tool in Plan and read-only threads, and tells Nabla they are", () =>
@@ -1596,7 +1607,13 @@ it.effect("lists Nabla's agents with what delegate_task needs and why some canno
   Effect.gen(function* () {
     const nabla = yield* makeNabla({
       agents: [
-        { ...reviewer, profile_icon: "terminal", profile_color: "blue", profile_head: "console" },
+        {
+          ...reviewer,
+          delegatable: true,
+          profile_icon: "terminal",
+          profile_color: "blue",
+          profile_head: "console",
+        },
         {
           ...reviewer,
           agentId: "isolated",
@@ -1642,7 +1659,7 @@ it.effect("lists Nabla's agents with what delegate_task needs and why some canno
           name: "Code reviewer",
           model: "claude-sonnet-5-5",
           runtimeModeCeiling: "auto-accept-edits",
-          delegatable: false,
+          delegatable: true,
           available: true,
         },
         {
@@ -1651,7 +1668,7 @@ it.effect("lists Nabla's agents with what delegate_task needs and why some canno
           name: "Isolated",
           model: null,
           runtimeModeCeiling: null,
-          delegatable: true,
+          delegatable: false,
           available: false,
           reason: "Runs in an isolated harness.",
         },
@@ -1989,6 +2006,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
         "nabla_routine_create",
         {
           name: "Triage issues",
+          condition: { tool: "bug", version: "a".repeat(64), path: "body.issue.title" },
           task: "Label issue {{body.issue.number}}.",
           triggerKind: "webhook",
           webhook: {
@@ -2014,6 +2032,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
         {
           routineId: "nightly_research",
           description: "Refined nightly scan",
+          condition: { tool: "bug", version: "a".repeat(64), text: "Incident report" },
           limits: { runtimeSeconds: 14_400 },
           teamId: "release_review",
         },
@@ -2103,6 +2122,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
           threadId: basicThreadId,
           agentId: "basic:claudeAgent",
           name: "Triage issues",
+          condition: { tool: "bug", version: "a".repeat(64), path: "body.issue.title" },
           task: "Label issue {{body.issue.number}}.",
           triggerKind: "webhook",
           webhook: {
@@ -2119,6 +2139,7 @@ it.effect("reads, creates, and updates routines and maps owner agent/team fields
           threadId: agentThreadId,
           agentId: "code_reviewer",
           description: "Refined nightly scan",
+          condition: { tool: "bug", version: "a".repeat(64), text: "Incident report" },
           limits: { runtimeSeconds: 14_400 },
           ownerTeamId: "release_review",
         },
@@ -2393,6 +2414,17 @@ it.effect("routes Nabla Network messaging tools with server-verified threadId an
     yield* Effect.gen(function* () {
       const scope = threadCaller(basicThreadId);
       const team = yield* call("nabla_network_team", {}, scope);
+      expect(team).toMatchObject({
+        members: [
+          { you: true },
+          {
+            service: "claude-duet",
+            checks_every_seconds: 3600,
+            waiting: 2,
+            strengths: "Cloud follow-ups",
+          },
+        ],
+      });
       expect(team).toMatchObject({
         self_address: `thread:${basicThreadId}`,
         total: 2,

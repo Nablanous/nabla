@@ -85,7 +85,7 @@ it("keeps the dynamic team and workflow approvals independent and orders the ste
   const flow = h.actions.workflow(workflow);
   expect(h.saveTeam).not.toHaveBeenCalled();
   expect((await dynamic.approve()).result?.id).toBe("editors");
-  expect(h.saveTeam).toHaveBeenCalledExactlyOnceWith({ ...team, mode: "dynamic" }, []);
+  expect(h.saveTeam).toHaveBeenCalledExactlyOnceWith({ ...team, mode: "dynamic" });
   expect(h.saveWorkflow).not.toHaveBeenCalled();
   expect((await flow.approve()).result?.id).toBe("check");
   expect(h.saveWorkflow.mock.calls[0]?.[0].steps.map((s) => s.after)).toEqual([[], ["one"]]);

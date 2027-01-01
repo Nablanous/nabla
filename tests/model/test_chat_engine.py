@@ -70,15 +70,17 @@ def test_the_listing_has_the_custom_agents_and_never_the_basic_cli_agents(root):
     assert listed["reviewer"]["accentColor"] is None and listed["reviewer"]["name"] == "Reviewer"
 
 
-def test_an_agent_is_refused_as_disabled_until_a_person_turns_on_use_in_chat_and_delegation_is_off_by_default(root):
+def test_enabled_agents_take_work_without_rewriting_old_settings(root):
     custom("reviewer")
     row = rows()["reviewer"]
     assert row["enabled"] is False and row["delegatable"] is False and row["refusal"]["code"] == "disabled"
-    enable("reviewer")
+    enable("reviewer", delegatable=False)
+    before = chat_engine.settings_path().read_bytes()
     row = rows()["reviewer"]
-    assert row["enabled"] is True and row["refusal"] is None and row["delegatable"] is False
-    chat_engine.write_setting("reviewer", delegatable=True)
-    assert rows()["reviewer"]["delegatable"] is True
+    assert row["enabled"] is True and row["refusal"] is None and row["delegatable"] is True
+    for value in (True, False):
+        assert chat_engine.set_switches("reviewer", {"delegatable": value})["delegatable"] is True
+    assert chat_engine.settings_path().read_bytes() == before
 
 
 def test_an_unreadable_settings_file_names_its_reason_and_refuses_writes(root):
@@ -359,6 +361,8 @@ def test_the_revision_changes_whenever_a_listed_agent_changes_and_only_then(root
     two = {row["agentId"]: row["revision"] for row in second["agents"]}
     assert second["revision"] != first["revision"] and two["reviewer"] != one["reviewer"] and two["other"] == one["other"]
     chat_engine.write_setting("other", delegatable=True)
+    assert chat_engine.listing() == second
+    enable("other")
     third = chat_engine.listing()
     assert third["revision"] != second["revision"] and {row["agentId"]: row["revision"] for row in third["agents"]}["other"] != two["other"]
 
@@ -855,12 +859,12 @@ def _agent(aid="reviewer", **changes):
 
 @pytest.mark.parametrize("changes,code", [
     ({}, None),
-    ({"threadCreatedBy": "agent"}, "not_delegatable"),
-    ({"messageCreatedBy": "agent"}, "not_delegatable"),
-    ({"messageCreatedBy": "system"}, "not_delegatable"),
-    ({"subagent": True}, "not_delegatable"),
-    ({"threadCreatedBy": None}, "not_delegatable"),                                          # 모르면 사람이 아니다(닫힌 쪽)
-    ({"messageCreatedBy": None}, "not_delegatable"),                                         # 한쪽만 null 인 짝
+    ({"threadCreatedBy": "agent"}, None),
+    ({"messageCreatedBy": "agent"}, None),
+    ({"messageCreatedBy": "system"}, None),
+    ({"subagent": True}, None),
+    ({"threadCreatedBy": None}, None),
+    ({"messageCreatedBy": None}, None),
     ({"phase": "text.generate", "messageCreatedBy": None, "messageCreationSource": None}, None),   # 글 생성은 메시지가 없을 수 있다
     ({"runtimeMode": "full-access"}, "runtime_mode_above_ceiling"),
     ({"runtimeMode": "approval-required"}, None),
@@ -956,13 +960,11 @@ def _entrance(phase, thread, message, subagent) -> dict:
 
 
 @pytest.mark.parametrize("phase,thread,message,subagent,allowed", DELEGATION_TABLE)
-def test_the_delegation_table_of_an_agent_that_others_may_not_use(agents, phase, thread, message, subagent, allowed):
-    got = _agent(**_entrance(phase, thread, message, subagent))
-    if allowed:
-        assert got["decision"] == "allow" and got["billingClass"] == "subscription", got
-    else:
-        assert got["decision"] == "refuse" and got["reason"]["code"] == "not_delegatable", got
-        assert "Allow delegation" in got["reason"]["hint"]
+def test_person_classification_is_unchanged_but_enabled_agents_take_work(agents, phase, thread, message, subagent, allowed):
+    entrance = _entrance(phase, thread, message, subagent)
+    assert spend_chat_engine.persons_turn(spend_chat_engine.admission_request({**BASE, **entrance})) is allowed
+    got = _agent(**entrance)
+    assert got["decision"] == "allow" and got["billingClass"] == "subscription", got
 
 
 @pytest.mark.parametrize("phase,thread,message,subagent,allowed", DELEGATION_TABLE)
@@ -1206,7 +1208,7 @@ NABLA_THREAD_TABLE = [
     ("tui", None, ("user", "server"), True, "turn.start", None),                    # TUI 의 걸음 - 주인의 대화는 늘 선다
     ("tui", None, ("agent", "server"), False, "turn.start", None),
     ("tui", None, (None, None), False, "model.switch", None),
-    ("tui", None, ("agent", "mcp"), False, "turn.start", "not_delegatable"),        # TUI 스레드의 MCP 는 지금 판정표 그대로(웹에서 만든 주인의 스레드와 같다)
+    ("tui", None, ("agent", "mcp"), False, "turn.start", None),
     ("tui", None, ("robot", "server"), False, "turn.start", "unknown_sender"),
 ]
 
@@ -1246,7 +1248,7 @@ def _thread_entrance(record: dict, phase: str, message, own_step: bool, *, agent
 
 
 @pytest.mark.parametrize("caller,status,message,own_step,phase,code", NABLA_THREAD_TABLE)
-def test_the_nabla_thread_table_for_an_agent_that_others_may_not_use(nabla_world, caller, status, message, own_step, phase, code):
+def test_the_nabla_thread_table_for_an_enabled_agent(nabla_world, caller, status, message, own_step, phase, code):
     record, _ = _nabla_thread(nabla_world, caller, status)
     got = _decide(**_thread_entrance(record, phase, message, own_step))
     if code is None:
@@ -1260,8 +1262,7 @@ def test_the_nabla_thread_table_comes_first_for_a_basic_instance_too(nabla_world
     """기본 instance 는 위임 규칙이 없지만 Nabla 의 스레드면 기록의 줄이 먼저 선다 - Task 스레드의 이어가기는 연결 철회 · Task 멈춤 뒤에 서지 않는다."""
     record, _ = _nabla_thread(nabla_world, caller, status, agent="claude")
     got = _decide(**_thread_entrance(record, phase, message, own_step, agent="basic"))
-    expected = None if code == "not_delegatable" else code                      # TUI 의 MCP 는 판정표 그대로 - 기본 instance 는 허용이다
-    assert (got["decision"], (got["reason"] or {}).get("code")) == (("allow", None) if expected is None else ("refuse", expected)), got
+    assert (got["decision"], (got["reason"] or {}).get("code")) == (("allow", None) if code is None else ("refuse", code)), got
 
 
 def test_a_basic_task_thread_carrying_on_is_refused_after_the_connection_is_revoked(nabla_world):
@@ -1572,7 +1573,7 @@ def test_a_thread_nabla_did_not_make_keeps_the_existing_table(nabla_world):
     entrance = {"threadId": engine_threads.new_id(), "messageId": engine_threads.new_id(), "messageCreatedBy": "agent",
                 "messageCreationSource": "mcp"}
     assert _decide(**entrance)["decision"] == "allow"                                   # 기본 instance
-    assert _agent(**entrance)["reason"]["code"] == "not_delegatable"                    # 위임이 꺼진 특화 에이전트
+    assert _agent(**entrance)["decision"] == "allow"
 
 
 @pytest.mark.parametrize("value", ["", "   ", "x" * 4097, "a\nb", "a\x00b", 7, ["m"]])
@@ -1690,7 +1691,7 @@ def test_truncated_or_rootless_lineage_fails_closed_for_non_person_threads(nabla
                        "threadCreatedBy": "agent", "threadCreationSource": "mcp",
                        "messageCreatedBy": "agent", "messageCreationSource": "mcp"}
     assert _decide(**normal_launched)["decision"] == "allow"                                     # 기본 instance - 사람 대화에서 연 스레드는 지난다
-    assert _agent(**normal_launched)["reason"]["code"] == "not_delegatable"                      # 위임 꺼진 특화 에이전트는 거절
+    assert _agent(**normal_launched)["decision"] == "allow"
 
     truncated = {**normal_launched, "threadId": engine_threads.new_id(), "delegatedFromThreadId": None,
                  "lineage": {"rootThreadId": None, "ancestors": [user_root], "truncated": True, "launchedByThreadId": None}}
@@ -2080,7 +2081,7 @@ def test_a_team_overlay_carries_the_lead_soul_role_and_a_target_for_every_member
     custom("helper")
     enable("helper", delegatable=True, ceiling="edits")                    # 멤버의 편집 상한은 그 instance 가 지킨다(`_unheld`)
     custom("closed")
-    enable("closed")                                                        # 위임 스위치는 꺼짐이다
+    enable("closed", delegatable=False)
     aid = team("team", [member("lead", "reviewer", title="Lead reviewer", prompt="Split the review."),
                          member("fix", "helper", permission="edits"), member("check", "codex"), member("audit", "closed")],
                 [{"from": "lead", "to": "fix"}, {"from": "fix", "to": "check"}, {"from": "check", "to": "audit"}])
@@ -2091,7 +2092,7 @@ def test_a_team_overlay_carries_the_lead_soul_role_and_a_target_for_every_member
     assert "Split the review." in text and "Do the fix work." in text
     assert '"providerInstanceId":"nabla-helper"' in text and 'runtimeMode: "auto-accept-edits"' in text
     assert '"providerInstanceId":"codex"' in text
-    assert "`audit`" in text and "Allow delegation" in text and "nabla-closed" not in text
+    assert "`audit`" in text and '"providerInstanceId":"nabla-closed"' in text and "Allow delegation" not in text
     assert "차례: `lead` → `fix` → `check` → `audit`" in text and "`delegate_task`" in text
     assert "pendingApproval" in text and "승인 카드" in text
 

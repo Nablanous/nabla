@@ -32,6 +32,26 @@ function UsedBy({ users }) {
   )
 }
 
+// 이미 읽은 스킬 목록을 그대로 그리는 묶음(다른 컴퓨터의 상세는 이 PC 의 스킬 도서관을 읽지 않는다, D923)
+export function SkillsEquipment({ items = [], max, busy = false, onAttach = null, onDetach = null, error = '' }) {
+  const full = items.length >= max
+  return (
+    <EquipmentGroup title="Skills" testId="agent-skills" note={<StudioError error={error} className="equip-note" />}>
+      {items.map((item) => (
+        <div key={item.id} className="contents" data-testid="attached-skill" data-file={item.id}>
+          <EquipmentItem item={{ key: `skill:${item.id}`, id: item.id, name: item.name || item.id, icon: 'skill' }}
+            title={item.description || undefined} busy={busy}
+            onRemove={onDetach ? () => onDetach(item.id) : null} removeLabel={`Detach ${item.name || item.id}`} />
+        </div>
+      ))}
+      {onAttach && (
+        <AddItem label="Add skill" onClick={onAttach} disabled={busy || full}
+          title={full ? `At most ${max} skills` : 'Pick a skill from the library'} />
+      )}
+    </EquipmentGroup>
+  )
+}
+
 export default function AgentSkills({ files = [], max, readOnly = false, readOnlyTitle = '', busy = false, onAttach, onDetach, onManage = null,
                                       agentId, agentName, onDirty = null, error = '' }) {
   const lib = useLiveSkills(true)

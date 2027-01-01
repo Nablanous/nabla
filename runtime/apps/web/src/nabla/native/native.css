@@ -11,6 +11,18 @@
  */
 @import "../../index.css" source(none);
 @source "../..";
+@source not "../../**/*.test.*";
+@source not "../../test";
+@source not "../../components/guest";
+@source not "../../components/onboarding";
+@source not "../../components/auth";
+@source not "../../components/cloud";
+@source not "../../components/DevReplay*";
+@source not "../../routes/guest*";
+@source not "../../routes/pair*";
+@source not "../../routes/connect*";
+@source not "../../routes/approve-agent*";
+@source not "../../routes/welcome*";
 @source "../../../../../../frontend/src";
 /* Shadows of Nabla's theme. In this one the names are colors, and would paint those shadows away. */
 @source not inline("shadow-{card,popover}");

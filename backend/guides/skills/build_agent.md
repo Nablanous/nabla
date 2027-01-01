@@ -30,7 +30,7 @@ tools: nabla_build_ask, nabla_skills_search, nabla_skills_read, nabla_apps_list,
    - `leftOut` 에는 이 일에 맞지만 따라오지 않는 사람의 스킬 이름이 있을 때만 다섯까지 적는다.
    - 스킬은 저장된 것(`skills`)과 새것(`newSkills`)을 합쳐 셋까지다.
    - 붙일 것은 `items` 에도 싣는다. 저장된 것은 `mode: "attach"`, 새 스킬과 새 글틀 도구는 `mode: "create"` 다. `step` 에는 맡는 단계를, `reason` 에는 고른 까닭을 사람의 언어 2~4낱말로 적고(`"코드 읽기"`, `"말씀하신 앱"`), 같은 단계의 항목에는 같은 `step` 을 쓴다. 글틀 도구는 `template` 에 {{topic}} 이나 {{tags|hashtags}} 처럼 이름 있는 입력을 1~12개 넣는다. 필터는 upper, lower, length, words, slug, hashtags 뿐이다.
-   - `access` 는 `read` 가 기본이다. `delegatable` 은 다른 에이전트나 팀이 일을 맡길 때만 켠다.
+   - `access` 는 `read` 가 기본이다.
    - `provider`, `model`, `effort` 는 사람이 말한 대로만 쓰고 아니면 비운다(지금 채팅의 모델).
    - 조사했으면 `researchSummary` 에 근거를 한두 문장으로 적는다.
    - 조사나 앱 선택에 동의한 것, 채팅의 "예" 는 등록 승인이 아니다. 사람이 `Create` 를 눌러야 저장된다. CLI 나 파일로 대신 저장하지 않는다.

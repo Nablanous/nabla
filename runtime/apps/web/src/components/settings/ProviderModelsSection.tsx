@@ -7,7 +7,7 @@ import {
   StarIcon,
   XIcon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT } from "../../nabla/lazyGt";
 import { memo, useEffect, useRef, useState } from "react";
 import {
   ProviderDriverKind,

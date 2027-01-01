@@ -2,7 +2,7 @@
 name: build_workflow
 description: Build a Nabla workflow with the person, card by card, in the chat.
 when_to_use: The person wants the same steps done in the same order every time.
-tools: nabla_agents_list, nabla_build_ask, nabla_agent_kit, nabla_build_agent, nabla_build_workflow, nabla_build_evals
+tools: nabla_tools_read, nabla_agents_list, nabla_build_ask, nabla_agent_kit, nabla_build_agent, nabla_build_workflow, nabla_build_evals
 ---
 # Skill: Build a workflow
 
@@ -12,6 +12,8 @@ tools: nabla_agents_list, nabla_build_ask, nabla_agent_kit, nabla_build_agent, n
 
 - 카드는 한 번에 하나다. 띄우면 턴을 끝내고 답을 기다린다. 카드를 띄우기 전에는 턴을 끝내지 않는다. 접힌 도구는 `ToolSearch` · `tool_search` · `ALL_TOOLS` 에서 이름으로 찾는다.
 - 카드의 글과 답은 사람이 쓰는 언어로 쓴다. 문장은 짧고 자연스럽게 쓰고, 가운뎃점으로 이은 나열이나 파일 경로, 도구 이름은 싣지 않는다. 카드와 함께 쓰는 글은 짧은 한 문장까지다. 카드에 보이는 것, 주의할 점, 다음 할 일은 적지 않는다.
+
+저장한 도구로 가를 때는 `nabla_tools_read` 로 도구와 그 판, 붙인 에이전트를 확인한다. 그 에이전트의 단계에 `decision: {tool, version, input: "query"}` 를 넣는다. 앞에서 받은 글이면 `input: "handoff"`, 목록형이면 참에 해당하는 선택지를 `equals` 에 적는다. 예를 들어 버그만 고칠 때는 고치는 단계의 `after` 에 판정 단계 하나만 넣고 `when: "yes"` 를 적는다. 다른 갈래는 같은 판정 뒤에 `when: "no"` 나 `"unsure"` 를 쓴다. 갈래 끝은 따로 결과가 될 수 있다. 판정과 `sendBack` 은 한 단계에 넣지 않는다. 실제 호출에는 쓰기, 네트워크와 공통 하루 한도가 필요하다.
 
 ## 작업 절차
 

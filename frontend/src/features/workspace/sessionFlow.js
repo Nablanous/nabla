@@ -177,6 +177,15 @@ export function parseOrgAsked(asked, messagesById = null, sessions = null) {
   return out.length > 0 ? out : null
 }
 
+/** 서버가 겉글을 벗긴 네트워크 메시지다. 그 안에 인용한 조직 메시지는 다시 풀지 않는다. */
+function turnMail(run, messagesById, sessions) {
+  const asked = run?.asked
+  const address = asked?.from?.address
+  if (asked?.by !== 'agent' || typeof address !== 'string' || !address) return parseOrgAsked(asked, messagesById, sessions)
+  const from = endOfMessage({ address, agent: asked.from.name }, sessions)
+  return [{ from: { ...from, address }, body: asked.text, at: run.startedAt || null }]
+}
+
 /** 세션 옆 칸의 한 흐름 `{ items, held }` 를 짓는다.
  *  - `turns` 는 오래된 것부터 선 차례 배열(`detail.doc.runs` 를 뒤집은 것)이다.
  *  - `messages` 는 서버가 준 조직 메시지 목록(최신순)이다.
@@ -203,7 +212,7 @@ export function buildSessionFlow({ turns = [], messages = [], address = null, se
   const answered = answeredIn(msgList)
   const attachedIds = new Set()
   const turnItems = (Array.isArray(turns) ? turns : []).map((run, idx) => {
-    const mail = parseOrgAsked(run?.asked, messagesById, sessionMap)
+    const mail = turnMail(run, messagesById, sessionMap)
     if (mail) {
       for (const one of mail) if (one.id) { attachedIds.add(one.id); one.fact = messagesById.has(one.id) ? factOf(messagesById.get(one.id), answered) : '' }
     }

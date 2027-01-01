@@ -15,55 +15,79 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../api.js'
+import ActivityIndicator from '../components/ActivityIndicator.jsx'
 import StateWord from '../components/StateWord.jsx'
 import AgentAvatar from '../components/AgentAvatar.jsx'
-import AgentHubDetail from '../features/agent-hub/AgentHubDetail.jsx'
-import EngineAgentDetail from '../features/agent-hub/EngineAgentDetail.jsx'
 import { HUB_FACE, HubCard, cardState } from '../features/agent-hub/HubCards.jsx'
 import { useAsk } from '../components/AskBox.jsx'
 import { useAutoRegisterState } from '../features/first-run/useAutoRegister.js'
-import CreateWithAgentDialog, { useAssistedCreateAvailable } from '../components/CreateWithAgentDialog.jsx'
-import TerminalPane from '../components/TerminalPane.jsx'
 import Toast from '../components/Toast.jsx'
 import { isAssistedCreateAvailable } from '../features/chat/assistedCreateHandoff.js'
-import SignInCard from '../features/agent-hub/connect/SignInCard.jsx'
 import { mergeAgentStatuses, useAgentStatuses } from '../lib/useAgentStatus.js'
 import { duplicateSignInNotice } from '../lib/signInCard.js'
 import { useAgentActivity, activityOf } from '../lib/useAgentActivity.js'
 import { canProbe } from '../components/AgentStatus.jsx'
 import { agentOuterName, cardTip, cardUsage, dedupeHermesBaseAgents, isHermesRosterAgent } from '../lib/agentCard.js'
+import { accountsOf } from '../lib/usageBar.js'
 import { FALLBACK_NAME } from '../lib/personalAgent.js'
 import { refreshPersonalAgents, refreshRegistry as refreshShared, useLiveRegistry, useLivePersonalAgents, useLiveUsage, useRegistry } from '../lib/liveData.js'
 import { extensionSlot } from '../lib/extensions.js'
 import { onSettingsSync, settledFeature, useFeature } from '../lib/features.js'
-import PersonalAgentDetail from '../features/agent-hub/PersonalAgentDetail.jsx'
-import PersonalConnect from '../features/agent-hub/PersonalConnect.jsx'
+import { lazyComponent } from '../lib/lazyComponent.jsx'
+import { useAssistedCreateAvailable } from '../lib/useAssistedCreateAvailable.js'
 import { PersonalFace, PersonalHarnessFace } from '../features/agent-hub/PersonalLogo.jsx'
 import { usePersonalConnections } from '../features/agent-hub/usePersonalConnections.js'
 import { primeCatalog } from '../features/agent-hub/connect/useCatalog.js'
 import { keepHermesAnswer } from '../features/agent-hub/connect/hermesAnswer.js'
 import { askAnswer } from '../lib/lastAnswers.js'
 import { CLOUD_BY_ID, CONNECT, appBehindName, contactWord, offWord, personalAccountSubtitle, personalList as personalRowsOf, shownPersonal, stateWord } from '../features/agent-hub/personalServices.js'
-import HermesConnectCard from '../features/agent-hub/connect/HermesConnectCard.jsx'
-import { ConnectLogo, ConnectModal } from '../features/agent-hub/connect/ConnectParts.jsx'
 import { isReviewDisabled } from '../lib/models.js'
 import { API_RUNTIMES } from '../lib/nodeFamily.js'
 import { displayName } from '../lib/format.js'
 import { agentRuns, cardName, runsLine } from '../lib/agentRuns.js'
 import { chatChangeFailedLine, failedLine, rescanLine, setupProblems } from '../lib/agentsCopy.js'
 import { HIGHLIGHT_MS, addedMessage, announceAdded, clearJustAdded, isFresh } from '../lib/justAdded.js'
-import NewAgentDialog from '../features/agent-hub/NewAgentDialog.jsx'
 import { isConfigured } from '../features/engine-chat/engineChat.js'
 import { refreshEngineAgents, setChatEngines, useChatEngines, useEngineAgents, useEngineStatus } from '../features/engine-chat/engineStatus.js'
-import EngineSetupDialog from '../features/agent-hub/EngineSetupDialog.jsx'
 import { chatEngineOf, engineOnlyAgents, enginesOf, isBaseProvider } from '../features/agent-hub/chatEngines.js'
-import { ADD } from '../features/agent-hub/connect/ProviderPanes.jsx'
 import { BASE_HARNESSES, SOUL_LIMIT, chatEntry, engineRowOf } from '../features/agent-hub/engineAgent.js'
 import { useJustAdded } from '../lib/useJustAdded.js'
 import { clearAgentFocus, isFreshFocus, requestAgentFocus } from '../lib/agentFocus.js'
 import { useAgentFocus } from '../lib/useAgentFocus.js'
-import HermesImport from '../features/hermes-import/HermesImport.jsx'
 import { removePlan } from '../lib/agentDetail.js'
+
+function HubDetailLoading() {
+  const stay = (e) => { if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) e.preventDefault() }
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="agent-hub-detail-loading" onKeyDown={stay}>
+      <div className="pane-header">
+        <h1 className="pane-title" tabIndex={-1}><ActivityIndicator label="Loading" className="text-dim" /></h1>
+      </div>
+    </div>
+  )
+}
+const DETAIL_LOADING = <HubDetailLoading />
+
+// 누를 때만 열리는 상세·만들기·가져오기·터미널 화면은 Agent Hub 첫 묶음에서 뺀다(D927)
+const ADD = 'add'
+const SignInCard = lazyComponent(() => import('../features/agent-hub/connect/SignInCard.jsx'))
+const AgentHubDetail = lazyComponent(() => Promise.all([
+  import('../features/agent-hub/AgentHubDetail.jsx'),
+  SignInCard.preload(),
+]).then(([mod]) => mod), { fallback: DETAIL_LOADING })
+const EngineAgentDetail = lazyComponent(() => import('../features/agent-hub/EngineAgentDetail.jsx'), { fallback: DETAIL_LOADING })
+const PersonalAgentDetail = lazyComponent(() => import('../features/agent-hub/PersonalAgentDetail.jsx'), { fallback: DETAIL_LOADING })
+const PersonalConnect = lazyComponent(() => import('../features/agent-hub/PersonalConnect.jsx'))
+const HermesConnectModal = lazyComponent(() => import('../features/agent-hub/HermesConnectModal.jsx'))
+const NewAgentDialog = lazyComponent(() => import('../features/agent-hub/NewAgentDialog.jsx'))
+const EngineSetupDialog = lazyComponent(() => import('../features/agent-hub/EngineSetupDialog.jsx'))
+const HermesImport = lazyComponent(() => import('../features/hermes-import/HermesImport.jsx'), { fallback: DETAIL_LOADING })
+const TerminalPane = lazyComponent(() => import('../components/TerminalPane.jsx'))
+const CreateWithAgentDialog = lazyComponent(() => import('../components/CreateWithAgentDialog.jsx'))
+
+export function preloadAgentsExtras() {
+  return [AgentHubDetail.preload, NewAgentDialog.preload, PersonalConnect.preload, PersonalAgentDetail.preload, HermesImport.preload]
+}
 
 // 개인 에이전트 카드의 이름 - 서버가 준 이름(사람이 지었다)에서 주소 조각을 걷고, 남는 글이 없으면 서비스 이름 · `Personal agent` 다
 const personalName = (entry) => agentOuterName(entry.card.name, entry.service?.name || FALLBACK_NAME)
@@ -101,6 +125,12 @@ export default function Agents({ active = true, visible = active, selection = nu
   const roster = live.roster ?? (err ? [] : null)
   const usageSnap = useLiveUsage({ full: false, enabled: active })
   const usageById = new Map((usageSnap.data?.agents || []).map((r) => [r.id, r]))
+  const usageAccountById = new Map(accountsOf(usageSnap.data).map((acct) => [acct.id, acct]))
+  const usageAccountOf = (agentId) => {
+    const row = usageById.get(agentId)
+    const aid = row?.account_id ?? (row && !Object.hasOwn(row, 'account_id') ? row.provider_id : null)
+    return aid ? usageAccountById.get(aid) || null : null
+  }
   // 개인 에이전트는 Nabla 의 원격 MCP 로 붙는다 - MCP 가 없는 설치(공개판, D663)에는 그 묶음 · 읽기가 없다
   const personalOn = useFeature('mcp')
   const personal = useLivePersonalAgents(active && personalOn)
@@ -443,7 +473,7 @@ export default function Agents({ active = true, visible = active, selection = nu
   // 특화 에이전트 하나의 카드
   const rosterCard = (a) => {
     const st = statuses[a.id]
-    const state = cardState(a.id, st, activityOf(activity, a.id))
+    const state = cardState(a.id, st, activityOf(activity, a.id), undefined, usageAccountOf(a.id))
     const { harness, model } = agentRuns(a, registry?.models, engineRow(a.id))
     const sw = inChatOf(a)
     const fresh = highlightId === a.id
@@ -560,7 +590,7 @@ export default function Agents({ active = true, visible = active, selection = nu
         onRemoveHandled={() => setRemoveAsk((r) => (r.id === opened.id ? { id: null, n: r.n } : r))}
         updateRequest={updateAsk?.id === opened.id} onUpdateHandled={() => setUpdateAsk(null)} onBackToChat={onOpenChat ? () => onOpenChat() : null}
         roster={roster || []} statuses={statuses}
-        status={statuses[opened.id] || null} probe={probes[opened.id] || null} usage={cardUsage(usageById.get(opened.id))}
+        status={statuses[opened.id] || null} probe={probes[opened.id] || null} usage={cardUsage(usageById.get(opened.id))} account={usageAccountOf(opened.id)}
         onProbe={canProbe(opened) ? () => probe(opened.id) : null} onCloseProbe={() => setProbes((p) => ({ ...p, [opened.id]: null }))}
         onDirtyChange={noteDetailDirty}
         onChat={onOpenChat ? () => onOpenChat(opened.id) : null}
@@ -665,33 +695,25 @@ export default function Agents({ active = true, visible = active, selection = nu
           onClose={() => setConnecting(null)} />
       )}
       {hermesConnectOpen && (
-        <ConnectModal
-          testId="hub-hermes-connect-modal"
-          logo={<ConnectLogo harness="hermes" />}
-          title="Hermes"
+        <HermesConnectModal
+          initialStatus={hermesConnect}
+          onConnected={(next) => {
+            setHermesConnect(next)
+            setToast('Connected Hermes')
+            refreshPersonalAgents()
+            connections.refresh()
+            afterChange()
+          }}
+          onDisconnected={(next) => {
+            setHermesConnect(next)
+            setToast('Disconnected Hermes')
+            refreshPersonalAgents()
+            connections.refresh()
+            afterChange()
+          }}
+          onStatusChange={setHermesConnect}
           onClose={() => setHermesConnectOpen(false)}
-        >
-          <HermesConnectCard
-            inline={false}
-            initialStatus={hermesConnect}
-            onConnected={(next) => {
-              setHermesConnect(next)
-              setToast('Connected Hermes')
-              refreshPersonalAgents()
-              connections.refresh()
-              afterChange()
-            }}
-            onDisconnected={(next) => {
-              setHermesConnect(next)
-              setToast('Disconnected Hermes')
-              refreshPersonalAgents()
-              connections.refresh()
-              afterChange()
-            }}
-            onStatusChange={setHermesConnect}
-            onClose={() => setHermesConnectOpen(false)}
-          />
-        </ConnectModal>
+        />
       )}
       {terminal && (
         <TerminalPane key={terminal.harnessId || terminal.agentId || 'agent'} {...terminal} portal onClose={closeTerminal} />

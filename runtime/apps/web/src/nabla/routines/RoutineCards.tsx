@@ -21,6 +21,7 @@ import {
   Problem,
   Quiet,
   RoutineCard,
+  RoutineDecision,
   RoutineFace,
   RoutineTask,
   SetupFields,
@@ -65,13 +66,11 @@ function savedVersion({ name, owner, when, permission, task, facts, turnedOff }:
 function watchRows(
   rows: readonly RoutineCardRow[],
   routines: NablaRoutines | null,
-  here: boolean,
   copy: InlineCardCopy,
 ) {
   const readers = rows.map((ref) => {
     const { routineId, request } = ref;
-    const setup =
-      request && here ? routines?.setup?.(request.id, routineId, request.threadId) : undefined;
+    const setup = request ? routines?.setup?.(request.id, routineId, request.threadId) : undefined;
     const saved = request ? undefined : routines?.follow(routineId);
     const source = setup ?? saved;
     const key = rowKey(ref);
@@ -112,7 +111,7 @@ function watchRows(
     let last: ReturnType<typeof line> | undefined;
     const read = () => {
       const display = source?.current();
-      const trouble = saved ? routines?.trouble?.(routineId) : null;
+      const trouble = saved ? routines?.trouble?.(routineId) : (setup?.trouble?.() ?? null);
       if (!last || last.display !== display || last.trouble !== trouble)
         last = line(display, trouble);
       return last;
@@ -123,7 +122,6 @@ function watchRows(
   return {
     rows,
     routines,
-    here,
     copy,
     current: () => {
       const next = readers.map(({ read }) => read());
@@ -226,14 +224,9 @@ function RoutineGroup({
   const routines = (here ? host?.routines : computer && host?.routinesFor?.(environmentId)) ?? null;
   const copy = useInlineCardCopy();
   const words = copy.routine;
-  const [store, setStore] = useState(() => watchRows(rows, routines, here, copy));
-  if (
-    store.rows !== rows ||
-    store.routines !== routines ||
-    store.here !== here ||
-    store.copy !== copy
-  ) {
-    setStore(watchRows(rows, routines, here, copy));
+  const [store, setStore] = useState(() => watchRows(rows, routines, copy));
+  if (store.rows !== rows || store.routines !== routines || store.copy !== copy) {
+    setStore(watchRows(rows, routines, copy));
   }
   const lines = useSyncExternalStore(store.subscribe, store.current);
   const changes = useChanges(lines);
@@ -347,16 +340,17 @@ function RoutineGroup({
           const { key, pending, ref, setup, review } = line;
           const failure = failures.get(key);
           const refusal = pending && setup && choices.error(setup);
+          const local = computer ? words.setup.away(computer.name) : words.setup.local;
           const retry =
             failure &&
             (failure.choice === "approve" ? line.eligible && !approveLocked : pending && !lock);
           return (
             <li key={key} className="min-w-0 py-2">
-              {ref.request && !here ? (
+              {ref.request && (!setup || review?.state === "local") ? (
                 <div className={ROW_EDGE}>
-                  <Quiet label={computer ? words.setup.away(computer.name) : words.setup.local} />
+                  <Quiet label={local} />
                 </div>
-              ) : ref.request && setup && line.display === undefined ? (
+              ) : ref.request && line.display === undefined ? (
                 <div className={ROW_EDGE}>
                   <Skeleton className="h-12 w-full" />
                 </div>
@@ -364,6 +358,7 @@ function RoutineGroup({
                 <div className={ROW_EDGE}>
                   <NablaErrorState
                     title={words.setup.failed}
+                    detail={review?.state === "failed" ? (line.trouble ?? "") : ""}
                     onRetry={busy ? undefined : setup?.retry}
                   />
                 </div>
@@ -558,6 +553,7 @@ function RoutineLine({
       {!reasonOnly && (
         <>
           <span>{after("schedule") ?? routine.when}</span>
+          {!pending && <RoutineDecision routine={routine} />}
           <RoutineTask task={routine.task} />
           {!controls && <span className="@md:hidden">{facts}</span>}
         </>

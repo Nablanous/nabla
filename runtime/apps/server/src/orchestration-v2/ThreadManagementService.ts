@@ -64,6 +64,7 @@ import * as Stream from "effect/Stream";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { queuedRunForSender } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { FORCE_STOP_REASON } from "./RunExecutionService.ts";
 import { neverStarted } from "./RestartBackgroundNote.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
@@ -605,7 +606,6 @@ function latestSteerableRun(
 }
 
 const SETTLE_AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
-const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
@@ -1399,6 +1399,7 @@ const make = Effect.gen(function* () {
                 commandId,
                 threadId: input.threadId,
                 runId: run.id,
+                holdQueue: true,
                 reason: FORCE_STOP_REASON,
               })
             : orchestrator.dispatch({
@@ -1605,12 +1606,18 @@ const make = Effect.gen(function* () {
         ...(cause === undefined ? {} : { cause }),
       });
     const records = yield* orchestrator
-      .getThreadRecords(input.threadId, ["providerThreads"])
+      .getThreadRecords(input.threadId, ["providerThreads", "runs"], {
+        runStatuses: ["preparing", "starting", "running"],
+      })
       .pipe(Effect.mapError(unavailable));
+    // Nabla: a turn beside the conversation runs in another session than the active one.
+    const running = records.runs.at(-1);
+    const providerThreadId =
+      running?.besideConversation === true
+        ? running.providerThreadId
+        : records.thread.activeProviderThreadId;
     const providerThread = records.providerThreads.find(
-      (candidate) =>
-        candidate.id === records.thread.activeProviderThreadId &&
-        candidate.appThreadId === input.threadId,
+      (candidate) => candidate.id === providerThreadId && candidate.appThreadId === input.threadId,
     );
     if (records.thread.deletedAt !== null || providerThread?.providerSessionId == null) {
       return yield* unavailable();

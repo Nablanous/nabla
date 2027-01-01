@@ -2,7 +2,7 @@
 // frontend imports this entry, by its `@nabla-engine/web/native` alias, into its own React tree.
 import "./native/native.css";
 
-export { QRCodeSvg } from "../components/ui/qr-code";
+export { QRCodeSvg } from "./LazyQRCodeSvg";
 export { nablaSettingsSearch, type NablaSettingsSearchEntry } from "./nablaSettingsSearch";
 export type { NablaHost, NablaHostSource, NablaHostViews, NablaTitlebarState } from "./native/host";
 export { RuntimeView, type RuntimeViewProps } from "./native/RuntimeView";

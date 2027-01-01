@@ -22,13 +22,15 @@ You can also do this on the first page that Nabla shows after you install it, wi
 - One list has the chats of all connected computers. Each row names its computer.
 - A chat uses the agents, folders, sign-ins and plans of the computer it runs on.
 - When an agent there suggests a new agent, a team or a routine, press its card right here. The card shows which computer it saves or runs on. Approving a cost and connecting an app stay at that computer, and the card says so.
-- **Sign in to an account there.** In **Agent Hub**, open **Providers** and pick the computer beside the title. Then select **Sign in** beside the account. The app signs in on that computer, so your login never leaves it.
-- **See its agents.** In **Agent Hub**, pick the computer at the top. You see its agents and teams. Select an agent, then **Chat**, to start a chat with it there. You change it on that computer.
+- **Sign in to an account there.** In **Agent Hub**, pick the computer at the top and open **Providers**. Then select **Sign in** beside the account. The app signs in on that computer, so your login never leaves it.
+- **See its agents.** In **Agent Hub**, pick the computer at the top. You see its agents and teams. Select an agent, then **Chat**, to start a chat with it there. You can also change its name, description, model, effort, instructions and skills. The change is saved on that computer.
 - **Make an agent there.** In **Agent Hub**, select **New agent** and pick the computer beside the title. You choose from the providers and models that computer has. Add skills and apps on that computer afterwards.
+- **Use its routines.** In **Routines**, pick the computer. You can turn its routines on or off and run them.
+- **Answer what waits there.** Your [Inbox](inbox.md) also lists what waits on your other computers.
 
-The last four need the newest Nabla on both computers. If the other one is older, Nabla says so.
+The last six need the newest Nabla on both computers. If the other one is older, Nabla says so.
 
-Your own projects in Workspace, Routines and Settings always show the computer in front of you.
+Your own projects in Workspace and Settings always show the computer in front of you.
 
 Your agents here can also hand work to agents on the other computer. Turn on **Allow agent delegation** beside that computer under **Your devices**. Nabla asks on the other computer first.
 
@@ -56,7 +58,7 @@ These switches are in **Settings › Computers**, under **This computer**:
 
 **Authorized remote devices** lists the computers that may use this one. **Revoke** ends that at once.
 
-**Remove** under **Your devices** takes a computer out of your account. It comes back only when someone at that computer turns on **Make this computer reachable** or signs in.
+**Remove** under **Your devices** takes a computer out of your account. It comes back only when someone at that computer turns on **Make this computer reachable** or signs in. It also loses the approvals your other computers gave it: after it comes back, you approve it again on each of them.
 
 ## When a computer shows Offline
 

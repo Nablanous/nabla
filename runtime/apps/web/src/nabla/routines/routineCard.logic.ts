@@ -30,6 +30,8 @@ export interface NablaRoutineNow {
   readonly when: string;
   /** What it may do, in words. */
   readonly permission: string;
+  readonly condition?: string;
+  readonly sends?: string;
   readonly task: string;
   readonly on: boolean;
   readonly turnedOff: {
@@ -45,7 +47,7 @@ export interface NablaRoutineNow {
   readonly facts: ReadonlyArray<NablaRoutineFact>;
 }
 
-const MOST_FACTS = 12;
+const MOST_FACTS = 15;
 
 type Raw = { readonly [key: string]: unknown };
 const isRecord = (value: unknown): value is Raw =>
@@ -61,7 +63,11 @@ function readDate(value: unknown): Date | null {
 function readFact(raw: unknown): ReadonlyArray<NablaRoutineFact> {
   if (!isRecord(raw)) return [];
   const title = text(raw.title, 40);
-  const value = text(raw.text, 20_000);
+  // The server accepts 65,536 code points of fixed input, up to two UTF-16 units each.
+  const value =
+    title === "Fixed text" && typeof raw.text === "string"
+      ? raw.text.slice(0, 2 * 65_536)
+      : text(raw.text, 20_000);
   return title === "" || value === "" ? [] : [{ title, text: value }];
 }
 
@@ -96,6 +102,8 @@ export function readNablaRoutine(
     },
     when: text(input.when, 200),
     permission: text(input.permission, 40),
+    ...(typeof input.condition === "string" && { condition: reviewText(input.condition, hidden) }),
+    ...(typeof input.sends === "string" && { sends: reviewText(input.sends, hidden) }),
     task: text(input.task, 20_000),
     on,
     turnedOff,
@@ -285,14 +293,19 @@ const ACTIVATION_FIELDS: ReadonlySet<FieldKey> = new Set([
   "time_limit",
   "web",
   "webhook",
+  "condition",
+  "sends",
   "project",
 ]);
 
 export function visibleSetupFields(setup: PendingSetup, editable = false) {
   const permission = setup.fields.find(({ key }) => key === "permission")?.after;
   const edits = permission === "Auto-accept edits" || permission === "Auto";
+  const newCondition = setup.fields.some(({ key, raised }) => key === "condition" && raised);
   return setup.fields
     .filter(({ key, before, after, raised }) => {
+      if (key === "fixed_text" || key === "equals") return false;
+      if (key === "sends" && newCondition) return true;
       if (editable && (key === "permission" || key === "time_limit") && setup.choices?.[key])
         return true;
       if (raised || (!setup.create && before !== after)) return true;

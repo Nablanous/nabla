@@ -107,6 +107,9 @@ async def answer(handler: Handler, device: Device | None, question: Question, bo
         return problem(403, REMOTE_ACCESS, "Allow Remote access for this computer there first")
     if question.is_hello:
         return Answer(200, json.dumps({"opens": handler.opens(), "approved_only": True}).encode(), {"content-type": "application/json"})
+    if question.path.split("/")[2] not in handler.opens():
+        # 인사와 같은 왕복에 온 본문 없는 GET(D927)도 이 판이 열지 않는 길이면 처리기(`handler.call`)에 닿기 전에 거절한다
+        return problem(409, UPDATE, "Update Nabla on that computer to do this from here")
     found = await handler.call(device, question, body)
     return found if len(found.body) <= ANSWER_MAX else problem(502, "answer_too_large", "That answer is too large to send")
 
@@ -139,12 +142,21 @@ class Line:
         self._tunnel = tunnel                    # 그 컴퓨터와 끊기로 했으면 `ConnectError` 를 낸다. 다시 잇기 전에도 부른다
         self._hello: tuple[object, asyncio.Task[frozenset[str]]] | None = None
 
+    def _ensure_hello(self, tunnel: "_ClientRelayTunnel") -> asyncio.Task[frozenset[str]]:
+        if self._hello is None or self._hello[0] is not tunnel.connection or _failed(self._hello[1]):
+            task = asyncio.create_task(self._greet(tunnel))
+            task.add_done_callback(_failed)
+            self._hello = tunnel.connection, task
+        return self._hello[1]
+
     async def ask(self, question: Question, body: bytes = b"") -> Answer:
         """한 번 묻고 답을 받는다. 일을 맡기기 전에 끊긴 것은 한 번 다시 잇는다. 맡긴 뒤에 끊긴 쓰기는 다시 보내지 않는다 - 이미 했을 수 있다."""
         again = True
         while True:
             try:
                 tunnel = await self._connected()
+                if question.method == "GET" and not body:
+                    return await self._ask_get(tunnel, question)
                 await self._check(tunnel, question)
                 return await self._exchange(tunnel, question, body)
             except _Refused:
@@ -155,6 +167,24 @@ class Line:
                 if not again:
                     raise ConnectError(502, "unreachable", "Could not reach that computer") from None
                 again = False
+
+    async def _ask_get(self, tunnel: "_ClientRelayTunnel", question: Question) -> Answer:
+        """본문 없는 GET 은 첫 인사와 같은 왕복에 함께 보낸다(D927). 인사가 이미 끝났으면 아는 길인지 먼저 잰다."""
+        hello = self._ensure_hello(tunnel)
+        if hello.done():
+            if question.path.split("/")[2] not in await asyncio.shield(hello):
+                raise _Refused
+            return await self._exchange(tunnel, question, b"")
+        asked = asyncio.create_task(self._exchange(tunnel, question, b""))
+        try:
+            opens = await asyncio.shield(hello)
+        except BaseException:
+            await _abandon(asked)
+            raise
+        if question.path.split("/")[2] not in opens:
+            await _abandon(asked)
+            raise _Refused
+        return await asked
 
     async def _connected(self) -> "_ClientRelayTunnel":
         try:
@@ -169,11 +199,9 @@ class Line:
             raise ConnectError(502, "unreachable", "Could not reach that computer") from exc
 
     async def _check(self, tunnel: "_ClientRelayTunnel", question: Question) -> None:
-        """이 연결의 그 컴퓨터가 이 길을 받는 판인가. 내용은 이 답을 들은 뒤에만 보낸다. 함께 온 부탁들은 인사 하나의 답을 같이 듣는다 - 말이 없는 컴퓨터를 차례로 기다리지 않는다."""
-        if self._hello is None or self._hello[0] is not tunnel.connection or _failed(self._hello[1]):
-            self._hello = tunnel.connection, asyncio.create_task(self._greet(tunnel))
-            self._hello[1].add_done_callback(_failed)
-        if question.path.split("/")[2] not in await asyncio.shield(self._hello[1]):
+        """이 연결의 그 컴퓨터가 이 길을 받는 판인가. 본문이 있는 물음은 이 답을 들은 뒤에만 보낸다(D883). 함께 온 부탁들은 인사 하나의 답을 같이 듣는다 - 말이 없는 컴퓨터를 차례로 기다리지 않는다."""
+        hello = self._ensure_hello(tunnel)
+        if question.path.split("/")[2] not in await asyncio.shield(hello):
             raise _Refused
 
     async def check_resume(self) -> None:
@@ -247,6 +275,16 @@ class Line:
             tunnel.release_stream(stream_id, expected_q=queue)
             if not ended:
                 tunnel.give_up_stream(stream_id)
+
+
+async def _abandon(task: "asyncio.Task[Any]") -> None:
+    """인사가 거절·실패했을 때 함께 보낸 본문 없는 GET 작업을 취소하고 끝까지 거둔다(D927)."""
+    if not task.done():
+        task.cancel()
+    try:
+        await task
+    except BaseException:
+        pass
 
 
 def _failed(asked: "asyncio.Task[Any]") -> bool:

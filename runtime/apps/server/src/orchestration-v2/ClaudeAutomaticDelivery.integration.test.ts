@@ -25,6 +25,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { submitGuestMessage } from "../nabla/guestMessageTestkit.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -131,6 +132,7 @@ const deliveries = [
   "scheduled message",
   "user steering",
   "promoted queued message",
+  "promoted guest message",
 ] as const;
 
 it.effect.each(deliveries)(
@@ -369,12 +371,17 @@ it.effect.each(deliveries)(
             creationSource: "web",
           });
         } else {
+          const guestMessageId =
+            delivery === "promoted guest message"
+              ? yield* submitGuestMessage(orchestrator.dispatch, threadId)
+              : undefined;
           yield* orchestrator.dispatch({
             type: "message.dispatch",
             commandId: CommandId.make("queue"),
+            ...(guestMessageId === undefined ? {} : { guestMessageId }),
             threadId,
             messageId,
-            text: "Change direction now.",
+            text: guestMessageId === undefined ? "Change direction now." : "",
             attachments: [],
             dispatchMode: { type: "queue_after_active" },
             createdBy: "user",
@@ -399,12 +406,14 @@ it.effect.each(deliveries)(
           );
           assert.ok(steer?.type === "user_message");
           assert.equal(steer.inputIntent, "promoted_queued_to_steer");
+          if (guestMessageId !== undefined) assert.equal(steer.context?.guest?.name, "Sam");
         }
         yield* worker.drain();
         const explicitSteer =
           delivery === "user steering" || delivery === "promoted queued message";
-        // A result waits in Claude's own queue until its next step, so it aborts nothing.
-        const joinsTurn = explicitSteer || delivery === "child completion";
+        const joinsTurn =
+          explicitSteer || delivery === "child completion" || delivery === "promoted guest message";
+        if (delivery === "promoted guest message") assert.equal(offers[1]?.priority, "next");
         assert.equal(batchAbort.signal.aborted, explicitSteer);
         assert.equal(offers.length, joinsTurn ? 2 : 1);
         const finished = yield* watch(

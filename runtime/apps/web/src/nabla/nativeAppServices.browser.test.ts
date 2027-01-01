@@ -26,14 +26,19 @@ vi.mock(
 
 import { makeTestNablaHost } from "../../test/nablaHost";
 import { setNotificationBadge } from "../threadNotifications";
+import { markChatStood } from "./idlePrefetch";
 import { startNativeRuntime } from "./native/runtime";
 
-it("inside Nabla's page the runtime watches threads once, however often Nabla starts it", () => {
+it("inside Nabla's page the runtime watches threads once, however often Nabla starts it", async () => {
   const first = startNativeRuntime(makeTestNablaHost());
   expect(startNativeRuntime(makeTestNablaHost())).toBe(first);
   expect(started.notifications).toHaveBeenCalledOnce();
   expect(started.announcements).toHaveBeenCalledOnce();
-  expect(started.guideRuns).toHaveBeenCalledOnce();
+  // What follows a pull request's guide loads once the Chat stands.
+  expect(started.guideRuns).not.toHaveBeenCalled();
+  markChatStood(() => {});
+  markChatStood(() => {});
+  await vi.waitFor(() => expect(started.guideRuns).toHaveBeenCalledOnce());
 });
 
 it("a connected computer Chat has not saved yet needs pairing", async () => {

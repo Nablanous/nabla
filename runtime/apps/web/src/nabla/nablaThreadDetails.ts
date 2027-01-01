@@ -2,6 +2,7 @@ import { scopedThreadKey } from "@nabla-engine/client-runtime/environment";
 import type { ScopedThreadRef } from "@nabla-engine/contracts";
 import { create } from "zustand";
 
+import { useHasAssistantWork } from "./NablaAssistantWork";
 import { useNablaAgentsOpen } from "./agents/nablaAgentsView";
 import { useNablaCrewIsCurrent } from "./agents/useNablaCrew";
 
@@ -44,9 +45,10 @@ export function useNablaDetailsView(
     (state) => key !== null && state.agentsClosedByThreadKey[key] === true,
   );
   const present = useNablaCrewIsCurrent(crewRef);
+  const assistants = useHasAssistantWork(crewRef);
   const inPanel = useNablaAgentsOpen(crewRef);
   if (full) return "full";
-  return present && !agentsClosed && !inPanel ? "agents" : "closed";
+  return (present || assistants) && !agentsClosed && !inPanel ? "agents" : "closed";
 }
 
 export function toggleNablaThreadDetailsInlineOpen(ref: ScopedThreadRef): boolean {

@@ -31,11 +31,20 @@ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPr
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
-import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
-import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
+import { laterPart } from "~/nabla/laterPart";
 import { useNablaEmbedded } from "~/nabla/nablaEmbedded";
+
+// Nabla: the update notices load after the sidebar's first picture (D927).
+const updates = () => import("~/nabla/SidebarChromeUpdates");
+const SidebarProviderUpdatePill = laterPart(() =>
+  updates().then((module) => module.SidebarProviderUpdatePill),
+);
+const SidebarUpdateArchitectureWarning = laterPart(() =>
+  updates().then((module) => module.SidebarUpdateArchitectureWarning),
+);
+const SidebarUpdatePill = laterPart(() => updates().then((module) => module.SidebarUpdatePill));
 
 /**
  * Starts the sidebar's first row, the Search row: the sidebar toggle, on the spot the
@@ -239,7 +248,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
     // Inside Nabla the footer takes no room until it has a Back button or an undo notice.
     <SidebarFooter className={insideNabla ? "not-has-[li]:hidden" : undefined}>
       {insideNabla ? null : <SidebarProviderUpdatePill />}
-      <SidebarUpdateArchitectureWarning />
+      {insideNabla ? null : <SidebarUpdateArchitectureWarning />}
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

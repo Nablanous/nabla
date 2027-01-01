@@ -150,6 +150,13 @@ describe("pending context handoff", () => {
     ).toBe("second");
     expect(resolvePendingHandoff(projection, { instanceId: from, model: "source" }, [])).toBeNull();
     expect(resolvePendingHandoff(projection, { instanceId: from, model: "other" }, [])).toBeNull();
+    // A session of the former provider woke since, beside the conversation.
+    const wake = { ...run("wake", 2, to, "first"), besideConversation: true as const };
+    const woken = {
+      ...projection,
+      runs: [...projection.runs, { ...projection.runs[0]!, ...wake }],
+    };
+    expect(resolvePendingHandoff(woken, { instanceId: from, model: "source" }, [])).toBeNull();
   });
   it("stays hidden while the thread's timeline is empty", () => {
     const empty = { ...projection, visibleTurnItems: [] };

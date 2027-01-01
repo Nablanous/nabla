@@ -18,7 +18,7 @@ D320(종량 API 비용 문)을 엔진 턴에 한해 고친 결정이 D649 다 �
    (`engine_threads.admission_record`)에 있으면 그 기록이 판정표의 스레드 줄을 대신하고, 엔진이 싣는 출처 낱말은 줄을 고르는 데만 쓴다(`nabla_thread`):
    Nabla 가 보낸 걸음(메시지 id 가 기록의 걸음)과 엔진의 이어가기 · 메시지 없는 입구는 호출자의 허락(`engine_threads.grant` - Task 가 아직 승인돼 돌고 연결이
    그 Task 를 허락하나, 턴 입구면 그 차례의 담당 · instance · 모델 · 런타임 모드가 그 Task 의 승인 카드가 보인 자리 안인가 - `task_threads.turn_outside`)이 서야 하고
-   그때 위임 스위치(`not_delegatable`)는 보지 않는다. Task 스레드의 `(user, server)`(질문의 답 - 엔진은 다른 에이전트의 MCP 답도
+   Task 스레드의 `(user, server)`(질문의 답 - 엔진은 다른 에이전트의 MCP 답도
    이 짝으로 싣는다)도 호출자의 허락을 잰다. 사람이 Chat 에서 끼어든 말(`(user, web | mobile)`)은 허락을 재지 않는다. 다른 에이전트가 MCP 로 넣은 말은
    Task 스레드면 거절(`nabla_thread_reserved`), TUI 스레드면 판정표 그대로다. MCP 도장 없이 Task 스레드에 닿는 다른 에이전트의 길(대기열의 메시지 고치기 ·
    질문 답)은 엔진이 먼저 막아야 한다(계약 4.3 · 8). 표에 없는 짝 · 앞뒤가 맞지 않는 걸음은 거절(`unknown_sender`), 읽을 수 없는 기록은
@@ -40,7 +40,7 @@ D320(종량 API 비용 문)을 엔진 턴에 한해 고친 결정이 D649 다 �
    API 키로 도는 하네스(DeepSeek, D880)도 CLI 전송이지만 돈은 사람의 키로 나간다 - 감사 줄은 `metered` 이고 `meteredBy: harness_key` 다(`key_metered`). 그 턴의
    값을 Nabla 는 모른다(하네스가 알리지 않는다). 그래서 키의 주인이 그때 시작한 차례만 지난다(`key_owners_turn` - 4 의 판정표보다 좁다). 다른 에이전트가 낸 차례와
    사람의 도장을 달고 저절로 오는 차례(예약 · webhook 의 배달, Routine · Task 의 걸음)는 `not_delegatable` 로 거절한다. 그 하네스로 지은 특화 에이전트(`nabla-<id>`)도
-   같다: 저장된 위임 스위치가 켜져 있어도 그렇고, 감사 줄도 종량이다. 답의 꼴은 다른 CLI 와 같다.
+   같다. 감사 줄도 종량이다. 답의 꼴은 다른 CLI 와 같다.
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ LINEAGE_ANCESTORS_MAX = 32
 INTERACTIONS = engine_threads.INTERACTIONS
 _EFFORT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
-# D649 4 - 위임 스위치가 꺼진 특화 에이전트의 판정표. 낱말은 엔진(T3)의 것 그대로다: 만든 쪽 `createdBy` 는 user · agent · system, 출처
+# D649 4 - 사람과만 대화하는 에이전트의 판정표. 낱말은 엔진(T3)의 것 그대로다: 만든 쪽 `createdBy` 는 user · agent · system, 출처
 # `creationSource` 는 web · mobile · mcp · provider · server(포크의 `packages/contracts/src/orchestrationV2.ts` 의 `OrchestrationV2Actor` ·
 # `OrchestrationV2CreationSource`). 위에서부터 처음 맞는 줄이 판정이고, 표에 없는 값(모르는 낱말 · 한쪽만 null 인 짝)은 거절이다 - 닫힌 쪽.
 # 엔진은 이 넷과 `subagent` 밖의 출처(보낸 스레드 · 예약 작업 id)를 싣지 않으므로 판정도 이 칸만 본다.
@@ -121,7 +121,7 @@ THREADLESS_PHASE = "text.generate"
 #   message = (아무나, mcp)                                   Task 스레드면 거절 nabla_thread_reserved, TUI 스레드면 위의 판정표 그대로
 #   그 밖의 짝 · 한쪽만 null                                   거절 unknown_sender
 #
-# "사람의 일로 허용" 은 위임 스위치(not_delegatable)를 보지 않는다는 뜻이다 - 특화 에이전트의 거절 · 상한 · 모델 줄은 그대로 잰다. 하위 에이전트(subagent)는 사람의 일로 읽지 않는다.
+# "사람의 일로 허용" 은 사람 전용 대화를 허용한다는 뜻이다 - 특화 에이전트의 거절 · 상한 · 모델 줄은 그대로 잰다. 하위 에이전트(subagent)는 사람의 일로 읽지 않는다.
 NABLA_RESERVED = "nabla_thread_reserved"
 #: Nabla 의 모델 중계로 값을 치르는 턴의 감사 표지(D673) - 구독 턴이 아니다
 RELAY_METER = "nabla_relay"
@@ -130,7 +130,7 @@ KEY_METER = "harness_key"
 #: 엔진이 예약 작업 · webhook 의 배달에 붙이는 메시지 id 의 앞머리(포크의 `ScheduledTaskService.ts`) - 도장은 그 작업을 만든 사람의 짝이라 이것으로만 알아본다
 SCHEDULED_MESSAGE = "scheduled-task-message:"
 #: 그 하네스의 차례를 키의 주인이 시작하지 않았을 때의 도움말
-OWNERS_ONLY = "Write to it in Chat: other agents, routines and scheduled prompts can't use it yet."
+OWNERS_ONLY = "This provider bills your API key. Start it yourself in Chat."
 UNKNOWN_SENDER = "unknown_sender"
 RESERVED_MESSAGE = "This conversation belongs to a Nabla task. Other agents can't send to it."
 UNKNOWN_MESSAGE = "Nabla could not tell who sent this message, so this turn was not started."
@@ -280,7 +280,7 @@ def _local_refusal(req: dict[str, Any]) -> Optional[tuple[str, str]]:
 def persons_turn(req: dict[str, Any]) -> bool:
     """이 차례가 사람의 일인가(D649 4, 이 모듈의 판정표) - 사람이 만든 스레드에서 사람이 쓴 메시지이거나, 엔진이 그 사람의 일을 이어 가는 것이다.
     엔진이 지은 스레드(첫 실행의 빈 스레드 · 가져온 세션)에서는 사람이 쓴 메시지만이다(D657 - 그 스레드의 이어가기 · 알림은 사람의 것으로 읽지 않는다).
-    거짓이면 위임 스위치가 꺼진 특화 에이전트를 `not_delegatable` 로 거절한다. 하위 에이전트 · 에이전트가 위임/실행한 스레드 · 에이전트가 만든 스레드 · MCP 로 넣은 메시지 ·
+    거짓이면 사람과만 대화하는 에이전트를 `not_delegatable` 로 거절한다. 하위 에이전트 · 에이전트가 위임/실행한 스레드 · 에이전트가 만든 스레드 · MCP 로 넣은 메시지 ·
     표에 없는 짝은 거짓이다(모르면 사람이 아니다 - 닫힌 쪽)."""
     lineage = req.get("lineage")
     if req["subagent"] or req.get("delegatedFromThreadId") or (isinstance(lineage, dict) and lineage.get("launchedByThreadId")):
@@ -399,7 +399,7 @@ def _task_lineage(req: dict[str, Any], seen: Optional[dict[str, Any]] = None) ->
 
 def nabla_thread(req: dict[str, Any], seen: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Nabla 가 만든 스레드의 판정(이 모듈 머리글의 3, 위의 표) - None 이면 Nabla 의 스레드가 아니거나(TUI 스레드의 MCP 처럼) 판정표 그대로 갈 차례다.
-    `{"refusal": {code, message}}` 는 거절, `{"person": bool}` 은 지나간 것이다(참이면 위임 스위치를 보지 않는다). `seen` 에 감사 줄의 호출자를 적는다.
+    `{"refusal": {code, message}}` 는 거절, `{"person": bool}` 은 지나간 것이다(참이면 사람의 일이다). `seen` 에 감사 줄의 호출자를 적는다.
     Nabla 의 기록에 없는 스레드도 Task 스레드의 하위 에이전트 스레드면 그 Task 의 허락을 먼저 잰다(`_task_lineage`)."""
     if req["threadId"] is None:
         return None
@@ -532,7 +532,8 @@ def decide(req: dict[str, Any], *, door_open: bool = True, seen: Optional[dict[s
             return refuse("not_delegatable", f"Only a person can start {item.summary['name']}.", OWNERS_ONLY)
     elif not item.summary["delegatable"] and not (nabla_person or persons_turn(req)):
         return refuse("not_delegatable", f"Only a person can start {item.summary['name']}.",
-                      "Turn on Allow delegation for this agent in Agent Hub to let other agents use it.")
+                      "This team chats with a person through its lead." if item.team is not None else
+                      "This design assistant works directly with a person.")
     mode, said = req["runtimeMode"], True
     if mode is None and req["phase"] in TURN_PHASES:
         # 모드를 싣지 않은 턴 입구는 엔진이 쓸 수 있는 가장 넓은 모드로 잰다(D657) - null 이 상한 검사를 건너뛰는 길이 되지 않게. 글 생성은 도구를 돌리지 않아

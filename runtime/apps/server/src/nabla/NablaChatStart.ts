@@ -169,7 +169,8 @@ const findLastChat = Effect.fn("NablaChatStart.findLastChat")(function* (
   const records = yield* chats.getThreadRecords(threadId, ["runs", "providerThreads"]);
   const drivers = new Map(records.providerThreads.map((source) => [source.id, source.driver]));
   const finished = records.runs
-    .filter((run) => run.status === "completed")
+    // The person's chat went on as if its side turns never ran, and so does this one.
+    .filter((run) => run.status === "completed" && run.besideConversation !== true)
     .toSorted((left, right) => right.ordinal - left.ordinal);
   const endedAt = finished[0]?.completedAt;
   if (endedAt == null) return undefined;

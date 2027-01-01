@@ -14,7 +14,7 @@ pydantic 의 422 가 입력을 되비추지 않게. 오류 본문은 계약의 �
   엔진이 몇 초마다 스스로 되풀이하는 목록 읽기만 상태가 그대로인 동안 한 시간에 한 줄로 모으고 그 수를 싣는다(D797, `chat_engine.audit_call`).
 - **비용 문(D649)** — `admit` 은 이 파일의 `COST_DOOR`(판정 모듈 `backend/spend_chat_engine.py` - 결제 영역의 보호 경로)를 지난다(`spend_gate.ENTRANCES` 의
   `engine.turn` · `engine.text`, 준비 상태 `engine`). 문이 빠지면(None) 엔진의 모든 입구가 거절이다 — 닫힌 쪽으로 실패한다.
-- **주인 라우트** — 상태 · 목록은 이 PC 주인의 자격(토큰 · 세션 · D180 tailnet), 켜기 · 위임 스위치와 만들기는 `require_human`, embed 는 브라우저 세션
+- **주인 라우트** — 상태 · 목록은 이 PC 주인의 자격(토큰 · 세션 · D180 tailnet), 켜기와 만들기는 `require_human`, embed 는 브라우저 세션
   (`require_session`)이고 이 PC 의 루프백이다(엔진 웹의 일회용 자격이 다른 기기로 가지 않게). 예외는 주인이 이 PC 의 환경으로 켠 원격 Chat(D667) 하나다 -
   D180 이 인증한 tailnet 브라우저 세션이고 그 로그인이 원격 Chat 의 허용 목록에 있을 때만 엔진 웹의 원격 출처로 주소를 낸다(`chat_engine_remote`). 데스크톱의 다시 열기(`POST /api/engine/setup`, D659)는
   `require_human` 에 더해 승인 정책과 상관없이 브라우저 세션이고 이 PC 의 루프백이다(사람의 멈춤 스위치를 푸는 문이다).
@@ -335,7 +335,7 @@ def _require_studio_session(request: Request, body: Any) -> None:
 
 @router.put("/engine/agents/{agent_id}")
 def engine_agent_switches(agent_id: str, request: Request, body: Any = Body(None)):
-    """"Use in chat" · 위임 허용 스위치 `{enabled?, delegatable?}`, 이 PC 의 모델로 도는 편의 모델 `{localModel}`, 붙은 도구 `{tools}`(D768) - 사람의 문(`require_human`)을 먼저 지난다."""
+    """"Use in chat" 스위치 `{enabled}`, 이 PC 의 모델로 도는 편의 모델 `{localModel}`, 붙은 도구 `{tools}`(D768) - 사람의 문(`require_human`)을 먼저 지난다."""
     require_human(request)
     _require_studio_session(request, body)
     try:
@@ -867,6 +867,7 @@ def engine_network_team(conn_id: str, request: Request):
         try:
             return network_mail.engine_team(
                 tid,
+                at_home=chat_engine._at_home(_conn, tid),
                 agent_id=params.get("agentId"),
                 title=params.get("threadTitle"),
                 filter_text=params.get("filter"),
@@ -897,6 +898,7 @@ def engine_network_send(conn_id: str, request: Request, body: Any = Body(None)):
             result, _ = network_mail.engine_send(
                 tid,
                 payload,
+                at_home=chat_engine._at_home(_conn, tid),
                 agent_id=body.get("agentId"),
                 title=body.get("threadTitle"),
             )
@@ -917,7 +919,7 @@ def engine_network_status(conn_id: str, request: Request):
 
         tid = _engine_thread_id(params)
         try:
-            return network_mail.engine_status(tid, params.get("ids") or "")
+            return network_mail.engine_status(tid, params.get("ids") or "", at_home=chat_engine._at_home(_conn, tid))
         except tasks.TaskError as exc:
             raise _engine_net_error(exc) from None
 
@@ -934,7 +936,7 @@ def engine_network_inbox_peek(conn_id: str, request: Request):
 
         tid = _engine_thread_id(params)
         try:
-            return network_mail.engine_counts(tid)
+            return network_mail.engine_counts(tid, at_home=chat_engine._at_home(_conn, tid))
         except tasks.TaskError as exc:
             raise _engine_net_error(exc) from None
 
@@ -949,7 +951,7 @@ async def engine_network_inbox(conn_id: str, request: Request, body: Any = Body(
     agent, thread = _context(body)
     status, code = 500, "internal"
     try:
-        _connection(request, conn_id)
+        conn = _connection(request, conn_id)
         if not isinstance(body, dict):
             raise EngineError(400, "invalid_request", "The body must be a JSON object")
         tid = _engine_thread_id(body)
@@ -972,6 +974,7 @@ async def engine_network_inbox(conn_id: str, request: Request, body: Any = Body(
                         network_mail.engine_take_inbox,
                         tid,
                         ack,
+                        at_home=chat_engine._at_home(conn, tid),
                         agent_id=agent_id,
                         title=title,
                     )

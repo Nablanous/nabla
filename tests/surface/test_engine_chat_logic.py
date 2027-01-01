@@ -865,16 +865,16 @@ def test_the_form_blocks_what_the_server_would_refuse_and_sends_a_closed_body(re
     assert p["skills"] == "At most 3 skills"
     assert p["ceiling"] == p["readOnlyOnAntigravity"] == "Pick the highest permission" and p["asksOnAntigravity"] == ""
     assert p["localUnpicked"] == "Choose a model" and p["local"] == ""   # 이 PC 의 모델로 만들 때는 바탕 앱이 없어도 된다(D768)
-    assert result["dirty"] == [True, False, True, True, True, True, True, True]
+    assert result["dirty"] == [True, False, True, True, False, True, True, True]
     # 만들기 라우트는 모르는 칸을 거절한다 - System prompt 는 `instructions` 다
     assert result["body"] == {"name": "Release notes", "description": "Writes notes", "baseAgent": "claude", "model": None,
-                              "instructions": "You write.", "skills": ["a.md"], "permissionCeiling": "edits", "delegatable": True}
+                              "instructions": "You write.", "skills": ["a.md"], "permissionCeiling": "edits"}
     assert (result["asksBody"]["permissionCeiling"], result["asksBody"]["runtimeModeCeiling"]) == ("edits", "approval-required")
     reads = {"first": "plan", "names": ["Read-only", "Plan", "Auto-accept edits", "Full access"], "back": True}
     asks = {"first": "ask", "names": ["Supervised", "Auto-accept edits", "Full access"], "back": True}
     assert result["ceilings"] == [reads, reads, asks, reads, reads]
     assert result["ceilingFacts"] == ["Supervised", "Auto-accept edits", "Read-only", "Auto", "Full access", None]
-    assert set(result["body"]) <= {"id", "name", "description", "baseAgent", "model", "effort", "instructions", "skills", "permissionCeiling", "delegatable"}
+    assert set(result["body"]) <= {"id", "name", "description", "baseAgent", "model", "effort", "instructions", "skills", "permissionCeiling"}
     assert {key: result["localBody"].get(key) for key in ("localModel", "effort", "permissionCeiling")} == {
         "localModel": "labs:ep_0123456789abcdef", "effort": "low", "permissionCeiling": "plan"}
     assert not {"baseAgent", "model", "mcp"} & set(result["localBody"])      # 서버가 거절하는 칸이다

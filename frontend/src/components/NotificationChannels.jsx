@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { errorText } from '../lib/errorText.js'
 import { fmtWhen } from '../lib/format.js'
+import { lastSeen, onForgetLastSeen } from '../lib/lastSeen.js'
 import { announceChannels } from '../lib/notificationChannels.js'
 import { IconPlus } from './icons.jsx'
 import ActivityIndicator from './ActivityIndicator.jsx'
@@ -96,29 +97,34 @@ function ChannelRow({ ch, busy, onAction }) {
   )
 }
 
+const NOTIFICATIONS_KEY = 'settings:notifications'
+
 export default function NotificationChannels({ onReady = null }) {
-  const [data, setData] = useState(null)
+  const [data, setData] = useState(() => (lastSeen.has(NOTIFICATIONS_KEY) ? lastSeen.peek(NOTIFICATIONS_KEY) : null))
   const [err, setErr] = useState(null)               // `errorText` 의 { line, detail }
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
   const [draft, setDraft] = useState(EMPTY)
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
-  const load = () => {
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setData(null)
+  }), [])
+  const load = (force = false) => {
     setErr(null)
-    return api.notifications()
+    return lastSeen.read(NOTIFICATIONS_KEY, () => api.notifications(), { scopes: ['local'], force })
       .then(setData)
       .catch((e) => setErr(errorText(e, { doing: 'load the channels' })))
       .finally(() => onReadyRef.current?.())
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => { if (lastSeen.has(NOTIFICATIONS_KEY)) onReadyRef.current?.(); void load(false) }, [])
 
   // 응답이 늘 전체 목록이라 그대로 갈아 끼운다. 시험 전송은 결과 한 줄을 알린다. `doing` 은 실패 한 줄의 동사다
   const onAction = async (fn, done, doing = 'update the channel') => {
     setBusy(true); setErr(null); setMsg('')
     try {
       const r = await fn()
-      if (r?.channels) { setData(r); announceChannels() }   // 열려 있는 Alerts 칸이 다시 읽는다
+      if (r?.channels) { lastSeen.set(NOTIFICATIONS_KEY, r, { scopes: ['local'] }); setData(r); announceChannels() }   // 열려 있는 Alerts 칸이 다시 읽는다
       if (r?.test && r.test.status !== 'sent') setErr({ line: `Test alert ${result(r.test)}`, detail: '' })
       else setMsg(r?.test ? 'Test alert sent' : done || '')
       return true

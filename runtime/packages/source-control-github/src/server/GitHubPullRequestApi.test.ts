@@ -293,7 +293,13 @@ function rows(
           }),
       ...(checks === undefined
         ? {}
-        : { commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] } }),
+        : {
+            commits: {
+              nodes: [
+                { commit: { statusCheckRollup: { state: checks, contexts: { totalCount: 1 } } } },
+              ],
+            },
+          }),
       ...rest,
     };
   });
@@ -1098,7 +1104,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
         updatedAt: "2026-08-24T12:34:56.000Z",
         mergedAt: null,
         closedAt: null,
-        commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+        commits: {
+          nodes: [
+            { commit: { statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 1 } } } },
+          ],
+        },
       });
       mockedExecute.mockReturnValueOnce(
         Effect.succeed(

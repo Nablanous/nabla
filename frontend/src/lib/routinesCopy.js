@@ -77,7 +77,7 @@ export function agentRoutineRows(definitions) {
   return arr(definitions).filter((r) => {
     if (r?.kind !== 'routine' || typeof r.id !== 'string' || !ROUTINE_ID.test(r.id)) return false
     if (r.runner === 'agent' || isImportedRoutine(r)) {
-      return Boolean(words(r.owner?.agent_id) && !r.owner?.team_id && !r.owner?.team_id)
+      return Boolean(words(r.owner?.agent_id) && !r.owner?.team_id)
     }
     if (r.runner === 'team') {
       return Boolean(words(r.owner?.team_id) && !r.owner?.agent_id)
@@ -101,7 +101,8 @@ export function agentRoutineRows(definitions) {
       activeChat,
       // 지금 도는 회차의 대화, 아니면 마지막 회차의 것
       thread: activeChat?.thread_id || r.status?.last_thread || null,
-      pendingProposals: Number.isInteger(r.pending_proposals) ? r.pending_proposals : 0,
+      pendingProposals: Number.isInteger(r.pending_proposals) ? r.pending_proposals
+        : Number.isInteger(r.pending_requests) ? r.pending_requests : 0,
       last_result: {
         status: r.status?.completion?.result || (r.status?.unavailable ? 'unknown' : 'never'),
         at: r.status?.completion?.at,
@@ -121,9 +122,9 @@ export function agentRoutineRows(definitions) {
   })
 }
 
-// 가져온 정의에는 runner 가 없고 Hermes 상태 API 가 원본 잡과 실행 프로필 정보를 붙인다.
-const isImportedRoutine = (routine) => (!routine.runner || routine.runner === 'hermes_import') &&
-  Boolean(words(routine.source?.job_id) && routine.run)
+// 가져온 정의에는 runner 가 없고 Hermes 상태 API 가 원본 잡과 실행 프로필 정보를 붙인다. 다른 컴퓨터 목록(D919)은 `imported: true` 만 싣는다.
+const isImportedRoutine = (routine) => routine?.imported === true ||
+  ((!routine.runner || routine.runner === 'hermes_import') && Boolean(words(routine.source?.job_id) && routine.run))
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T/
 

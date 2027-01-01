@@ -28,6 +28,10 @@ export const ROUTINE_SETUP_COPY = Object.freeze({
     time_limit: 'Time limit',
     web: 'Web access',
     webhook: 'Webhook',
+    condition: 'Decision',
+    sends: 'Sends',
+    fixed_text: 'Fixed text',
+    equals: 'Equals',
     missed: 'Missed runs',
     project: 'Project',
     worktree: 'Workspace',
@@ -43,7 +47,7 @@ export const ROUTINE_SETUP_COPY = Object.freeze({
 })
 
 // 새로 만들 때 첫 화면에 보이는 핵심 칸(나머지는 접힌 `All settings` 에 둔다).
-const CREATE_PRIMARY_FIELDS = new Set(['owner', 'task', 'schedule', 'permission', 'time_limit', 'web', 'webhook', 'project', 'worktree'])
+const CREATE_PRIMARY_FIELDS = new Set(['owner', 'task', 'schedule', 'permission', 'time_limit', 'web', 'webhook', 'condition', 'sends', 'project', 'worktree'])
 
 /** 요청을 승인하면 꺼져 있던 루틴이 켜지는가. `chatSetup` 의 `turnsOn` 과 같은 기준이다. */
 export const routineTurnsOn = (doc) => !doc?.before?.enabled && Boolean(doc?.after?.enabled ?? doc?.turns_on)
@@ -91,15 +95,22 @@ export function partitionSetupFields(review, pendingChoices = null) {
   const raised = []
   const other = []
   const rest = []
+  const newCondition = review.fields.some(({ key, raised }) => key === 'condition' && raised)
   for (const field of review.fields) {
+    if (field.key === 'fixed_text' || field.key === 'equals') {
+      rest.push(field)
+      continue
+    }
     // 제목과 같은 이름 줄은 되풀이하지 않는다(바뀔 때만 보인다).
     if (field.key === 'name' && (review.create || field.before === field.after)) continue
     const hasChoice = Boolean((field.key === 'permission' || field.key === 'time_limit') && (review.choices?.[field.key] || pendingChoices?.has(field.key)))
-    const primary = field.raised
+    const besideCondition = newCondition && field.key === 'sends'
+    const primary = field.raised || besideCondition
+      || (review.turnsOn && (field.key === 'condition' || field.key === 'sends'))
       || hasChoice
       || (review.create ? CREATE_PRIMARY_FIELDS.has(field.key) : field.before !== field.after)
     if (!primary) rest.push(field)
-    else if (field.raised) raised.push(field)
+    else if (field.raised || besideCondition) raised.push(field)
     else other.push(field)
   }
   return { main: [...raised, ...other], rest }

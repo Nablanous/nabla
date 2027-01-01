@@ -107,7 +107,7 @@ function enterNabla() {
 }
 
 describe("organization threads on the app's routes", () => {
-  it("names an organization thread's organization and project, and shows a teammate's session", async () => {
+  it("keeps an organization thread's header to its title, and shows a teammate's session", async () => {
     using stack = new DisposableStack();
     setup(stack);
     await page.viewport(1600, 1000);
@@ -115,15 +115,12 @@ describe("organization threads on the app's routes", () => {
     const fromNabla = enterNabla();
     await using _app = await render(<AppRoot router={router} />, { router: false });
     await expect.element(page.getByText(THREAD_ANSWER)).toBeVisible();
-    // Before Nabla's organizations, the header has no organization.
-    await expect.element(page.getByTestId("nabla-thread-org")).not.toBeInTheDocument();
-
     fromNabla(ORGS);
-    const badge = page.getByTestId("nabla-thread-org");
-    await expect.element(badge).toHaveTextContent("Acme Engineering · web-app");
-    expect(badge.element().closest('[aria-label="Thread breadcrumb"]')).not.toBeNull();
     // The thread left the personal list for the region; the bar counts the teammate's run.
     await expect.element(page.getByRole("img", { name: "1 running" })).toBeVisible();
+    // Which organization it is stands in the list, not beside the title.
+    const crumbs = document.querySelector('[data-chat-header] [aria-label="Thread breadcrumb"]')!;
+    expect(crumbs.textContent).not.toContain("Acme Engineering");
     const fontSize = (element: Element | null) =>
       element ? getComputedStyle(element).fontSize : "none";
     const threadHeaderSize = fontSize(document.querySelector("[data-chat-header] nav ol"));
@@ -152,13 +149,12 @@ describe("organization threads on the app's routes", () => {
     await expect.element(page.getByText("This session isn't available here")).toBeVisible();
     expect(document.querySelector('[data-testid="team-view"]')).toBeNull();
 
-    // Organizations gone on Nabla's side: the badge and the session go with them.
+    // Organizations gone on Nabla's side: the bar and the session go with them.
     fromNabla({ ...ORGS, organizations: [], threads: [], sessions: [] });
     await router.navigate({ to: "/nabla/team/$sessionId", params: { sessionId: "sess-1" } });
     await expect.element(page.getByText("This session isn't available here")).toBeVisible();
     await router.navigate({ href: THREAD_PATH });
     await expect.element(page.getByText(THREAD_ANSWER)).toBeVisible();
-    await expect.element(page.getByTestId("nabla-thread-org")).not.toBeInTheDocument();
     await expect.element(page.getByTestId("nabla-org-bar")).not.toBeInTheDocument();
   });
 

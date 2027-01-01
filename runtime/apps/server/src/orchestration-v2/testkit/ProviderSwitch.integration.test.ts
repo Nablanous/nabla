@@ -1,4 +1,7 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { vi } from "vite-plus/test";
+import * as CodexErrors from "@nabla-engine/effect-codex-app-server/errors";
 import { historyResponseItems } from "@nabla-engine/provider-core/server/handoffBudget";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -21,23 +24,31 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  type RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
   ProviderDriverKind,
 } from "@nabla-engine/contracts";
 import { derivePendingBackgroundWork } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
+import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
+import * as NablaNextPlan from "../../nabla/NablaNextPlan.ts";
+import { withoutEndedSideWakes } from "../../nabla/sideWakes.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { CommandPolicyCapabilityUnsupportedError } from "../CommandPolicy.ts";
 import {
@@ -65,10 +76,12 @@ import {
   ACP_REGISTRY_MODEL_SELECTION,
   CLAUDE_MODEL_SELECTION,
   CODEX_MODEL_SELECTION,
+  OPENCODE_MODEL_SELECTION,
 } from "./fixtures/shared.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@nabla-engine/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@nabla-engine/provider-core/server/ProviderAdapter";
+import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -81,7 +94,11 @@ const GROK_MODEL_SELECTION = ACP_REGISTRY_MODEL_SELECTION;
 
 interface CapturedTurn {
   readonly driver: ProviderDriverKind;
+  readonly instanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly messageId: MessageId;
+  readonly providerSessionId: ProviderSessionId | null;
   readonly providerThreadId: ProviderThreadId;
   readonly text: string;
   readonly modelSelection: ModelSelection;
@@ -91,6 +108,36 @@ interface CapturedTurn {
   readonly nativeThreadHasTurns?: boolean;
   readonly nativeInstructionsDelivered?: boolean;
   readonly previousNativeModel?: string;
+}
+
+type TurnEnd = "completed" | "failed" | "interrupted" | "cancelled";
+
+interface Hold {
+  readonly started: Deferred.Deferred<void>;
+  readonly release: Deferred.Deferred<TurnEnd | undefined>;
+}
+
+interface LostConversation extends Hold {
+  readonly cause: unknown;
+}
+
+/** What Codex answers when it has no record of a conversation. */
+const NO_ROLLOUT = new CodexErrors.CodexAppServerRequestError({
+  code: -32600,
+  errorMessage: "no rollout found for thread id 0198",
+});
+
+/** How a fake CLI goes through the turn of one message. */
+interface TurnScript {
+  readonly answer: string;
+  readonly status?: TurnEnd;
+  readonly failure?: ReturnType<typeof makeProviderFailure>;
+  /** Runs on after its start, as a turn of a real CLI does, until released or interrupted. */
+  readonly hold?: Hold;
+  /** Why the CLI refuses the turn instead of starting it, once `hold` is released. */
+  readonly refusal?: unknown;
+  /** The failed turn ended because the CLI has no such conversation. */
+  readonly conversationMissing?: true;
 }
 
 function unimplemented(driver: ProviderDriverKind, detail: string) {
@@ -136,6 +183,11 @@ function makeTestAdapter(input: {
   readonly backgroundTasksEndWithProcess?: true;
   readonly backgroundWork?: Ref.Ref<boolean>;
   readonly closedSessions?: Ref.Ref<ReadonlyArray<string>>;
+  readonly scriptTurn?: (messageId: MessageId) => TurnScript | undefined;
+  /** Conversations, by native id, that this CLI can't resume any more, and why. */
+  readonly lostConversations?: ReadonlyMap<string, LostConversation>;
+  /** The sessions told to stop while no scripted turn of theirs ran. */
+  readonly stoppedThreads?: Ref.Ref<ReadonlyArray<ProviderThreadId>>;
 }): ProviderAdapter.ProviderAdapterV2["Service"] {
   return {
     instanceId: input.instanceId,
@@ -151,6 +203,8 @@ function makeTestAdapter(input: {
             Ref.update(closedSessions, (ids) => [...ids, sessionInput.providerSessionId]),
           );
         }
+        const scope = yield* Effect.scope;
+        const heldTurns = new Map<ProviderTurnId, Hold>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
           id: sessionInput.providerSessionId,
@@ -229,6 +283,20 @@ function makeTestAdapter(input: {
             }),
           resumeThread: ({ providerThread }) =>
             Effect.gen(function* () {
+              const lost = input.lostConversations?.get(
+                providerThread.nativeThreadRef?.nativeId ?? "",
+              );
+              if (lost !== undefined) {
+                yield* Deferred.succeed(lost.started, undefined);
+                yield* Deferred.await(lost.release);
+                if (lost.cause === undefined) return providerThread;
+                return yield* new ProviderAdapter.ProviderAdapterResumeThreadError({
+                  driver: input.driver,
+                  providerSessionId: sessionInput.providerSessionId,
+                  providerThreadId: providerThread.id,
+                  cause: lost.cause,
+                });
+              }
               if (
                 input.failResume ||
                 (input.failResumeOnce !== undefined &&
@@ -261,6 +329,12 @@ function makeTestAdapter(input: {
                   ),
               }),
           compactThread: (turnInput) => runtime.startTurn(turnInput),
+          ...(input.scriptTurn === undefined
+            ? {}
+            : {
+                resumeTurn: (turnInput: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+                  runtime.startTurn(ProviderAdapter.resumeTurnInput(turnInput)),
+              }),
           startTurn: (turnInput) =>
             Effect.gen(function* () {
               if (
@@ -280,12 +354,30 @@ function makeTestAdapter(input: {
                   cause:
                     input.refusalCause ?? new ClaudeBackgroundWorkBlocksQueryReplacementError(),
                 });
+              const refused = input.scriptTurn?.(turnInput.message.messageId);
+              if (refused?.refusal !== undefined) {
+                if (refused.hold !== undefined) {
+                  yield* Deferred.succeed(refused.hold.started, undefined);
+                  yield* Deferred.await(refused.hold.release);
+                }
+                return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: input.driver,
+                  threadId: turnInput.threadId,
+                  providerThreadId: turnInput.providerThread.id,
+                  runId: turnInput.runId,
+                  cause: refused.refusal,
+                });
+              }
               yield* Effect.yieldNow;
               yield* Ref.update(input.capturedTurns, (turns) => [
                 ...turns,
                 {
                   driver: input.driver,
+                  instanceId: input.instanceId,
                   threadId: turnInput.threadId,
+                  runId: turnInput.runId,
+                  messageId: turnInput.message.messageId,
+                  providerSessionId: turnInput.providerThread.providerSessionId,
                   providerThreadId: turnInput.providerThread.id,
                   text: turnInput.message.text,
                   modelSelection: turnInput.modelSelection,
@@ -303,8 +395,14 @@ function makeTestAdapter(input: {
                     : { previousNativeModel: turnInput.previousNativeModel }),
                 },
               ]);
+              const script = input.scriptTurn?.(turnInput.message.messageId);
+              // A restarted run goes through one scripted turn for each of its messages.
+              const [turnKey, turnOrdinal] =
+                script === undefined
+                  ? [`${turnInput.threadId}:${turnInput.runOrdinal}`, turnInput.runOrdinal]
+                  : [turnInput.message.messageId, turnInput.providerTurnOrdinal];
               const providerTurnId = ProviderTurnId.make(
-                `provider-turn:${input.driver}:${turnInput.threadId}:${turnInput.runOrdinal}`,
+                `provider-turn:${input.driver}:${turnKey}`,
               );
               if (
                 turnInput.runOrdinal === (input.holdRunOrdinal ?? 1) &&
@@ -355,6 +453,27 @@ function makeTestAdapter(input: {
                 if (input.releaseFirstTurn === undefined) return;
                 yield* Deferred.await(input.releaseFirstTurn);
               }
+              let endedAs = script?.status;
+              if (script?.hold !== undefined) {
+                heldTurns.set(providerTurnId, script.hold);
+                yield* PubSub.publish(events, {
+                  type: "provider_turn.updated",
+                  driver: input.driver,
+                  providerTurn: {
+                    id: providerTurnId,
+                    providerThreadId: turnInput.providerThread.id,
+                    nodeId: turnInput.rootNodeId,
+                    runAttemptId: turnInput.attemptId,
+                    nativeTurnRef: null,
+                    ordinal: turnOrdinal,
+                    status: "running",
+                    startedAt: yield* DateTime.now,
+                    completedAt: null,
+                  },
+                });
+                yield* Deferred.succeed(script.hold.started, undefined);
+                endedAs = (yield* Deferred.await(script.hold.release)) ?? endedAs;
+              }
               const eventTime = yield* DateTime.now;
               const terminalStatus = input.failedRunOrdinals?.has(turnInput.runOrdinal)
                 ? "failed"
@@ -362,8 +481,9 @@ function makeTestAdapter(input: {
                   ? "interrupted"
                   : input.cancelledRunOrdinals?.has(turnInput.runOrdinal)
                     ? "cancelled"
-                    : "completed";
+                    : (endedAs ?? "completed");
               const response =
+                script?.answer ??
                 input.responseByThreadId?.[turnInput.threadId]?.[turnInput.runOrdinal] ??
                 input.responseByRunOrdinal[turnInput.runOrdinal] ??
                 `${input.driver} response for run ${turnInput.runOrdinal}`;
@@ -378,10 +498,10 @@ function makeTestAdapter(input: {
                     runAttemptId: turnInput.attemptId,
                     nativeTurnRef: {
                       driver: input.driver,
-                      nativeId: `native-turn:${turnInput.threadId}:${turnInput.runOrdinal}`,
+                      nativeId: `native-turn:${turnKey}`,
                       strength: "strong",
                     },
-                    ordinal: turnInput.runOrdinal,
+                    ordinal: turnOrdinal,
                     status: terminalStatus,
                     startedAt: eventTime,
                     completedAt: eventTime,
@@ -391,9 +511,7 @@ function makeTestAdapter(input: {
                   type: "turn_item.updated",
                   driver: input.driver,
                   turnItem: {
-                    id: TurnItemId.make(
-                      `turn-item:${input.driver}:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
-                    ),
+                    id: TurnItemId.make(`turn-item:${input.driver}:${turnKey}:assistant`),
                     threadId: turnInput.threadId,
                     runId: turnInput.runId,
                     nodeId: turnInput.rootNodeId,
@@ -408,9 +526,7 @@ function makeTestAdapter(input: {
                     completedAt: eventTime,
                     updatedAt: eventTime,
                     type: "assistant_message",
-                    messageId: MessageId.make(
-                      `message:${input.driver}:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
-                    ),
+                    messageId: MessageId.make(`message:${input.driver}:${turnKey}:assistant`),
                     text: response,
                     streaming: false,
                   },
@@ -426,12 +542,14 @@ function makeTestAdapter(input: {
                         status: terminalStatus,
                         failureItemOrdinal: turnInput.runOrdinal * 100 + 2,
                         failure:
+                          script?.failure ??
                           input.failure ??
                           makeProviderFailure({
                             message: "Simulated provider failure.",
                             code: "simulated_failure",
                             class: "provider_error",
                           }),
+                        ...(script?.conversationMissing && { conversationMissing: true as const }),
                       }
                     : { status: terminalStatus, failure: null }),
                   threadDisposition: "reusable",
@@ -453,14 +571,31 @@ function makeTestAdapter(input: {
               for (const event of providerEvents) {
                 yield* PubSub.publish(events, event);
               }
+            }).pipe((turn) => {
+              const { hold, refusal } = input.scriptTurn?.(turnInput.message.messageId) ?? {};
+              return hold === undefined || refusal !== undefined
+                ? turn
+                : Effect.forkIn(turn, scope).pipe(Effect.andThen(Deferred.await(hold.started)));
             }),
           steerTurn: () => Effect.void,
-          interruptTurn: () => Effect.void,
+          interruptTurn: ({ providerThread, providerTurnId }) =>
+            Effect.gen(function* () {
+              const held = heldTurns.get(providerTurnId);
+              if (held !== undefined && !(yield* Deferred.isDone(held.release)))
+                yield* Deferred.succeed(held.release, "interrupted");
+              else if (input.stoppedThreads !== undefined)
+                yield* Ref.update(input.stoppedThreads, (ids) => [...ids, providerThread.id]);
+            }),
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () =>
             unimplemented(input.driver, "readThreadSnapshot unused in provider switch test"),
-          rollbackThread: () =>
-            unimplemented(input.driver, "rollbackThread unused in provider switch test"),
+          rollbackThread: ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              providerTurns: [],
+              messages: [],
+              runtimeRequests: [],
+            }),
           forkThread: () =>
             unimplemented(input.driver, "forkThread unused in provider switch test"),
         };
@@ -469,34 +604,38 @@ function makeTestAdapter(input: {
   };
 }
 
-const waitForIdle = Effect.fn("ProviderSwitchTest.waitForIdle")(function* (
+const waitForProjection = Effect.fn("ProviderSwitchTest.waitForProjection")(function* (
   targetThreadId: ThreadId,
+  isReached: (projection: OrchestrationV2ThreadProjection) => boolean,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const eventSink = yield* EventSink.EventSinkV2;
-  const isIdle = (projection: OrchestrationV2ThreadProjection) =>
-    projection.runs.every(
-      (run) => !["queued", "starting", "running", "waiting"].includes(run.status),
-    );
   const afterSequence = yield* eventSink.latestSequence();
   const current = yield* orchestrator.getThreadProjection(targetThreadId);
-  if (isIdle(current)) {
+  if (isReached(current)) {
     return current;
   }
   // Projections commit with their events, so each later event is the only time to re-read.
-  const [idle] = yield* eventSink.stream({ afterSequence }).pipe(
+  const [reached] = yield* eventSink.stream({ afterSequence }).pipe(
     Stream.mapEffect(() => orchestrator.getThreadProjection(targetThreadId)),
-    Stream.filter(isIdle),
+    Stream.filter(isReached),
     Stream.take(1),
     Stream.runCollect,
   );
-  if (idle === undefined) {
+  if (reached === undefined) {
     return yield* Effect.die(
-      new Error("Provider switch test event stream ended before the thread went idle"),
+      new Error("Provider switch test event stream ended before the thread got there"),
     );
   }
-  return idle;
+  return reached;
 });
+
+const waitForIdle = (targetThreadId: ThreadId) =>
+  waitForProjection(targetThreadId, (projection) =>
+    projection.runs.every(
+      (run) => !["queued", "starting", "running", "waiting"].includes(run.status),
+    ),
+  );
 
 // Same tag as the adapter's unexported error raised when Claude never answers setMcpServers.
 class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegistrationTimeoutError>()(
@@ -3810,6 +3949,1612 @@ describe("orchestration v2 provider switching", () => {
         assert.equal(turns.at(-1)!.nativeThreadId, turns[target]!.nativeThreadId);
       }).pipe(Effect.provide(chat.layer));
     }),
+  );
+
+  const wake = (
+    wakeProviderThreadId?: ProviderThreadId,
+    creationSource: "provider" | "server" = "provider",
+  ) =>
+    ({
+      createdBy: "agent",
+      creationSource,
+      ...(wakeProviderThreadId === undefined ? {} : { wakeProviderThreadId }),
+      notification: {
+        source: { kind: "background_task" },
+        outcome: "updated",
+        summary: "Background activity updated",
+      },
+    }) as const;
+
+  it.live.each([
+    "foreign",
+    "rolled back",
+    "moved agent",
+    "provider change",
+    "client",
+    "legacy",
+  ] as const)("ignores an unavailable or untrusted wake target (%s)", (scenario) =>
+    Effect.gen(function* () {
+      const name = `wake-${scenario.replaceAll(" ", "-")}`;
+      const chat = yield* scheduledChat(name);
+      yield* Effect.gen(function* () {
+        const { send } = yield* chat.open;
+        const { threadId } = chat;
+        const initial = yield* waitForIdle(threadId);
+        const round = initial.runs[1]!;
+        const sink = yield* EventSink.EventSinkV2;
+        if (scenario === "moved agent") {
+          // The instance id survived the move, but this native thread belongs to the old CLI.
+          const row = initial.providerThreads.find(
+            (candidate) => candidate.id === round.providerThreadId,
+          )!;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`${name}:move`),
+                type: "provider-thread.updated",
+                threadId,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  ...row,
+                  nativeThreadRef: { ...row.nativeThreadRef!, driver: CODEX_DRIVER },
+                },
+              },
+            ],
+          });
+        }
+        if (scenario === "provider change")
+          yield* send("switch", { modelSelection: CODEX_MODEL_SELECTION });
+        else yield* send("person");
+        const current = (yield* waitForIdle(threadId)).runs.at(-1)!;
+        assert.notEqual(current.providerThreadId, round.providerThreadId);
+        if (scenario === "rolled back") {
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`${name}:rewind`),
+                type: "run.updated",
+                threadId,
+                runId: round.id,
+                occurredAt: yield* DateTime.now,
+                payload: { ...round, status: "rolled_back" },
+              },
+            ],
+          });
+        }
+        const target =
+          scenario === "foreign" ? ProviderThreadId.make("other-thread") : round.providerThreadId!;
+        if (scenario === "client") yield* send("wake", { wakeProviderThreadId: target });
+        else yield* send("wake", wake(scenario === "legacy" ? undefined : target));
+        const finished = yield* waitForIdle(threadId);
+        assert.equal(finished.runs.at(-1)?.providerThreadId, current.providerThreadId);
+        if (scenario === "client")
+          assert.isUndefined(
+            finished.messages.find((m) => m.text === "wake")?.wakeProviderThreadId,
+          );
+      }).pipe(Effect.provide(chat.layer));
+    }),
+  );
+
+  const ACCOUNTS = {
+    A: CODEX_MODEL_SELECTION,
+    O: OPENCODE_MODEL_SELECTION,
+    B: { ...CODEX_MODEL_SELECTION, instanceId: ProviderInstanceId.make("codex-second") },
+    C: { ...CODEX_MODEL_SELECTION, instanceId: ProviderInstanceId.make("codex-third") },
+    K: CLAUDE_MODEL_SELECTION,
+    L: { ...CLAUDE_MODEL_SELECTION, instanceId: ProviderInstanceId.make("claude-second") },
+    // An agent, which runs on Codex until `move` puts it on Claude.
+    M: { ...CODEX_MODEL_SELECTION, instanceId: ProviderInstanceId.make("nabla-agent") },
+  } satisfies Record<string, ModelSelection>;
+  type Account = keyof typeof ACCOUNTS;
+
+  /** What the fake CLIs of a chat were sent, and how they answer. */
+  class ChatRecord extends Context.Service<
+    ChatRecord,
+    {
+      readonly turns: Ref.Ref<ReadonlyArray<CapturedTurn>>;
+      readonly closedSessions: Ref.Ref<ReadonlyArray<string>>;
+      readonly stoppedThreads: Ref.Ref<ReadonlyArray<ProviderThreadId>>;
+      readonly nativeThreads: Ref.Ref<number>;
+      readonly scripts: Map<MessageId, TurnScript>;
+      readonly lostConversations: Map<string, LostConversation>;
+      readonly agentMoved: Ref.Ref<boolean>;
+    }
+  >()("@nabla-engine/server/orchestration-v2/testkit/ProviderSwitch.integration.test/ChatRecord") {}
+
+  const makeChatRecord = Effect.gen(function* () {
+    return ChatRecord.of({
+      turns: yield* Ref.make<ReadonlyArray<CapturedTurn>>([]),
+      closedSessions: yield* Ref.make<ReadonlyArray<string>>([]),
+      stoppedThreads: yield* Ref.make<ReadonlyArray<ProviderThreadId>>([]),
+      nativeThreads: yield* Ref.make(0),
+      scripts: new Map(),
+      lostConversations: new Map(),
+      agentMoved: yield* Ref.make(false),
+    });
+  });
+
+  const makeHold = Effect.gen(function* () {
+    return {
+      started: yield* Deferred.make<void>(),
+      release: yield* Deferred.make<TurnEnd | undefined>(),
+    } satisfies Hold;
+  });
+
+  /** One server whose Codex has three accounts and Claude two, sharing their conversations. */
+  const layerChats = (
+    record: ChatRecord["Service"] & { readonly claudeWork?: Ref.Ref<boolean> },
+    options: Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2] = {},
+  ) => {
+    const adapterOf = ([account, modelSelection]: readonly [string, ModelSelection]) => {
+      const codex = modelSelection.model === CODEX_MODEL_SELECTION.model;
+      const capabilities =
+        codex || account === "O" ? CodexProviderCapabilitiesV2 : ClaudeProviderCapabilitiesV2;
+      return makeTestAdapter({
+        instanceId: modelSelection.instanceId,
+        driver:
+          account === "O"
+            ? ProviderDriverKind.make("opencode")
+            : codex
+              ? CODEX_DRIVER
+              : CLAUDE_DRIVER,
+        capabilities:
+          account !== "B" && account !== "L"
+            ? capabilities
+            : // The second accounts resume a conversation or fail; they never take a handoff.
+              {
+                ...capabilities,
+                context: { ...capabilities.context, canConsumeHandoffSummaries: false },
+              },
+        modelSelection,
+        responseByRunOrdinal: {},
+        capturedTurns: record.turns,
+        closedSessions: record.closedSessions,
+        stoppedThreads: record.stoppedThreads,
+        ...(account === "K" && record.claudeWork ? { backgroundWork: record.claudeWork } : {}),
+        nativeThreadGeneration: record.nativeThreads,
+        scriptTurn: (messageId) => record.scripts.get(messageId),
+        lostConversations: record.lostConversations,
+      });
+    };
+    const movedAgent = adapterOf([
+      "M",
+      { ...CLAUDE_MODEL_SELECTION, instanceId: ACCOUNTS.M.instanceId },
+    ]);
+    const layerRegistry = Layer.effect(
+      ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+      Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (base) => {
+        const get = (instanceId: ProviderInstanceId) =>
+          Effect.flatMap(Ref.get(record.agentMoved), (moved) =>
+            moved && instanceId === ACCOUNTS.M.instanceId
+              ? Effect.succeed(movedAgent)
+              : base.get(instanceId),
+          );
+        return {
+          ...base,
+          get,
+          getMetadata: Effect.fn("ProviderSwitchTest.getMetadata")(function* (
+            instanceId: ProviderInstanceId,
+          ) {
+            const adapter = yield* get(instanceId);
+            return {
+              driver: adapter.driver,
+              adapter,
+              continuationKey: `${adapter.driver}:shared`,
+              enabled: true,
+              capabilities: yield* adapter.getCapabilities().pipe(Effect.orDie),
+            };
+          }),
+        };
+      }),
+    ).pipe(
+      Layer.provide(
+        ProviderAdapterRegistry.layerFromAdapters(Object.entries(ACCOUNTS).map(adapterOf)),
+      ),
+    );
+    return ProviderReplayHarness.layerWithRegistry(
+      {
+        name: "wakes",
+        runtimePolicyOverride: {
+          cwd: process.cwd(),
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        },
+      },
+      layerRegistry,
+      {
+        layerCheckpointStore: Layer.mock(CheckpointStore.CheckpointStore)({
+          isGitRepository: () => Effect.succeed(false),
+        }),
+        ...options,
+      },
+    ).pipe(
+      // Nabla has another account ready for every run that ends at its limit.
+      Layer.provide(
+        Layer.succeed(NablaNextPlan.NablaNextPlan, {
+          goOn: () => Effect.void,
+          reconcileInstances: Effect.void,
+          isAsking: () => true,
+          stop: () => undefined,
+          mayGoOn: () => Effect.succeed(true),
+          moveAgent: () => Effect.succeed(false),
+        }),
+      ),
+      Layer.merge(Layer.succeed(ChatRecord, record)),
+    );
+  };
+
+  /** One step of a chat; the key is also the text that it sends. */
+  interface ChatStep {
+    readonly key: string;
+    readonly step: string;
+  }
+
+  const isWake = (key: string) => key.includes(":wake");
+
+  /** Names each conversation after what opened it: P the person, R a round, X anything else. */
+  const nameSessions = (turns: ReadonlyArray<CapturedTurn>) => {
+    const names = new Map<string | null | undefined, string>();
+    for (const turn of turns) {
+      if (names.has(turn.nativeThreadId)) continue;
+      const opener = names.size === 0 ? "P" : turn.messageId.includes(":round") ? "R" : "X";
+      const earlier = [...names.values()].filter((name) => name.startsWith(opener)).length;
+      names.set(turn.nativeThreadId, opener + "'".repeat(earlier));
+    }
+    return names;
+  };
+
+  const readChat = Effect.fn("ProviderSwitchTest.readChat")(function* (chat: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const record = yield* ChatRecord;
+    const projection = yield* orchestrator.getThreadProjection(ThreadId.make(chat));
+    const turns = (yield* Ref.get(record.turns)).filter((turn) => turn.threadId === chat);
+    const names = nameSessions(turns);
+    const closed = (yield* Ref.get(record.closedSessions)).flatMap((session) => {
+      const turn = turns.find(({ providerSessionId }) => providerSessionId === session);
+      return turn === undefined ? [] : [names.get(turn.nativeThreadId)!];
+    });
+    const stopped = (yield* Ref.get(record.stoppedThreads)).flatMap((id) => {
+      const turn = turns.find(({ providerThreadId }) => providerThreadId === id);
+      return turn === undefined ? [] : [names.get(turn.nativeThreadId)!];
+    });
+    return { projection, turns, closed, stopped, names };
+  });
+
+  const openChat = Effect.fn("ProviderSwitchTest.openChat")(function* (
+    chat: string,
+    account: Account,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* Ref.set((yield* ChatRecord).agentMoved, false);
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${chat}/create`),
+      threadId: ThreadId.make(chat),
+      projectId: ProjectId.make("project:wakes"),
+      title: "Wakes",
+      modelSelection: ACCOUNTS[account],
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+  });
+
+  /**
+   * Takes one step and waits for the chat to rest, or after `{` leaves its turn running until `}`.
+   * `say on B` picks account B, `wake R` is R waking, `result R` answers R's task, `move` puts M
+   * on Claude. `lose R` loses R's conversation, `lose R login` needs a login. `wake R gone` ends
+   * as Claude has no such conversation, `wake R refused` cannot start: a login, or `refused gone`.
+   */
+  const takeStep = Effect.fn("ProviderSwitchTest.takeStep")(function* (
+    chat: string,
+    { key, step }: ChatStep,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const { scripts, lostConversations, agentMoved } = yield* ChatRecord;
+    const { projection, turns, names } = yield* readChat(chat);
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make(chat);
+    const commandId = CommandId.make(`${chat}/${key}`);
+    const messageId = MessageId.make(`${chat}/${key}`);
+    const by = { createdBy: "user", creationSource: "web" } as const;
+    const [verb, target = ""] = step.split(" ");
+    const account = / on ([ABCKL])/.exec(step)?.[1] as Account | undefined;
+    const running = [...scripts].findLast(
+      ([id, { hold }]) => id.startsWith(`${chat}/`) && hold !== undefined,
+    )?.[1].hold;
+    const busy = running !== undefined && !(yield* Deferred.isDone(running.release));
+    const queuedRuns = projection.runs.filter((run) => run.status === "queued");
+    const turnIn = (session: string, wakes = true) =>
+      session === "1"
+        ? turns[0]!
+        : turns.findLast(
+            (turn) =>
+              names.get(turn.nativeThreadId) === session && (wakes || !isWake(turn.messageId)),
+          )!;
+
+    if (verb === "}") {
+      yield* Deferred.succeed(running!.release, undefined);
+      // A failure can leave messages waiting until someone sends the next one.
+      return yield* waitForProjection(threadId, ({ runs }) =>
+        runs.every((run) =>
+          run.status === "queued"
+            ? run.queueHeld === true
+            : !["starting", "running", "waiting"].includes(run.status),
+        ),
+      );
+    }
+    if (verb === "pick")
+      return yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId,
+        threadId,
+        modelSelection: ACCOUNTS[target as Account],
+      });
+    if (verb === "move") return yield* Ref.set(agentMoved, true);
+    if (verb === "lose")
+      return void lostConversations.set(turnIn(target).nativeThreadId!, {
+        ...(yield* makeHold),
+        cause: step.endsWith("login")
+          ? new Error("Sign in again.")
+          : step.endsWith("offline")
+            ? new Error("Transport failed")
+            : turnIn(target).driver === "opencode"
+              ? { _tag: "SessionNotFoundError", sessionID: turnIn(target).nativeThreadId }
+              : NO_ROLLOUT,
+      });
+    if (verb === "stop" || verb === "interrupt") {
+      const runId = projection.runs.at(-1)!.id;
+      yield* orchestrator.dispatch(
+        verb === "stop"
+          ? { type: "thread.stop", commandId, threadId }
+          : { type: "run.interrupt", commandId, threadId, runId, holdQueue: true },
+      );
+      return yield* waitForProjection(
+        threadId,
+        ({ providerThreads, runs }) =>
+          providerThreads.every(
+            ({ pendingBackgroundTasks: tasks }) => (tasks ?? []).length === 0,
+          ) && !runs.some((run) => run.status === "running"),
+      );
+    }
+    if (verb === "cancel")
+      return yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId,
+        threadId,
+        runId: queuedRuns[0]!.id,
+      });
+    if (verb === "promote")
+      return yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId,
+        threadId,
+        queuedRunId: queuedRuns.at(-1)!.id,
+        targetRunId: projection.runs.findLast((run) => run.status === "running")!.id,
+      });
+    if (verb === "tasks") {
+      const row = projection.providerThreads.find(
+        (candidate) => candidate.id === turnIn(target).providerThreadId,
+      )!;
+      return yield* sink.write({
+        events: [
+          {
+            type: "provider-thread.updated",
+            id: EventId.make(`${chat}/${key}`),
+            threadId,
+            driver: row.driver,
+            providerInstanceId: row.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...row,
+              status: "idle",
+              pendingBackgroundTasks: [
+                {
+                  taskId: key,
+                  kind: "command",
+                  ...(step.endsWith("awaited") && { awaited: true as const }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+    if (verb === "rewind") {
+      const ordinal = Number(step.split(" ").at(-1));
+      const checkpoint = projection.checkpoints.find(
+        (candidate) => candidate.appRunOrdinal === ordinal,
+      )!;
+      yield* orchestrator.dispatch({
+        type: "checkpoint.rollback",
+        commandId,
+        threadId,
+        checkpointId: checkpoint.id,
+        scopeId: checkpoint.scopeId,
+        restoreFiles: false,
+      });
+      const rewound = yield* waitForProjection(
+        threadId,
+        ({ thread, runs }) =>
+          (thread.rollbackFailure ?? null) !== null ||
+          runs.every((run) => run.ordinal <= ordinal || run.status === "rolled_back"),
+      );
+      return assert.isNull(rewound.thread.rollbackFailure ?? null);
+    }
+    if (verb === "merge") {
+      const fork = ThreadId.make(`${chat}/fork`);
+      const sourcePoint = { type: "latest_stable" } as const;
+      scripts.set(MessageId.make(`${fork}/say`), { answer: "[fork]" });
+      yield* orchestrator.dispatch({
+        ...by,
+        type: "thread.fork",
+        commandId: CommandId.make(`${fork}/create`),
+        sourceThreadId: threadId,
+        targetThreadId: fork,
+        sourcePoint,
+      });
+      yield* orchestrator.dispatch({
+        ...by,
+        type: "message.dispatch",
+        commandId: CommandId.make(`${fork}/say`),
+        threadId: fork,
+        messageId: MessageId.make(`${fork}/say`),
+        text: "In the fork",
+        attachments: [],
+        modelSelection: ACCOUNTS.K,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* waitForIdle(fork);
+      return yield* orchestrator.dispatch({
+        ...by,
+        type: "thread.merge_back",
+        commandId,
+        sourceThreadId: fork,
+        targetThreadId: threadId,
+        sourcePoint,
+      });
+    }
+
+    let fields: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {};
+    if (verb === "say")
+      fields = {
+        ...(account === undefined ? {} : { modelSelection: ACCOUNTS[account] }),
+        ...(target === "afresh" ? { freshContext: true } : {}),
+      };
+    else if (verb === "auto" || verb === "steer" || verb === "restart")
+      fields = {
+        modelSelection:
+          account === undefined ? projection.thread.modelSelection : ACCOUNTS[account],
+        deliveryIntent: verb,
+        dispatchMode: { type: "start_immediately" },
+      };
+    else if (verb === "resume")
+      fields = {
+        manualContinuationOfRunId: projection.runs.at(-1)!.id,
+        dispatchMode: { type: "start_immediately" },
+      };
+    else if (verb === "continue")
+      fields = {
+        createdBy: "agent",
+        creationSource: "server",
+        modelSelection: ACCOUNTS[account!],
+        usageLimitContinuationOfRunId: projection.runs.at(-1)!.id,
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "The next account goes on.",
+        },
+        dispatchMode: { type: "start_immediately" },
+      };
+    else if (verb === "agent") {
+      const message = orgMessage("thread:reviewer");
+      fields = { ...message, text: message.text.replace("Ready", key) };
+    } else if (verb === "round")
+      fields = { scheduledTaskId: ScheduledTaskId.make(chat), freshContext: true };
+    else if (verb === "wake") {
+      const woken = turnIn(target);
+      fields = wake(
+        woken.providerThreadId,
+        (woken.driver === CLAUDE_DRIVER && !step.includes("prompt")) || step.includes("buffered")
+          ? "provider"
+          : "server",
+      );
+    } else if (verb === "redirect" || verb === "join")
+      fields = {
+        modelSelection: ACCOUNTS[account!],
+        dispatchMode: { type: "steer_active", targetRunId: projection.runs.at(-1)!.id },
+      };
+    else if (verb === "result") {
+      const delegating =
+        target === "wake"
+          ? turns.findLast((turn) => isWake(turn.messageId))!
+          : turnIn(target, false);
+      const parent = projection.runs.find((run) => run.id === delegating.runId)!;
+      const taskIds = [NodeId.make(`${chat}/${key}/task`)];
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(`${chat}/${key}/cohort`),
+            type: "run.updated",
+            threadId,
+            runId: parent.id,
+            occurredAt: now,
+            payload: {
+              ...parent,
+              delegatedCompletion: {
+                disposition: "open",
+                nextGeneration: 2,
+                delivery: { messageId, generation: 1, taskIds },
+              },
+            },
+          },
+        ],
+      });
+      fields = {
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds },
+      };
+    }
+    const limited = step.includes("limited");
+    const gone = step.includes("gone");
+    const refusal = !step.includes("refused")
+      ? undefined
+      : gone
+        ? Cause.fail({ _tag: "ClaudeConversationNotFoundError" })
+        : new Error("Sign in again.");
+    const status =
+      limited || gone
+        ? "failed"
+        : (["failed", "interrupted", "cancelled"] as const).find((candidate) =>
+            step.includes(candidate),
+          );
+    const lost =
+      verb === "wake" ? lostConversations.get(turnIn(target).nativeThreadId!) : undefined;
+    const hold = lost ?? (step.endsWith("{") ? yield* makeHold : undefined);
+    // Pause resume before startTurn, which already sees a running turn.
+    const starting = step === "say starting {";
+    if (starting && hold)
+      lostConversations.set(turnIn("P").nativeThreadId!, { ...hold, cause: undefined });
+    scripts.set(messageId, {
+      answer: `[${key}]`,
+      ...(status === undefined ? {} : { status }),
+      ...(limited
+        ? { failure: makeProviderFailure({ message: "Limit reached.", class: "usage_limit" }) }
+        : {}),
+      ...(hold === undefined ? {} : { hold }),
+      ...(refusal === undefined ? {} : { refusal }),
+      ...(gone && { conversationMissing: true as const }),
+    });
+    yield* orchestrator.dispatch({
+      ...by,
+      type: "message.dispatch",
+      commandId,
+      threadId,
+      messageId,
+      text: key,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      ...fields,
+    });
+    if (hold !== undefined) {
+      yield* Deferred.await(hold.started);
+      if (lost === undefined && refusal === undefined && !starting)
+        yield* waitForProjection(threadId, ({ providerTurns }) =>
+          providerTurns.some((turn) => turn.status === "running"),
+        );
+    } else if (!busy || verb === "restart" || verb === "redirect") yield* waitForIdle(threadId);
+    else if (verb === "steer" && account !== undefined) {
+      // A steer can restart the running turn or queue a separate turn behind a wake.
+      const before = projection.runs.at(-1)!;
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      if (
+        after.runs.some(
+          (run) => run.id === before.id && run.activeAttemptId !== before.activeAttemptId,
+        )
+      )
+        yield* waitForIdle(threadId);
+    }
+  });
+
+  /** The messages that a running turn took in. */
+  const joinedMessages = ({ runs, messages }: OrchestrationV2ThreadProjection) =>
+    messages.filter(({ id, role, runId }) =>
+      runs.some((run) => role === "user" && run.id === runId && run.userMessageId !== id),
+    );
+
+  /**
+   * Tells what a chat did since it was last read: `(R)` is a turn beside the conversation, `P@B`
+   * one in P on account B, `P<2,fork` one in P that was handed what steps 2 and a fork said, `+P`
+   * a message that a running turn in P took in, `-P` the end of P's process, and `!P` a Stop that
+   * reached P's background work.
+   */
+  const tellChat = Effect.fn("ProviderSwitchTest.tellChat")(function* (
+    chat: string,
+    before: Effect.Success<ReturnType<typeof readChat>>,
+  ) {
+    const { projection, turns, closed, stopped, names } = yield* readChat(chat);
+    const keyOf = (turn: CapturedTurn | undefined) => turn?.messageId.slice(chat.length + 1);
+    const ended = [
+      ...closed.slice(before.closed.length).map((name) => `-${name}`),
+      ...stopped.slice(before.stopped.length).map((name) => `!${name}`),
+    ].map((told) => ({ key: undefined, told }));
+    // A restart gives the run another message, whose turn is told like any other.
+    const joined = joinedMessages(projection)
+      .filter(({ id }) => !turns.some(({ messageId }) => messageId === id))
+      .map(({ id, runId }) => ({
+        key: id.slice(chat.length + 1),
+        told: `+${names.get(turns.findLast((turn) => turn.runId === runId)?.nativeThreadId)}`,
+      }));
+    // Joined messages have no answer of their own.
+    const sayings = [
+      ...turns.map((turn) => [keyOf(turn)!, `[${keyOf(turn)}]`] as const),
+      ...joined.map(({ key }) => [key, key] as const),
+      ["fork", "[fork]"] as const,
+    ];
+    const ran = turns.slice(before.turns.length).map((turn) => {
+      const name = names.get(turn.nativeThreadId)!;
+      const second = (["B", "C", "L"] as const).find(
+        (account) => ACCOUNTS[account].instanceId === turn.instanceId,
+      );
+      const beside = projection.runs.find((run) => run.id === turn.runId)?.besideConversation;
+      const handed = sayings.flatMap(([key, saying]) =>
+        key === keyOf(turn)
+          ? []
+          : turn.text
+              .split(saying)
+              .slice(1)
+              .map(() => key.split(":")[0]),
+      );
+      return {
+        key: keyOf(turn),
+        told: `${beside === true ? `(${name})` : name}${second === undefined ? "" : `@${second}`}${handed.length === 0 ? "" : `<${handed}`}`,
+      };
+    });
+    const joinedBefore = joinedMessages(before.projection).map(({ id }) => id);
+    return [
+      ...ended,
+      ...ran,
+      ...joined.filter(({ key }) => !joinedBefore.includes(MessageId.make(`${chat}/${key}`))),
+    ];
+  });
+
+  const tell = (parts: ReadonlyArray<{ readonly told: string }>) =>
+    parts.map(({ told }) => told).join(" ");
+
+  const playSteps = (chat: string, steps: ReadonlyArray<ChatStep>) =>
+    Effect.forEach(steps, (step) =>
+      Effect.gen(function* () {
+        const before = yield* readChat(chat);
+        yield* takeStep(chat, step);
+        return yield* tellChat(chat, before);
+      }),
+    ).pipe(Effect.map((parts) => parts.flat()));
+
+  /** One step tells its ended processes first, also when several messages waited for it. */
+  const turnsThenEnds = <Part extends { readonly key: string | undefined }>(
+    parts: ReadonlyArray<Part>,
+  ) => [
+    ...parts.filter(({ key }) => key !== undefined),
+    ...parts.filter(({ key }) => key === undefined),
+  ];
+
+  const chatSteps = (steps: string): ReadonlyArray<ChatStep> =>
+    steps.split(", ").map((step, index) => ({ key: `${index + 1}:${step}`, step }));
+
+  /**
+   * The same chat with nothing woken and no news of background work; what was sent during a wake
+   * is sent all the same.
+   */
+  const withoutWakes = (steps: ReadonlyArray<ChatStep>): ReadonlyArray<ChatStep> => {
+    let open = false;
+    return steps.filter(({ step }) => {
+      if (/^(wake|result wake|tasks)/.test(step)) {
+        open = step.endsWith("{");
+        return false;
+      }
+      if (step !== "}" || !open) return true;
+      open = false;
+      return false;
+    });
+  };
+
+  const WAKE_CHATS: ReadonlyArray<
+    readonly [title: string, account: Account, steps: string, told: string]
+  > = [
+    ["a round wakes after the person", "A", "say, round, say, wake R, say", "P R P (R) P"],
+    [
+      "a Claude round wakes after the person",
+      "K",
+      "say, round, say, wake R prompt, say",
+      "P -P R P (R) P",
+    ],
+    [
+      "a buffered Claude round wakes after the person",
+      "K",
+      "say, round, say, wake R buffered, say",
+      "P -P R P (R) P",
+    ],
+    ["a round wakes right after it ran", "A", "say, round, wake R, say", "P R R P"],
+    [
+      "Enter after news from the person's session during a round wake",
+      "A",
+      "say, round, tasks P, wake R {, steer, }, say",
+      "P R (R) P P",
+    ],
+    [
+      "auto after news from the person's session during a buffered Claude wake",
+      "K",
+      "say, round, tasks P, wake R buffered {, auto, }, say",
+      "P -P R (R) P P",
+    ],
+    [
+      "Enter during the second round wake since that news",
+      "A",
+      "say, round, tasks P, wake R, wake R {, steer, }, say",
+      "P R (R) (R) P P",
+    ],
+    [
+      "Enter during the second buffered Claude wake since that news",
+      "K",
+      "say, round, tasks P, wake R buffered, wake R buffered {, steer, }, say",
+      "P -P R (R) (R) P P",
+    ],
+    [
+      "news from the person's session after its wake, then the round's",
+      "A",
+      "say, round, wake P, tasks P, wake R {, steer, }, say",
+      "P R (P) (R) P P",
+    ],
+    [
+      "a new round closes the session that the last one's task result left active",
+      "K",
+      "say, round, say, result R, wake R buffered, round, say",
+      "P -P R P R (R) -R R' P",
+    ],
+    [
+      "Claude ends the wake because its conversation is gone",
+      "K",
+      "say, round, tasks P, wake R prompt gone {, steer, }, steer",
+      "P -P R (R) P P",
+    ],
+    [
+      "Claude ends the buffered wake because its conversation is gone",
+      "K",
+      "say, round, tasks P, wake R buffered gone {, steer, }, steer",
+      "P -P R (R) P P",
+    ],
+    [
+      "Claude does not start the wake because its conversation is gone",
+      "K",
+      "say, round, tasks P, wake R prompt refused gone {, steer, }, steer",
+      "P -P R P P",
+    ],
+    [
+      "Claude does not start the buffered wake because its conversation is gone",
+      "K",
+      "say, round, tasks P, wake R buffered refused gone {, steer, }, steer",
+      "P -P R P P",
+    ],
+    ["the person's session wakes", "A", "say, round, wake P, agent", "P R (P) R"],
+    [
+      "back on the first account",
+      "A",
+      "say, round, say on B, pick A, wake R, say",
+      "P R P@B (R) P",
+    ],
+    [
+      "back on it, queued behind the wake",
+      "A",
+      "say, round, say on B, pick A, wake R {, say, }",
+      "P R P@B (R) P",
+    ],
+    [
+      "back on it, with a task's result",
+      "A",
+      "say, round, say on B, pick A, wake R, result P",
+      "P R P@B (R) P",
+    ],
+    [
+      "back on it, a result during the wake",
+      "A",
+      "say, round, say on B, pick A, wake R {, result P, }",
+      "P R P@B (R) P",
+    ],
+    [
+      "switched from the person's session",
+      "A",
+      "say, round, say, say on B, pick A, wake R, say",
+      "P R P P@B (R) P",
+    ],
+    [
+      "switched, queued behind the wake",
+      "A",
+      "say, round, say, say on B, pick A, wake R {, say, }",
+      "P R P P@B (R) P",
+    ],
+    [
+      "switched, with a task's result",
+      "A",
+      "say, round, say, say on B, pick A, wake R, result P",
+      "P R P P@B (R) P",
+    ],
+    ["another CLI ran meanwhile", "A", "say, say on K, pick A, wake P", "P X<1 -X P<2"],
+    // Each row keeps its own handoff cutoff, even when two accounts share a session.
+    [
+      "failed on the other account",
+      "A",
+      "say {, say on B failed, }, say on K, pick A, wake 1",
+      "P P@B X<1,2 -X P<2,4",
+    ],
+    [
+      "interrupted on the other account",
+      "A",
+      "say {, say on B interrupted, }, say on K, pick A, wake 1",
+      "P P@B X<1,2 -X P<2,4",
+    ],
+    [
+      "cancelled on the other account",
+      "A",
+      "say {, say on B cancelled, }, say on K, pick A, wake 1",
+      "P P@B X<1,2 -X P<2,4",
+    ],
+    [
+      "the composer sends during the wake",
+      "A",
+      "say, round, say, wake R {, auto, }",
+      "P R P (R) P",
+    ],
+    ["the person queues during the wake", "A", "say, round, say, wake R {, say, }", "P R P (R) P"],
+    // Enter steers a running turn, unless the person changed that setting.
+    [
+      "Enter after a round result and background news",
+      "A",
+      "say, round, say, result R, tasks P, wake R {, steer, }, say",
+      "P R P R (R) P P",
+    ],
+    [
+      "Enter after a round result and buffered Claude output",
+      "K",
+      "say, round, say, result R, tasks P, wake R buffered {, steer, }, say",
+      "P -P R P R (R) P P",
+    ],
+    [
+      "auto after a round result and background news",
+      "A",
+      "say, round, say, result R, tasks P, wake R {, auto, }, say",
+      "P R P R (R) P P",
+    ],
+    [
+      "Enter after a round result without background news",
+      "A",
+      "say, round, say, result R, wake R {, steer, }, say",
+      "P R P R (R) P P",
+    ],
+    [
+      "the person presses Enter during the wake",
+      "A",
+      "say, round, say, wake R {, steer, }, say",
+      "P R P (R) P P",
+    ],
+    [
+      "the person presses Enter during the wake, on Claude",
+      "K",
+      "say, round, say, wake R {, steer, }, say",
+      "P -P R P (R) P P",
+    ],
+    [
+      "the person picks another account and presses Enter during the wake",
+      "A",
+      "say, round, say, wake R {, steer on B, }, say",
+      "P R P (R) P@B P@B",
+    ],
+    [
+      "the person picks another CLI and presses Enter during the wake",
+      "A",
+      "say, round, say, wake R {, steer on K, }, say",
+      "P R P (R) X<1,2,3 X",
+    ],
+    [
+      "the person queues behind their own session",
+      "A",
+      "say, pick B, round, say, pick A, wake P {, say, }",
+      "P R@B R@B (P) P",
+    ],
+    [
+      "to another CLI and back",
+      "A",
+      "say, round, say, wake R, say on K, say on A",
+      "P R P (R) X<1,2,3 -X P<5",
+    ],
+    [
+      "back from another CLI, queued behind the wake",
+      "A",
+      "say, round, say, say on K, pick A, wake R {, say, }",
+      "P R P X<1,2,3 -X (R) P<4",
+    ],
+    [
+      "a task of the round reports back",
+      "A",
+      "say, round, say, wake R, result R, say",
+      "P R P (R) R P",
+    ],
+    ["an agent writes after the wake", "A", "say, round, say, wake R, agent, say", "P R P (R) P P"],
+    [
+      "a task of the wake reports back",
+      "A",
+      "say, round, say, wake R, result wake, agent, say",
+      "P R P (R) (R) P P",
+    ],
+    [
+      "the round's background list changes",
+      "A",
+      "say, round, say, tasks R, wake R, say",
+      "P R P (R) P",
+    ],
+    ["to Claude's second account", "K", "say, round, say, wake R, say on L", "P -P R P (R) -P P@L"],
+    [
+      "Claude's second account is picked",
+      "K",
+      "say, round, say, wake R, pick L, say",
+      "P -P R P (R) -P -R P@L",
+    ],
+    ["the next round starts", "K", "say, round, say, wake R, round", "P -P R P (R) -P R'"],
+    ["back to an earlier turn", "A", "say, round, say, wake R, rewind to 3, say", "P R P (R) P"],
+    ["the wake fails", "A", "say, round, say, wake R failed, say", "P R P (R) P"],
+    ["the round wakes twice", "A", "say, round, say, wake R, wake R, say", "P R P (R) (R) P"],
+    ["queued behind the person", "A", "say, round, say {, wake R, say, }", "P R P (R) P"],
+    [
+      "a fresh start while the wake waits",
+      "A",
+      "say, round, say {, say afresh, wake R, }",
+      "P R P X (R)",
+    ],
+    ["a fresh start before the wake", "A", "say, round, say afresh, wake R, say", "P R X (R) X"],
+    [
+      "another CLI before the wake's turn",
+      "A",
+      "say, round, say {, say on K, wake R, }",
+      "P R P X<1,2,3 X",
+    ],
+    [
+      "another CLI before the output's turn",
+      "K",
+      "say, round, say {, say on A, wake R, }, say",
+      "P -P R P -R -P X<1,2,3 (R) X",
+    ],
+    [
+      "the first account wakes after a switch",
+      "A",
+      "say {, say on B, }, pick A, tasks 1, wake 1, say",
+      "P P@B P P",
+    ],
+    [
+      "the person's session wakes behind a switch",
+      "A",
+      "say, round, say {, say on B, wake P, }, say",
+      "P R P P@B P@B P@B",
+    ],
+    ["its background list changes later", "A", "say, round, wake P, tasks P, agent", "P R (P) R"],
+    [
+      "a waiting switch is cancelled",
+      "A",
+      "say, round, say {, say on K, wake R, cancel, }, say",
+      "P R P (R) P",
+    ],
+    [
+      "a later turn moves to another CLI",
+      "A",
+      "say, round, say, wake R, say {, redirect on K",
+      "P R P (R) P X<1,2,3",
+    ],
+    [
+      "a later turn moves back to the first CLI",
+      "K",
+      "say, round, say, wake R, say on A {, redirect on K",
+      "P -P R P (R) -R -P X<1,2,3 P<1,2,3",
+    ],
+    [
+      "afresh on the other account, then a message",
+      "A",
+      "say, round, say, wake R {, say afresh on B, say, }, say",
+      "P R P (R) X@B X@B X@B",
+    ],
+    [
+      "afresh there, then a message that names it",
+      "A",
+      "say, round, say, wake R {, say afresh on B, say on B, }, say",
+      "P R P (R) X@B X@B X@B",
+    ],
+    [
+      "afresh there, then a task's result",
+      "A",
+      "say, round, say, wake R {, say afresh on B, result P, }, say",
+      "P R P (R) X@B X@B X@B",
+    ],
+    [
+      "afresh there, then the result of the round's task",
+      "A",
+      "say, round, say, wake R {, say afresh on B, result R, }, say",
+      "P R P (R) X@B X@B X@B",
+    ],
+    [
+      "afresh there, then another agent",
+      "A",
+      "say, round, say, wake R {, say afresh on B, agent, }, say",
+      "P R P (R) X@B X@B X@B",
+    ],
+    [
+      "afresh on Claude's second account, then a message",
+      "K",
+      "say, round, say, wake R {, say afresh on L, say, }, say",
+      "P -P R P (R) -P X@L X@L X@L",
+    ],
+    [
+      "to another CLI, then the other account",
+      "A",
+      "say, round, say, wake R {, say on K, say on C, }, say",
+      "P R P (R) -X X<1,2,3 X'@C<1,2,3,5 X'@C",
+    ],
+    [
+      "afresh on another CLI, then the other account",
+      "A",
+      "say, round, say, wake R {, say afresh on K, say on C, }, say",
+      "P R P (R) -X X X'@C<5 X'@C",
+    ],
+  ];
+
+  /** Chats in which someone deals with the wake itself or hears of it, so that no twin can tell. */
+  const WAKE_ANSWERS: ReadonlyArray<
+    readonly [title: string, steps: string, told: string, account?: Account]
+  > = [
+    [
+      "the round gets its result after both sessions wake on different accounts",
+      "say, round, say, pick B, wake P, pick A, wake R, result R, agent",
+      "P R P P@B (R) R R",
+    ],
+    [
+      "the round gets its result after both sessions wake with buffered output",
+      "say, round, say, pick B, tasks P, wake P buffered, pick A, tasks R, wake R buffered, result R, agent",
+      "P R P P@B (R) R R",
+    ],
+    [
+      "the round gets its result queued behind its wake",
+      "say, round, say, pick B, tasks P, wake P, pick A, tasks R, wake R {, result R, }, agent",
+      "P R P P@B (R) R R",
+    ],
+    [
+      "the round gets the result of its wake after a queued switch",
+      "say, round, say on B, say {, say on K, }, pick B, tasks R, wake R buffered, result wake",
+      "P@B R@B P@B P@B X<1,2,3,4 -X (R)@B (R)@B",
+      "B",
+    ],
+    [
+      "the round gets the queued result of its wake after a queued switch",
+      "say, round, say on B, say {, say on K, }, pick B, tasks R, wake R buffered {, result wake, }",
+      "P@B R@B P@B P@B X<1,2,3,4 -X (R)@B (R)@B",
+      "B",
+    ],
+    [
+      "a side wake leaves the buffered handoff for the next Claude prompt",
+      "say, round, say, say on A, pick K, wake P buffered, wake R prompt, say, say",
+      "P -P R P -R -P X<1,2,3 P (R) P<4 P",
+      "K",
+    ],
+    [
+      "a named steer joins the wake and reaches the next CLI",
+      "say, round, say, wake R {, join on A, }, say on K",
+      "P R P (R) +R X<1,2,3,4,5",
+    ],
+    [
+      "a named steer joins the wake and the person stays in their session",
+      "say, round, say, wake R {, join on A, }, say",
+      "P R P (R) +R P",
+    ],
+    // A regular wake takes the handoff that the next message would otherwise receive.
+    [
+      "back after it, and the round wakes",
+      "say, round, say, result R, say on K, pick A, wake R, say",
+      "P R P R X<1,2,3,4 -X R<5 R",
+    ],
+    // Returning to a CLI keeps its last root session, including a round.
+    [
+      "returns to the round behind its wake and a task result",
+      "say, round, say on K, pick A, wake R {, result R, say, }",
+      "P R X<1,2 -X R<3 R R",
+    ],
+    // A side turn would leave the fork waiting, and no message can queue while one waits.
+    ["a fork waits to merge back", "say, round, say, merge, wake R {, auto, }", "P R P P<fork +P"],
+    [
+      "the first account wakes, and the second goes on later",
+      "say on B {, say on A, }, pick B, tasks 1, wake 1, say on K, say on A",
+      "P@B P P@B X<1,2,6 -X P<6,7",
+    ],
+    [
+      "both sessions wake, and a task of the round between them",
+      "say, round, say on B, pick A, wake P {, result R, wake R, }, say on K, say on A",
+      "P R P@B P R (R) X<1,2,3,5,6 -X R<9",
+    ],
+    [
+      "the person's session wakes on the way back from another CLI",
+      "say, round, say on K, pick A, wake P {, say, }, say",
+      "P R X<1,2 -X (P) R<3 R",
+    ],
+    [
+      "moves the wake to another CLI",
+      "say, round, say, wake R {, restart on K, say on A",
+      "P R P (R) X<1,2,3 -X R<3,4,5",
+    ],
+    [
+      "sends a queued message into the wake and goes on",
+      "say, round, say, wake R {, say, promote, }, say",
+      "P R P (R) +R P",
+    ],
+    [
+      "presses Enter during the wake and goes to another CLI",
+      "say, round, say, wake R {, steer, }, say on K",
+      "P R P (R) P X<1,2,3,5",
+    ],
+    [
+      "sends a queued message into it",
+      "say, round, say, wake R {, say, promote, }, say on K",
+      "P R P (R) +R X<1,2,3,4,5",
+    ],
+    [
+      "restarts it with another message",
+      "say, round, say, wake R {, restart, say on K",
+      "P R P (R) R X<1,2,3,4,5",
+    ],
+    [
+      "resumes the wake that was stopped",
+      "say, round, say, wake R interrupted, resume, say",
+      "P R P (R) (R) P",
+    ],
+    [
+      "the next account takes over at a limit",
+      "say, round, say, wake R limited, continue on B, say",
+      "P R P (R) P@B P@B",
+    ],
+    // The wake holds open the session of the account that was picked, not the conversation's.
+    [
+      "one Claude account is picked, and the other one hears the person during the wake",
+      "say, round, say, say on A, pick L, wake R {, say on K, }, say",
+      "P@L -P R@L P@L -R -P X<1,2,3 (R)@L -R X'<1,2,3,4 X'",
+      "L",
+    ],
+    [
+      "one Codex account is picked, and the other one hears the person during the wake",
+      "say, round, say, say on K, pick A, wake R {, say on C, }, say",
+      "P R P X<1,2,3 -X (R) X'@C<1,2,3,4 X'@C",
+    ],
+    // Claude then has the agent, and still cannot open the Codex session that woke.
+    [
+      "the agent that woke moves to Claude, and a message for another account restarts the wake",
+      "say, round, say on K, pick M, wake R {, move, restart on K",
+      "P R X<1,2 -X R<3 X<3",
+      "M",
+    ],
+    [
+      "the agent moves to Claude after its wake, and the person goes on with another account",
+      "say, round, pick K, round, pick M, wake R, move, say on K",
+      "P R R' -R' R<4 R'<6",
+      "M",
+    ],
+    [
+      "the agent moves to Claude during its wake, and a message for another account waits",
+      "say, round, pick K, round, pick M, wake R {, move, say on K, }",
+      "P R R' -R' R<4 R'<6",
+      "M",
+    ],
+    [
+      "stops what the person left running",
+      "say, round, say, wake R, tasks P, stop",
+      "P R P (R) !P",
+    ],
+    [
+      "another agent goes where the news before the wake left the conversation",
+      "say, round, tasks P, wake R, agent, say",
+      "P R (R) P P",
+    ],
+    [
+      "stops what the person left running before the wake",
+      "say, round, tasks P, wake R, stop",
+      "P R (R) !P",
+    ],
+    ["stops it from the wake's own turn", "say, round, tasks P, wake R, interrupt", "P R (R) !P"],
+    [
+      "stops it after the round got a task's result",
+      "say, round, say, result R, tasks P, wake R, stop",
+      "P R P R (R) !P",
+    ],
+    [
+      "stops it from that wake's own turn",
+      "say, round, say, result R, tasks P, wake R, interrupt",
+      "P R P R (R) !P",
+    ],
+    [
+      "stops what the person's own wake left running",
+      "say, round, wake P, tasks P, stop",
+      "P R (P) !P",
+    ],
+    [
+      "stops what the round's wake left running",
+      "say, round, say, wake R, tasks R, stop",
+      "P R P (R) !R",
+    ],
+    [
+      "stops what both sessions left running",
+      "say, round, tasks P, wake R, tasks R, stop",
+      "P R (R) !P !R",
+    ],
+    [
+      "stops what the round left running before the person's own wake",
+      "say, round, say, tasks R, wake P, stop",
+      "P R P P !R",
+    ],
+    [
+      "stops it from the person's own wake",
+      "say, round, say, tasks R, wake P, interrupt",
+      "P R P P !R",
+    ],
+    [
+      "stops the person's own wake and what the round left running",
+      "say, round, say, tasks R, wake P {, stop, }, say",
+      "P R P P !R P",
+    ],
+    [
+      "stops the wake and what the person left running",
+      "say, round, tasks P, wake R {, stop, }, say",
+      "P R (R) !P P",
+    ],
+    [
+      "stops what the person left running in Claude before the round's result",
+      "say, round, say, tasks P, result R, wake R buffered, stop",
+      "P -P R P R (R) !P",
+      "K",
+    ],
+  ];
+
+  it.live.each([
+    ["A", "beside the conversation", "say, round, tasks P, wake R {, say", "P"],
+    ["K", "beside the conversation", "say, round, tasks P, wake R {, say", "P"],
+    ["A", "in the conversation", "say, round, say, tasks R, wake P {, say", "R"],
+    ["K", "in the conversation", "say, round, say, tasks R, wake P {, say", "R"],
+    ["A", "after its task", "say, round, say, tasks R, wake P, result wake {, say", "R"],
+    ["K", "after its task", "say, round, say, tasks R, wake P, result wake {, say", "R"],
+  ] as const)(
+    "interrupts a live wake on %s %s and the other session's work without holding the queue",
+    ([account, place, steps, left]) =>
+      Effect.gen(function* () {
+        const record = yield* makeChatRecord;
+        // Claude must already report work when the round starts, before its task list arrives.
+        const claudeWork = yield* Ref.make(true);
+        yield* Effect.gen(function* () {
+          const chat = `interrupt live wake on ${account} ${place}`;
+          const threadId = ThreadId.make(chat);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* openChat(chat, account);
+          yield* playSteps(chat, chatSteps(steps));
+          const { projection, closed } = yield* readChat(chat);
+          const at = projection.runs.length - 2;
+          const wake = projection.runs[at]!;
+          assert.isEmpty(closed);
+          assert.equal(wake.besideConversation === true, place === "beside the conversation");
+          assert.equal(wake.status, "running");
+          assert.equal(projection.runs[at + 1]?.status, "queued");
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make(`${chat}/interrupt`),
+            threadId,
+            runId: wake.id,
+          });
+          const { runs } = yield* waitForIdle(threadId);
+          const { stopped, turns } = yield* readChat(chat);
+          assert.equal(runs[at]?.status, "interrupted");
+          assert.deepEqual(stopped, [left]);
+          assert.equal(runs[at + 1]?.status, "completed");
+          assert.equal(turns[at + 1]?.nativeThreadId, turns[0]!.nativeThreadId);
+        }).pipe(Effect.provide(layerChats({ ...record, claudeWork })));
+      }),
+  );
+
+  const layerChatsAnew = Layer.unwrap(Effect.map(makeChatRecord, (record) => layerChats(record)));
+  it.layer(layerChatsAnew, { excludeTestServices: true })("a session that wakes", (it) => {
+    it.effect.each(WAKE_CHATS)("%s", ([title, account, steps, told]) =>
+      Effect.gen(function* () {
+        yield* openChat(title, account);
+        const played = yield* playSteps(title, chatSteps(steps));
+        const undisturbedTitle = `${title}, undisturbed`;
+        yield* openChat(undisturbedTitle, account);
+        const undisturbed = yield* playSteps(undisturbedTitle, withoutWakes(chatSteps(steps)));
+        assert.equal(tell(played), told);
+        const sent = new Set(undisturbed.map(({ key }) => key));
+        assert.deepEqual(
+          turnsThenEnds(played.filter(({ key }) => sent.has(key))),
+          turnsThenEnds(undisturbed),
+        );
+      }),
+    );
+
+    it.effect.each(WAKE_ANSWERS)("%s", ([title, steps, told, account = "A"]) =>
+      Effect.gen(function* () {
+        yield* openChat(title, account);
+        assert.equal(tell(yield* playSteps(title, chatSteps(steps))), told);
+      }),
+    );
+
+    it.effect.each([
+      ["A", "say, round, say, say on K, pick A, wake R {, steer, restart on B, }, say"],
+      ["A", "say, round, say, say on K, pick A, wake R {, auto, restart on B, }, say"],
+      [
+        "M",
+        "say, round, say, say on K, pick M, tasks R, wake R {, auto, pick K, restart on B, round, move, }, say on K",
+      ],
+      ["A", "say, say on K, pick B, round {, say on A, }, say"],
+    ] as const)("keeps native IDs on their own CLI: %s %s", ([account, steps]) =>
+      Effect.gen(function* () {
+        const chat = `native IDs on ${account}: ${steps}`;
+        yield* openChat(chat, account);
+        for (const step of chatSteps(steps)) {
+          if (step.step === "pick K") {
+            const result = yield* Effect.result(takeStep(chat, step));
+            assert.equal(result._tag, "Failure");
+            if (result._tag === "Failure")
+              assert.instanceOf(
+                result.failure,
+                Orchestrator.OrchestratorProviderSelectionBusyError,
+              );
+          } else yield* takeStep(chat, step);
+        }
+        const { turns } = yield* readChat(chat);
+        for (const turn of turns) {
+          assert.equal(turn.nativeThreadId?.split(":")[0], turn.driver, turn.messageId);
+        }
+        const queued = turns.find((turn) => /:(steer|auto|say on A)$/.test(turn.messageId));
+        assert.isDefined(queued);
+        assert.include(queued!.text, steps.includes("wake") ? "[4:say on K]" : "[2:say on K]");
+      }),
+    );
+
+    it.effect.each(["starting", "running"] as const)(
+      "rejects a late interrupt of a wake while the next turn is %s",
+      (status) =>
+        Effect.gen(function* () {
+          const chat = `late interrupt while ${status}`;
+          const threadId = ThreadId.make(chat);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const sink = yield* EventSink.EventSinkV2;
+          yield* openChat(chat, "A");
+          yield* playSteps(chat, chatSteps(`say, round, say, wake R, say ${status} {`));
+          const { runs } = (yield* readChat(chat)).projection;
+          const wake = runs[3]!;
+          assert.isTrue(wake.besideConversation);
+          assert.equal(runs[4]?.status, status);
+          const before = yield* sink.latestSequence({ threadId });
+          const result = yield* Effect.result(
+            orchestrator.dispatch({
+              type: "run.interrupt",
+              commandId: CommandId.make(`${chat}/interrupt`),
+              threadId,
+              runId: wake.id,
+              holdQueue: true,
+            }),
+          );
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.instanceOf(result.failure, Orchestrator.OrchestratorDispatchError);
+            assert.equal(result.failure.cause, `Run ${wake.id} is not interruptible.`);
+          }
+          assert.equal(yield* sink.latestSequence({ threadId }), before);
+          yield* playSteps(chat, chatSteps("}"));
+        }),
+    );
+
+    it.effect("only releases the OpenCode queue for a missing session, not an outage", () =>
+      Effect.gen(function* () {
+        for (const offline of [true, false]) {
+          const chat = offline ? "OpenCode offline" : "OpenCode missing session";
+          yield* openChat(chat, "O");
+          const played = yield* playSteps(
+            chat,
+            chatSteps(`say, round, say, lose R${offline ? " offline" : ""}, wake R {, auto, }`),
+          );
+          const { runs, turnItems } = (yield* readChat(chat)).projection;
+          assert.isTrue(runs[3]?.besideConversation);
+          assert.equal(runs[3]?.status, "failed");
+          const failure = turnItems.find(
+            (item) => item.type === "error" && item.runId === runs[3]?.id,
+          );
+          assert.equal(
+            failure?.type === "error" && failure.failure.class,
+            offline ? "provider_error" : "validation_error",
+          );
+          assert.equal(runs[4]?.queueHeld === true, offline);
+          assert.equal(runs[4]?.status, offline ? "queued" : "completed");
+          assert.equal(tell(played), offline ? "P R P" : "P R P P");
+        }
+      }),
+    );
+
+    it.effect.each(["prompt failed", "buffered failed", "prompt refused", "buffered refused"])(
+      "holds the queue after a Claude wake that ends in an outage: %s",
+      (outage) =>
+        Effect.gen(function* () {
+          const chat = `a Claude wake ${outage}`;
+          yield* openChat(chat, "K");
+          yield* playSteps(chat, chatSteps(`say, round, tasks P, wake R ${outage} {, steer, }`));
+          const { runs, turnItems } = (yield* readChat(chat)).projection;
+          const [wake, message] = runs.slice(-2);
+          assert.isTrue(wake?.besideConversation);
+          assert.equal(wake?.status, "failed");
+          const failure = turnItems.find(
+            (item) => item.type === "error" && item.runId === wake?.id,
+          );
+          assert.equal(failure?.type === "error" && failure.failure.class, "provider_error");
+          assert.deepEqual([message?.status, message?.queueHeld], ["queued", true]);
+        }),
+    );
+
+    it.effect("ends a wake whose conversation its CLI lost, and nothing else", () =>
+      Effect.gen(function* () {
+        const chat = "a lost conversation";
+        const { nativeThreads } = yield* ChatRecord;
+        yield* openChat(chat, "A");
+        const steps = chatSteps("say, say afresh, round, say, lose R, wake R {, auto, }");
+        const played = yield* playSteps(chat, steps.slice(0, 5));
+        const opened = yield* Ref.get(nativeThreads);
+        assert.equal(tell([...played, ...(yield* playSteps(chat, steps.slice(5)))]), "P X R X X");
+        assert.equal(yield* Ref.get(nativeThreads), opened);
+        const { runs, turnItems } = (yield* readChat(chat)).projection;
+        assert.equal(runs[4]?.status, "failed");
+        const failure = turnItems.find(
+          (item) => item.type === "error" && item.runId === runs[4]?.id,
+        );
+        assert.equal(failure?.type === "error" && failure.failure.class, "validation_error");
+      }),
+    );
+
+    it.effect("holds the queue when the wake's account needs a login, as after any turn", () =>
+      Effect.gen(function* () {
+        const chat = "a login";
+        yield* openChat(chat, "A");
+        const steps = chatSteps("say, round, say, lose R login, wake R {, say, say, }, say");
+        assert.equal(tell(yield* playSteps(chat, steps.slice(0, 8))), "P R P");
+        const { runs, turnItems } = (yield* readChat(chat)).projection;
+        assert.deepEqual(
+          runs.slice(3).map((run) => [run.status, run.queueHeld === true]),
+          [
+            ["failed", false],
+            ["queued", true],
+            ["queued", true],
+          ],
+        );
+        const failure = turnItems.find((item) => item.type === "error");
+        assert.equal(failure?.type === "error" && failure.failure.class, "provider_error");
+        assert.equal(tell(yield* playSteps(chat, steps.slice(8))), "P P P");
+      }),
+    );
+
+    it.effect("forks the conversation through its last turn, without the wakes beside it", () =>
+      Effect.gen(function* () {
+        const chat = "a fork after the wakes";
+        const { turns } = yield* ChatRecord;
+        yield* openChat(chat, "A");
+        const steps = chatSteps("say, round, say, wake R, say, wake R, merge");
+        yield* playSteps(chat, steps);
+        const fork = (yield* Ref.get(turns)).find(({ threadId }) => threadId === `${chat}/fork`);
+        const handed = steps.filter(({ key }) => fork?.text.includes(`[${key}]`));
+        assert.equal(handed.map(({ key }) => key[0]).join(" "), "1 2 3 5");
+      }),
+    );
+
+    it.effect("tells the active session and the last turn alike in every projection", () =>
+      Effect.gen(function* () {
+        const chat = "a chat in every projection";
+        yield* openChat(chat, "A");
+        yield* playSteps(
+          chat,
+          chatSteps("say, round, say {, wake R, }, tasks R, wake R {, tasks R, }, say"),
+        );
+        const { turns, names } = yield* readChat(chat);
+        const eventSink = yield* EventSink.EventSinkV2;
+        const lastSequence = yield* eventSink.latestSequence({ threadId: ThreadId.make(chat) });
+        const events = yield* eventSink.stream({ threadId: ThreadId.make(chat) }).pipe(
+          Stream.takeUntil(({ sequence }) => sequence === lastSequence),
+          Stream.runCollect,
+        );
+        const told = yield* Effect.gen(function* () {
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          const active: Array<string | undefined> = [];
+          let memory: OrchestrationV2ThreadProjection | null = null;
+          let client: OrchestrationV2ThreadProjection | null = null;
+          for (const { event } of events) {
+            yield* store.apply(event);
+            if (event.type === "thread.created") {
+              memory = ProjectionStore.emptyProjection(event);
+              client = memory;
+            } else if (memory !== null && client !== null) {
+              memory = ProjectionStore.applyToProjection(memory, event);
+              client = applyOrchestrationV2ProjectionEvent(client, event);
+            }
+            const { activeProviderThreadId } = yield* store.getThread(event.threadId);
+            assert.equal(memory?.thread.activeProviderThreadId, activeProviderThreadId);
+            assert.equal(client?.thread.activeProviderThreadId, activeProviderThreadId);
+            const latest = yield* store.getThreadRecords(event.threadId, ["runs"], {
+              runStatuses: [],
+              includeLatestRun: true,
+            });
+            assert.equal(latest.runs[0]?.id, withoutEndedSideWakes(memory!.runs).at(-1)?.id);
+            const turn = turns.find((run) => run.providerThreadId === activeProviderThreadId);
+            const name = names.get(turn?.nativeThreadId);
+            if (name !== active.at(-1)) active.push(name);
+          }
+          return active.filter((name) => name !== undefined).join(" ");
+        }).pipe(
+          // A store of its own: the chat's own layer is not reused.
+          Effect.provide(
+            ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+            { local: true },
+          ),
+        );
+        // Each wake names its own session first, and its commit ends in the conversation's.
+        assert.equal(told, "P R P R P R P");
+      }),
+    );
+  });
+
+  it.live.each([
+    ["a woken round", "say, round, say, wake R {", "P R P (R) -P (R) P"],
+    [
+      "what the person waits for, not the round that woke since",
+      "say, round, say, tasks P awaited, wake R",
+      "P R P (R) -P P P",
+    ],
+    [
+      "what a woken round waits for",
+      "say, round, say, wake R, tasks R awaited",
+      "P R P (R) -P (R) P",
+    ],
+  ] as const)("continues %s after a restart", ([title, steps, told]) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const snapshot = path.join(directory, "restarted.sqlite");
+      const record = yield* makeChatRecord;
+      const chat = `a restart: ${title}`;
+      const before = yield* Effect.gen(function* () {
+        yield* openChat(chat, "A");
+        const played = yield* playSteps(chat, chatSteps(steps));
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`VACUUM INTO ${snapshot}`;
+        return { played, ...(yield* readChat(chat)) };
+      }).pipe(Effect.provide(Layer.merge(layerChats(record), SqlitePersistence.layerMemory)));
+      // The turn that was held ended with its process.
+      record.scripts.clear();
+      const after = yield* Effect.gen(function* () {
+        yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+        yield* waitForIdle(ThreadId.make(chat));
+        const continued = yield* tellChat(chat, before);
+        return [...continued, ...(yield* playSteps(chat, [{ key: "last:say", step: "say" }]))];
+      }).pipe(
+        Effect.provide(
+          layerChats(record, {
+            databaseLayer: SqlitePersistence.layerFromPath(snapshot).pipe(
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+            recoverOnStartup: true,
+            continueThreadsAfterServerUpdate: true,
+          }),
+        ),
+      );
+      assert.equal(tell([...before.played, ...after]), told);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("keeps the user's conversation after a scheduled fresh run in the same thread", () =>

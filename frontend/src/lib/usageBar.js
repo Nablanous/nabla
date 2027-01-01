@@ -281,61 +281,102 @@ export function severityOf(w) {
 
 /* ── 행 상태와 행 조립 ────────────────────────────────────────── */
 
-/** 계정이 막혔을 때의 이름 셋(D483) - 사이드바 줄(`rowState`) · Usage 카드 · Settings 계정 줄이 **같은 낱말**을 쓴다(아래 `accountProblem`). */
+/** 계정이 막혔을 때의 이름(D483) - 사이드바 줄(`rowState`) · Usage 카드 · Providers · Agent Hub 가 **같은 낱말**을 쓴다(아래 `accountProblem`). */
 export const PROBLEM_LABEL = {
   'not-connected': 'Not connected',
   'login-expired': 'Login expired',
+  'plan-inactive': 'Plan inactive',
+  refused: 'Access refused',
+  'limit-reached': 'Limit reached',
   unavailable: 'Usage unavailable',
 }
 
-// 로그인 만료가 아닌 실패의 구체 사유 - 이름은 `Usage unavailable` 이고 이 글은 보조 설명이다
+/** 쉬던 계정(`failure_kind: 'idle-token'`)의 까닭 - 로그인은 그대로이고 CLI 가 다음에 돌 때 토큰을 새로 받는다. 막힘이 아니다. */
+export const IDLE_HINT = 'Updates the next time this account runs'
+
+/** 회사별 결제 설정 주소 표 — 아는 주소가 있는 회사만 `Open billing` 단추를 단다. */
+export const BILLING_URL = Object.freeze({
+  claude: 'https://claude.ai/settings/billing',
+})
+
+/** 벤더의 결제 설정 주소, 없으면 null. */
+export const billingUrl = (vendor) => (typeof vendor === 'string' && Object.hasOwn(BILLING_URL, vendor) ? BILLING_URL[vendor] : null)
+
+// 로그인 만료 · 계정 막힘이 아닌 실패의 구체 사유 - 이름은 `Usage unavailable` 이고 이 글은 보조 설명이다
 const FAILURE_REASON = {
   network: 'Network error',
   server: 'Server error',
   parse: 'Unreadable response',
 }
 
-/** 조회 실패 하나의 **이름과 사유** - 실패의 분류는 이 한 곳이다(사이드바 `rowState` · 계정 막힘 `accountProblem` · `failureLabel` 이 같이 쓴다).
- *  `{ kind: 'login-expired' | 'unavailable', reason }` 또는 null(실패가 아니다). 로그인 만료(401 · 403)는 사유가 없고, 그 밖의 실패는 `Usage unavailable` 이며
- *  구체 사유(`Network error` · `Next check in 12m` · `Lookup failed` …)는 `reason` 으로 따로 둔다. 우선순위: 429 → 실패 종류 → 상태.
- *  429 는 사용량을 묻는 호출이 잦다는 답이지 한도를 다 썼다는 말이 아니다 - 그래서 `Rate limited` 라고 하지 않고 언제 다시 묻는지를 말한다. 그때를 알면 `waits` 다. */
-function failureOf(p, now) {
+function closedOf(p) {
+  const c = p && p.closed
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return null
+  if (c.why !== 'limit' && c.why !== 'refused') return null
+  return {
+    why: c.why,
+    until: typeof c.until === 'string' && c.until ? c.until : null,
+    because: c.because === 'plan' ? 'plan' : null,
+  }
+}
+
+function resetReason(iso, now) {
+  const at = parseIsoMs(iso)
+  if (at === null || at <= now) return null
+  return at - now < MINUTE_MS ? 'Resets soon' : `Resets in ${formatResetDuration(at - now)}`
+}
+
+/** 조회 실패 · 엔진 닫힘 하나의 **이름과 사유** - 분류는 이 한 곳이다(사이드바 `rowState` · 계정 막힘 `accountProblem` · `failureLabel` 이 같이 쓴다).
+ *  우선순위: 분명한 조회 까닭(plan-inactive · 401) → 엔진의 거절 닫힘(`closed.why === 'refused'`, ok 가 아닐 때) → 모르는 403(`refused`) →
+ *  창이 없을 때의 엔진 한도 닫힘(`closed.why === 'limit'`) → 잠깐의 조회 실패(429 · 네트워크 · 서버 · 파싱 · 일반 error). */
+function failureOf(p, now, { hasWindows = false } = {}) {
   const kind = p.failure_kind
+  const closed = closedOf(p)
+  if (kind === 'plan-inactive') return { kind: 'plan-inactive', reason: null }
+  if (kind === 'stale-token' || p.status === 'auth_expired') return { kind: 'login-expired', reason: null }
+  if (p.status !== 'ok' && closed && closed.why === 'refused') {
+    return { kind: closed.because === 'plan' ? 'plan-inactive' : 'refused', reason: null }
+  }
+  if (kind === 'refused') return { kind: 'refused', reason: null }
+  if (!hasWindows && closed && closed.why === 'limit') {
+    return { kind: 'limit-reached', reason: resetReason(closed.until, now) }
+  }
   if (kind === 'rate-limited') {
     const at = parseIsoMs(p.retry_at)
     return at !== null && at > now ? { kind: 'unavailable', reason: at - now < MINUTE_MS ? 'Next check soon' : `Next check in ${formatResetDuration(at - now)}`, waits: true }
       : { kind: 'unavailable', reason: 'Checked too often' }
   }
-  if (kind === 'stale-token') return { kind: 'login-expired', reason: null }
   if (FAILURE_REASON[kind]) return { kind: 'unavailable', reason: FAILURE_REASON[kind] }
-  if (p.status === 'auth_expired') return { kind: 'login-expired', reason: null }
   if (p.status === 'error') return { kind: 'unavailable', reason: 'Lookup failed' }
   return null
 }
 
-/** 실패의 한 마디. 실패가 아니면 null. 로그인 만료면 `Login expired`, 그 밖에는 구체 사유다(`retry_at` 이 미래면 `Next check in 12m`). */
+/** 실패의 한 마디. 실패가 아니면 null. `PROBLEM_LABEL` 과 같은 낱말을 쓰고, `unavailable` 은 구체 사유다(`retry_at` 이 미래면 `Next check in 12m`). */
 export function failureLabel(provider, now = Date.now()) {
-  const failure = failureOf(provider || {}, now)
-  return failure ? (failure.kind === 'login-expired' ? PROBLEM_LABEL['login-expired'] : failure.reason) : null
+  const p = provider || {}
+  const failure = failureOf(p, now, { hasWindows: liveWindows(p, now).length > 0 })
+  if (!failure) return null
+  return failure.kind === 'unavailable' ? failure.reason : PROBLEM_LABEL[failure.kind]
 }
 
 /** 프로바이더 하나의 행 상태 — `{ kind, label, note, reason, age }`.
  *  kind: `usage`(창이 있다 - 지금 값이거나 `last_ok`) · `sign-in` · `error` · `waiting`(다시 묻는 때를 안다 - 사람이 고칠 것이 없다) · `unavailable` · `empty`.
- *  `label` 은 실패 · 빈 사유의 **이름**이다 - 실패면 막힘의 셋(`Login expired` · `Usage unavailable` · `Not connected`, `accountProblem` 과 같은 낱말) 중 하나.
- *  `reason` 은 `Usage unavailable` 의 구체 사유(`Network error` · `Server error` · `Next check in 12m` …)로 보조 설명이다. `note` 는 `last_ok` 로 보일 때의 "얼마 전 값" 이고 `age` 는 그 나이만이다(`12m ago`, 모르면 없다). */
+ *  `label` 은 실패 · 빈 사유의 **이름**이다 - 실패면 `PROBLEM_LABEL` 중 하나다.
+ *  `reason` 은 `Usage unavailable` 의 구체 사유(`Network error` · `Server error` · `Next check in 12m` …) 또는 `Limit reached` 의 리셋 시각(`Resets in …`)이다. */
 export function rowState(provider, { hasWindows = false, fromLastOk = false, lastOkAgeS = null, now = Date.now() } = {}) {
   const p = provider || {}
   if (hasWindows && !fromLastOk) return { kind: 'usage', label: null, note: null, reason: null }
   if (hasWindows) {
     const age = formatAge(lastOkAgeS)
-    const failure = failureOf(p, now)
+    const failure = failureOf(p, now, { hasWindows: true })
     return { kind: 'usage', label: failure ? PROBLEM_LABEL[failure.kind] : null, reason: failure ? failure.reason : null,
              note: age ? `Showing data from ${age} ago` : 'Showing earlier data', ...(age ? { age: `${age} ago` } : {}) }
   }
   if (p.status === 'no_auth' || p.failure_kind === 'missing-credentials') return { kind: 'sign-in', label: PROBLEM_LABEL['not-connected'], note: null, reason: null }
-  const failure = failureOf(p, now)
+  const failure = failureOf(p, now, { hasWindows: false })
   if (failure) return { kind: failure.waits ? 'waiting' : 'error', label: PROBLEM_LABEL[failure.kind], note: null, reason: failure.reason }
   if (p.status === 'unavailable') return { kind: 'unavailable', label: PROBLEM_LABEL.unavailable, note: null, reason: null }
+  if (p.status === 'unknown') return { kind: 'empty', label: 'Quota unknown', note: null, reason: null }
   if (p.status === 'ok') return { kind: 'empty', label: 'No account quota', note: null, reason: null }
   return { kind: 'empty', label: 'No usage data yet', note: null, reason: null }
 }
@@ -344,29 +385,40 @@ export function rowState(provider, { hasWindows = false, fromLastOk = false, las
 const PROBLEM_FIXES = {
   'not-connected': ['login', 'change-folder'],
   'login-expired': ['login', 'change-folder'],
+  'plan-inactive': ['billing', 'retry'],
+  refused: ['billing', 'login', 'change-folder', 'retry'],
+  'limit-reached': [],
   unavailable: ['retry'],
 }
-const PROBLEM_HINT = {
+export const PROBLEM_HINT = {
   'not-connected': 'No saved sign-in was found in this account folder',
   'login-expired': 'The saved login was rejected. Log in again, or point this account at the folder you are signed in with',
+  'plan-inactive': 'The plan may have ended, or a payment is past due. Signing in again does not change this',
+  refused: 'The provider turned this account away. Check its plan, or sign in again',
+  'limit-reached': 'This account reached its usage limit',
   unavailable: 'The usage lookup failed. Try again in a moment',
 }
 
 /** 계정 하나가 지금 막혔는가 - `{ kind, label, reason, hint, fixes }` 또는 null(막히지 않았다).
- *  kind: `not-connected`(자격이 없다 - 계정 폴더가 없거나 자격 파일이 없다) · `login-expired`(사용량 조회가 401 · 403) ·
- *  `unavailable`(그 밖의 조회 실패). `fixes` 는 풀 수 있는 길의 이름(`login` · `change-folder` · `retry`)이고 - 다시 묻는 때를 알면 비어 있다(서버가 그때까지
- *  묻지 않아 `retry` 를 눌러도 아무 일이 없다) - `reason` 은
- *  `unavailable` 의 구체 사유(`Network error` · `Next check in 12m` …)다. 창이 있는 값(`ok`)이나 아직 읽지 못한 값(`no_data`)은 막힘이 아니다.
  *  `rowState` 와 같은 낱말(`PROBLEM_LABEL`)을 쓴다 - 창이 `last_ok` 로 보이는 동안에도 막힘은 막힘이다. */
 export function accountProblem(account, { now = Date.now() } = {}) {
   const a = account && typeof account === 'object' && !Array.isArray(account) ? account : null
-  if (!a || a.status === 'ok') return null
+  if (!a) return null
+  const hasLive = liveWindows(a, now).length > 0
+  if (a.status === 'ok') {
+    const closed = closedOf(a)
+    if (!hasLive && closed && closed.why === 'limit') {
+      return { kind: 'limit-reached', label: PROBLEM_LABEL['limit-reached'], reason: resetReason(closed.until, now),
+        hint: PROBLEM_HINT['limit-reached'], fixes: [] }
+    }
+    return null
+  }
   let kind = null
   let reason = null
   let waits = false
   if (a.status === 'no_auth' || a.failure_kind === 'missing-credentials') kind = 'not-connected'
   else {
-    const failure = failureOf(a, now)          // 실패의 분류는 사이드바(`rowState`)와 같은 한 곳이다
+    const failure = failureOf(a, now, { hasWindows: hasLive })          // 실패의 분류는 사이드바(`rowState`)와 같은 한 곳이다
     if (failure) ({ kind, reason, waits = false } = failure)
     else if (a.status === 'unavailable') kind = 'unavailable'
   }
@@ -388,7 +440,7 @@ export function vendorName(id) {
   return typeof id === 'string' && id ? id.charAt(0).toUpperCase() + id.slice(1) : 'Unknown'
 }
 
-function rowFor(id, provider, now, fetchedAt, vendor = id) {
+export function rowFor(id, provider, now = Date.now(), fetchedAt = null, vendor = id) {
   const p = provider && typeof provider === 'object' ? provider : {}
   const current = liveWindows(p, now)
   const earlier = current.length ? [] : lastOkWindows(p, now)
@@ -408,7 +460,7 @@ function rowFor(id, provider, now, fetchedAt, vendor = id) {
   const measured = (list) => list.filter((w) => isMeasure(w.percent))
   const readNow = measured(windowsOf(p))
   const readOk = p.last_ok && typeof p.last_ok === 'object' ? measured(windowsOf({ windows: p.last_ok.windows })) : []
-  const expired = !windows.length && (readNow.length > 0 || readOk.length > 0)
+  const expired = !windows.length && !closedOf(p) && (readNow.length > 0 || readOk.length > 0)
   const okRead = readNow.length ? null : parseIsoMs(p.last_ok && p.last_ok.as_of)
   const readAgeS = okRead !== null ? Math.max(0, (now - okRead) / 1000) : ageSeconds
   const name = vendorName(vendor)

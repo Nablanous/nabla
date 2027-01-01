@@ -672,8 +672,8 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
     # 분할 전 main.py 의 순서 그대로이고 `route_order.golden.json` 이 잠근다. 계열을 옮기면 골든을 의도적으로 갱신한다.
     for router in (
         structures_api.router,                          # 구조(저장한 팀)·번들
+        roster_api.router,                              # 로스터 상태·프로브(M1, D108 · 묶음 상태 D927) — `/registry/roster/statuses` 가 `{agent_id}` 앞
         registry_api.router,                            # 모델(D62)·로스터(D94)·하네스(D96)
-        roster_api.router,                              # 로스터 상태·프로브(M1, D108) — `{agent_id}` 뒤에 한 세그먼트가 더 붙는다
         providers_api.router,                           # 프로바이더 프리셋·모델 목록 프록시(S13) — 키는 응답에 없다
         # 설계 어시스턴트의 라우터(D115) - 이음매(D647)가 공급자의 것을 낸다. 공급자가 없는 설치(공개판)는 빈 목록 경로 하나다
         *design_assistant.current().routers(),
@@ -897,12 +897,13 @@ def create_app(*, remote_oauth: bool = False) -> FastAPI:
 
     # 본인의 다른 컴퓨터 - 이 앱의 화면이 그 컴퓨터에 부탁하는 길(`/api/computers/*`, D883)과, 그 컴퓨터가 이 앱에 부탁하는 길(`/api/provider-accounts` · `/api/provider-sign-ins*`,
     # 대화에 선 카드 `/api/new-agents*` · `/api/chat-cards/*` D886)
-    from backend import away_agents, away_cards, away_runs, away_sign_ins, computers_api
+    from backend import away_agents, away_cards, away_lists, away_runs, away_sign_ins, computers_api
 
     app.include_router(computers_api.router, prefix="/api")
     app.include_router(away_sign_ins.router, prefix="/api")
     app.include_router(away_agents.router, prefix="/api")
     app.include_router(away_cards.router, prefix="/api")
+    app.include_router(away_lists.router, prefix="/api")
     app.include_router(away_runs.make_router(manager), prefix="/api")
 
     # 단일 출처 런타임 역프록시(D685 M2) - `/api/runtime` · `/api/runtime/{path}` HTTP+WS. 맨 끝이라 기존 순서는 그대로다

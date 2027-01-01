@@ -29,6 +29,7 @@ ALLOWED = {
     ("backend/assignment.py", "o3-"): "위와 같다",
     ("backend/assignment.py", "o4-"): "위와 같다",
     ("backend/assignment.py", "claude-opus-4-6"): "테스트 픽스처 기본값(`_make_profile`)을 알아보는 호환 분기 — 모델 목록이 아니다",
+    ("backend/decision_providers.py", "gpt-6-luna"): "Decision 비용 문은 주소, 모델, 문맥 크기와 입력 백만 토큰당 단가 상한을 함께 고정한다(D921)",
     ("backend/storage.py", "claude-fable-5-1"): "Chat 기본 선택 `chat_defaults.submodel` — 목록이 아니라 정책 값 하나이고 읽는 코드도 없다. 오케스트레이션 PRD §4.5 가 "
                                                 "이 값과 추적 `registry/settings.json` 을 함께 고치기로 한 자리(OR0a)라 이 PR 이 조용히 바꾸지 않는다",
 }

@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 import time
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -593,7 +594,7 @@ def put_agent(agent_id: Any, body: Any, *, now: datetime, create_only: bool = Fa
     return doc
 
 
-def remove_agent(agent_id: Any) -> dict[str, Any]:
+def remove_agent(agent_id: Any, *, expected_connection: Optional[str] = None) -> dict[str, Any]:
     """Personal agent 지우기(`DELETE /api/personal-agents/{id}`, `nabla personal remove`, D634) — 등록(에이전트 문서)을 지우고 그 연결을 철회한다.
 
     받은 보고 · 그 보고에서 나온 Task · 메모는 지우지 않는다 — Inbox 는 에이전트 문서가 없어도 이름을 id 로 폴백해 그대로 보이고, 위임은 철회된 연결이라
@@ -615,6 +616,8 @@ def remove_agent(agent_id: Any) -> dict[str, Any]:
             raise Conflict("The saved personal agent file is unreadable — fix or remove it first")
         raise NotFound("Personal agent not found")
     conn_id = doc.get("connection")
+    if expected_connection is not None and conn_id != expected_connection:
+        raise Conflict("This personal agent changed while it was being removed. Try again")
     if conn_id in FIXED_CLOUD_CONNECTIONS:
         # 고정 클라우드 서비스의 연결 - 철회하면 그 id 를 영영 못 써서 Agent Hub 의 그 카드가 다시는 이어지지 않는다(D634). 끊기는 열쇠 거두기다
         raise Conflict("Grok Bot, dots, Muse and Claude Duet stay in Agent Hub and can't be removed. Disconnect the key instead")
@@ -773,12 +776,35 @@ def get_report(report_id: Any) -> Optional[dict[str, Any]]:
     return _read_obj(report_path(report_id))
 
 
-#: (보고 폴더, 달 → (지난번에 읽은 파일들, 그 파일들을 하나씩 잰 때)). 사이드바가 몇 초마다 안 읽은 보고를 세므로 바뀌지 않은 파일은 다시 열지 않는다(D827)
-_kept: tuple[str, dict[str, tuple[dict[str, Any], float]]] = ("", {})
+#: (보고 폴더, 달 → (그대로면 다시 열지 않을 파일, 하나씩 잰 때, 읽기 실패 때만 쓸 파일)). 사이드바가 몇 초마다 안 읽은 보고를 세므로 바뀌지 않은 파일은 다시 열지 않는다(D827)
+_Files = dict[str, task_files._File]
+_kept: tuple[str, dict[str, tuple[_Files, float, _Files]]] = ("", {})
 
 
 def _listed(stem: str, doc: dict[str, Any]) -> Optional[dict[str, Any]]:
     return doc if doc.get("id") == stem else None
+
+
+def _retry_report(month: Path, stem: str, deadline: float, previous: Optional[task_files._File]) -> Optional[task_files._File]:
+    """Windows 에서 읽음 표시로 파일을 바꿔 넣는 동안 열지 못할 수 있다. 마감 뒤에도 삭제 여부는 확인한다."""
+    path = safepath.child(month, stem, ".json")
+    if path is None:
+        return None
+    for delay in (0.005, 0.02, 0.05):
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(delay, remaining))
+        try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            return task_files._File(task_files._stamp(info), task_files._read(str(path)))
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if time.monotonic() >= deadline:
+                break
+    return previous
 
 
 def iter_reports(*, agent: Optional[str] = None) -> Iterator[dict[str, Any]]:
@@ -788,16 +814,27 @@ def iter_reports(*, agent: Optional[str] = None) -> Iterator[dict[str, Any]]:
     if _kept[0] != where:
         _kept = (where, {})
     months = _kept[1]
+    deadline = time.monotonic() + 1.0
     for month in _month_dirs():
         clock = time.monotonic()
-        known, measured = months.get(month.name, ({}, float("-inf")))
+        known, measured, recent = months.get(month.name, ({}, float("-inf"), {}))
         listed = clock - measured < task_files.MEASURE_SECONDS
         try:
-            found, _unreadable, keep = task_files.scan(month, "rpt_", known, room, listed=listed)
+            found, unreadable, keep = task_files.scan(month, "rpt_", known, room, listed=listed)
         except OSError:
             continue
-        months[month.name] = (keep, measured if listed else clock)
+        for stem in unreadable:
+            file = _retry_report(month, stem, deadline, known.get(stem) or recent.get(stem))
+            if file is not None:
+                found[stem] = file
+        # 막 고친 파일과 다시 읽은 파일은 다음 훑기에서 반드시 연다. 지난 글도 같은 용량 안에서만 둔다.
         room -= sum(len(file.raw) for file in keep.values())
+        fallback = {}
+        for stem, file in found.items():
+            if stem not in keep and len(file.raw) <= room:
+                fallback[stem] = file
+                room -= len(file.raw)
+        months[month.name] = (keep, measured if listed else clock, fallback)
         for stem in sorted(found, reverse=True):
             doc = found[stem].made(_listed, stem)
             if doc is None or (agent is not None and doc.get("personal_agent") != agent):
@@ -1809,7 +1846,8 @@ def overdue_duties(*, now: datetime, zone: Optional[tzinfo] = None) -> list[dict
 # `registered` 는 그 연결에 에이전트 문서가 묶였는가다(D634 - 묶이지 않은 연결은 담당 업무도 보고도 서지 않아 화면이 연결됐다고 말하지 않는다), `runtime_agent` 는
 # 그 에이전트를 돌리는 로스터 id(선택 칸, 없거나 꼴이 틀리면 null)다 - 화면의 상세가 `Runs on` 으로 그 에이전트를 가리킨다.
 OVERVIEW_STATUSES = ("active", "reporting_off", "revoked")      # 화면에 보이는 순서이기도 하다 — 켜진 것이 먼저, 철회된 것이 마지막
-OVERVIEW_FIELDS = ("id", "name", "service", "connection", "status", "max_permission", "last_report_at", "last_contact_at", "registered", "runtime_agent")
+OVERVIEW_FIELDS = ("id", "name", "service", "connection", "status", "max_permission", "last_report_at", "last_contact_at",
+                   "last_check_at", "checks_every_seconds", "registered", "runtime_agent")
 
 
 def last_report_stamps(agent_ids: set[str]) -> dict[str, str]:
@@ -1874,7 +1912,9 @@ def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
     conns = [c for c in tasks.list_connections() if c.get("kind") == "personal" and (connection is None or c.get("id") == connection)
              and not (c.get("revoked_at") and c.get("id") not in bound)]
     last = last_report_stamps({a["id"] for a in (bound.get(c["id"]) for c in conns) if a})
-    contacts = connection_contact.last_contacts([c["id"] for c in conns if isinstance(c.get("id"), str)])
+    conn_ids = [c["id"] for c in conns if isinstance(c.get("id"), str)]
+    contacts = connection_contact.last_contacts(conn_ids)
+    checks = connection_contact.check_stats(conn_ids)
     rows = []
     for conn in conns:
         agent = bound.get(conn["id"])
@@ -1885,6 +1925,7 @@ def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
         allow = conn.get("allow")
         cap = allow.get("max_permission") if isinstance(allow, dict) else None
         last_report = last.get(agent["id"]) if agent else None
+        check_row = checks.get(conn["id"]) or {}
         rows.append({
             "id": agent["id"] if agent else conn["id"],
             "name": name.strip()[:AGENT_NAME_CHARS] if isinstance(name, str) and name.strip() else conn["id"],
@@ -1894,6 +1935,8 @@ def agent_overview(*, connection: Optional[str] = None) -> list[dict[str, Any]]:
             "max_permission": cap if cap in tasks.PERMISSIONS else None,
             "last_report_at": last_report,
             "last_contact_at": connection_contact.latest_stamp(contacts.get(conn["id"]), last_report),
+            "last_check_at": check_row.get("last_check_at"),
+            "checks_every_seconds": check_row.get("checks_every_seconds"),
             "registered": agent is not None,
             "runtime_agent": _runtime_of(agent),
         })

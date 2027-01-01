@@ -60,6 +60,7 @@ catalog:
   rehype-raw: 7.0.0
   rehype-sanitize: 6.0.0
   remark-breaks: 4.0.0
+  remark-cjk-friendly: 2.3.5
   remark-gfm: 4.0.1
   remark-parse: 11.0.0
   remark-rehype: 11.1.2
@@ -131,6 +132,9 @@ overrides:
   # zod 3 has a high advisory (GHSA-mrhx-c7xc-m3w5) fixed only in 4.6.6. @vercel/config only
   # builds a z.object of z.string().regex() and calls parse, which zod 4 keeps unchanged.
   "@vercel/config>zod": 4.6.7
+  # glob 14 has ignore-bypass advisories (GHSA-ph72-6qx5-m2gq, GHSA-w4g8-mp59-hhc3) fixed in 15.0.14+.
+  # @electron/asar only calls async glob() and does not use the globStream API removed in glob 15.
+  "@electron/asar>glob": 15.0.17
 
 packageExtensions:
   # Our patch makes @effect/vitest import vite-plus/test. A catalog: spec here

@@ -1,4 +1,10 @@
-import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@nabla-engine/contracts";
+import type {
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderInteractionMode,
+  RuntimeMode,
+  ThreadId,
+} from "@nabla-engine/contracts";
 import type * as Effect from "effect/Effect";
 
 /**
@@ -14,6 +20,11 @@ export const parseMcpToolExposureMode = (
 ): McpToolExposureMode | undefined =>
   value === "deferred" || value === "deferred-awaited" ? value : undefined;
 
+export interface McpListingAccess {
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+}
+
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -21,6 +32,12 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  /** Nabla: names on the last tools/list for this credential. No listing grants no file reads. */
+  readonly listedTools?: () => ReadonlySet<string> | undefined;
+  readonly syncToolListing?: (
+    access: McpListingAccess,
+    newProcess?: boolean,
+  ) => Effect.Effect<void>;
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;

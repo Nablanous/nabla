@@ -1,6 +1,6 @@
 import { type ProviderDriverKind, type ProviderInstanceId } from "@nabla-engine/contracts";
 import { isRawLabsOrLegacyKey, sanitizeLocalModelDisplayName } from "@nabla-engine/shared/model";
-import { useGT } from "gt-react";
+import { useGT } from "../../nabla/lazyGt";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
 import { getDisplayModelName } from "./providerIconUtils";

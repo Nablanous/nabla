@@ -28,6 +28,11 @@ from backend import atomic_io, filelock, storage
 SCHEMA = 1
 WRITE_INTERVAL = timedelta(seconds=60)
 MAX_ENTRIES = 512
+MAX_CHECKS = 3
+# 정기 확인을 세우라는 안내를 다시 내는 사이 - 하루 한 번, 세 번까지 내고 한 달을 쉰다. 제 일정을 돌릴 수 없는 앱이 대화마다 같은 말을 하지 않게 한다
+OFFER_AGAIN = timedelta(hours=20)
+OFFER_TIMES = 3
+OFFER_REST = timedelta(days=30)
 AUDIT_DAYS_LIMIT = 30
 _CACHE_CAP = 1024
 
@@ -116,20 +121,49 @@ def _read_json_obj(path: Path) -> Optional[dict[str, Any]]:
     return loaded if isinstance(loaded, dict) else None
 
 
-def _read_contact_store(path: Path) -> dict[str, str]:
+def _read_store_doc(path: Path) -> tuple[dict[str, str], dict[str, list[str]], dict[str, dict[str, Any]]]:
+    """연락 시각, 정기 확인, 안내한 기록을 함께 읽는다. 뒤의 두 칸이 없는 옛 파일도 그대로 읽힌다."""
     doc = _read_json_obj(path)
     if doc is None or doc.get("schema") != SCHEMA:
-        return {}
-    raw = doc.get("contacts")
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for cid, ts in raw.items():
-        if isinstance(cid, str) and _CONN_ID_RE.fullmatch(cid):
-            moment = parse_stamp(ts)
-            if moment is not None:
-                out[cid] = stamp(moment)
-    return out
+        return {}, {}, {}
+    contacts: dict[str, str] = {}
+    raw_contacts = doc.get("contacts")
+    if isinstance(raw_contacts, dict):
+        for cid, ts in raw_contacts.items():
+            if isinstance(cid, str) and _CONN_ID_RE.fullmatch(cid):
+                moment = parse_stamp(ts)
+                if moment is not None:
+                    contacts[cid] = stamp(moment)
+    checks: dict[str, list[str]] = {}
+    raw_checks = doc.get("checks")
+    if isinstance(raw_checks, dict):
+        for cid, items in raw_checks.items():
+            if not (isinstance(cid, str) and _CONN_ID_RE.fullmatch(cid) and isinstance(items, list)):
+                continue
+            parsed = sorted({m for ts in items if (m := parse_stamp(ts)) is not None})[-MAX_CHECKS:]
+            if parsed:
+                checks[cid] = [stamp(m) for m in parsed]
+    offers: dict[str, dict[str, Any]] = {}
+    raw_offers = doc.get("offers")
+    if isinstance(raw_offers, dict):
+        for cid, row in raw_offers.items():
+            at = parse_stamp(row.get("last")) if isinstance(row, dict) else None
+            if isinstance(cid, str) and _CONN_ID_RE.fullmatch(cid) and at is not None and type(row.get("times")) is int:
+                offers[cid] = {"times": row["times"], "last": stamp(at)}
+    return contacts, checks, offers
+
+
+def _read_contact_store(path: Path) -> dict[str, str]:
+    return _read_store_doc(path)[0]
+
+
+def _write_store_doc(path: Path, contacts: dict[str, str], checks: dict[str, list[str]], offers: dict[str, dict[str, Any]]) -> None:
+    payload: dict[str, Any] = {"schema": SCHEMA, "contacts": contacts}
+    if checks:
+        payload["checks"] = checks
+    if offers:
+        payload["offers"] = dict(sorted(offers.items(), key=lambda item: item[1]["last"], reverse=True)[:MAX_ENTRIES])
+    atomic_io.write_json(path, payload, mode=0o600)
 
 
 def touch(conn_id: Any, *, now: Optional[datetime] = None, data_root: Optional[Path] = None) -> bool:
@@ -145,7 +179,7 @@ def touch(conn_id: Any, *, now: Optional[datetime] = None, data_root: Optional[P
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with filelock.exclusive(_lock_path(root), timeout=2):
-            contacts = _read_contact_store(path)
+            contacts, checks, offers = _read_store_doc(path)
             existing = parse_stamp(contacts.get(conn_id))
             if existing is not None and (moment <= existing or (moment - existing) < WRITE_INTERVAL):
                 _remember(root, conn_id, existing)
@@ -159,11 +193,102 @@ def touch(conn_id: Any, *, now: Optional[datetime] = None, data_root: Optional[P
                     reverse=True,
                 )[: MAX_ENTRIES - 1]
                 contacts = {conn_id: contacts[conn_id], **{cid: contacts[cid] for cid, _ in keep}}
-            atomic_io.write_json(path, {"schema": SCHEMA, "contacts": contacts}, mode=0o600)
+            _write_store_doc(path, contacts, checks, offers)
             _remember(root, conn_id, moment)
             return True
     except (OSError, TimeoutError):
         return False
+
+
+def record_check(conn_id: Any, *, now: Optional[datetime] = None, data_root: Optional[Path] = None) -> bool:
+    """비서의 정기 확인 시각을 최근 셋까지 적는다(1분 안의 되풀이는 하나로 센다)."""
+    if not isinstance(conn_id, str) or not _CONN_ID_RE.fullmatch(conn_id):
+        return False
+    moment = (now if now is not None else utc_now()).astimezone(timezone.utc).replace(microsecond=0)
+    root = data_root if data_root is not None else storage.root()
+    path = store_path(root)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with filelock.exclusive(_lock_path(root), timeout=2):
+            contacts, checks, offers = _read_store_doc(path)
+            existing = sorted(m for ts in checks.get(conn_id, ()) if (m := parse_stamp(ts)) is not None)
+            if existing and (moment <= existing[-1] or (moment - existing[-1]) < WRITE_INTERVAL):
+                return False
+            updated = [*existing, moment][-MAX_CHECKS:]
+            checks[conn_id] = [stamp(m) for m in updated]
+            if len(checks) > MAX_ENTRIES:
+                keep = sorted(
+                    ((cid, parse_stamp(stamps[-1]) or datetime.min.replace(tzinfo=timezone.utc))
+                     for cid, stamps in checks.items() if cid != conn_id and stamps),
+                    key=lambda item: item[1],
+                    reverse=True,
+                )[: MAX_ENTRIES - 1]
+                checks = {conn_id: checks[conn_id], **{cid: checks[cid] for cid, _ in keep}}
+            offers.pop(conn_id, None)                             # 확인이 왔다 - 다음에 그치면 안내를 처음부터 센다
+            _write_store_doc(path, contacts, checks, offers)
+            return True
+    except (OSError, TimeoutError):
+        return False
+
+
+def offer_setup(conn_id: Any, *, now: Optional[datetime] = None, data_root: Optional[Path] = None) -> bool:
+    """정기 확인을 세우라는 안내를 지금 낼 것인가. 낸다면 그것을 적는다. 적지 못하면 내지 않는다."""
+    if not isinstance(conn_id, str) or not _CONN_ID_RE.fullmatch(conn_id):
+        return False
+    moment = (now if now is not None else utc_now()).astimezone(timezone.utc).replace(microsecond=0)
+    root = data_root if data_root is not None else storage.root()
+    path = store_path(root)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with filelock.exclusive(_lock_path(root), timeout=2):
+            contacts, checks, offers = _read_store_doc(path)
+            before = offers.get(conn_id)
+            times = before["times"] if before else 0
+            if before:
+                since = moment - (parse_stamp(before["last"]) or moment)
+                if since < (OFFER_AGAIN if times < OFFER_TIMES else OFFER_REST):
+                    return False
+            offers[conn_id] = {"times": times + 1 if times < OFFER_TIMES else 1, "last": stamp(moment)}
+            _write_store_doc(path, contacts, checks, offers)
+            return True
+    except (OSError, TimeoutError):
+        return False
+
+
+def interval_seconds(stamps: Iterable[Any]) -> Optional[int]:
+    """최근 확인 시각들(최대 셋)로 잰 평균 간격(초). 둘이 안 되면 None."""
+    parsed = sorted({m for ts in stamps if (m := parse_stamp(ts)) is not None})[-MAX_CHECKS:]
+    if len(parsed) < 2:
+        return None
+    span = (parsed[-1] - parsed[0]).total_seconds()
+    return int(round(span / (len(parsed) - 1)))
+
+
+def check_stats(
+    conn_ids: Optional[Iterable[str]] = None,
+    *,
+    data_root: Optional[Path] = None,
+) -> dict[str, dict[str, Any]]:
+    """연결별 마지막 정기 확인 시각과 간격(`last_check_at` · `checks_every_seconds`)을 읽기 전용으로 돌려준다."""
+    wanted: Optional[set[str]] = None
+    if conn_ids is not None:
+        wanted = {cid for cid in conn_ids if isinstance(cid, str) and _CONN_ID_RE.fullmatch(cid)}
+        if not wanted:
+            return {}
+    root = data_root if data_root is not None else storage.root()
+    checks = _read_store_doc(store_path(root))[1]
+    out: dict[str, dict[str, Any]] = {}
+    for cid, stamps in checks.items():
+        if wanted is not None and cid not in wanted:
+            continue
+        if stamps:
+            out[cid] = {"last_check_at": stamps[-1], "checks_every_seconds": interval_seconds(stamps)}
+    return out
+
+
+def last_check(conn_id: str, *, data_root: Optional[Path] = None) -> Optional[str]:
+    """연결 하나의 마지막 정기 확인 시각(없으면 None)."""
+    return (check_stats([conn_id], data_root=data_root).get(conn_id) or {}).get("last_check_at")
 
 
 def _note(found: dict[str, datetime], wanted: Optional[set[str]], cid: Any, raw_ts: Any) -> None:

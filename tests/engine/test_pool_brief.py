@@ -134,6 +134,20 @@ def test_an_exhausted_candidate_says_when_it_comes_back(tmp_path):
     assert line.startswith("- kimi") and f"지금 못 씀(사용량 소진, 리셋 {_WINDOW['resets_at']})" in line
 
 
+@pytest.mark.parametrize("why,word", [("plan_inactive", "구독이 멈춤"), ("account_refused", "로그인이 거절됨")])
+def test_a_candidate_whose_account_is_turned_away_is_not_called_used_up(tmp_path, monkeypatch, why, word):
+    """멈춘 구독과 거절된 로그인은 리셋이 풀지 않는다 - 리더가 리셋을 기다리지 않게 그 말을 적는다."""
+    measured = agent_profiles._build_capacity_section
+
+    def _turned_away(agent, entry, snap, *, computed_at):
+        out = measured(agent, entry, snap, computed_at=computed_at)
+        return {**out, "why": why} if entry.get("id") == "kimi" else out
+
+    monkeypatch.setattr(agent_profiles, "_build_capacity_section", _turned_away)
+    line = _line(_leader_prompt(tmp_path, _pool_team("auto")), "kimi")
+    assert f"지금 못 씀({word})" in line and "소진" not in line and "리셋" not in line
+
+
 def test_leader_mode_lines_leave_out_the_auto_assign_filters(tmp_path, monkeypatch):
     """리더 모드의 줄은 이름으로 적어도 소용없는 사유만 말한다 — 자동 배정의 정책 · 팬아웃 거름은 그 모드의 것이다."""
     monkeypatch.setattr(assignment, "pool_drop_reason", lambda facts, *, policy=None, fallback=False: (

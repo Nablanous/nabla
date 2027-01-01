@@ -12,30 +12,38 @@ import { IconCopy } from '../../components/icons.jsx'
 import StudioError from '../../components/studio/StudioError.jsx'
 import { identityLine, missingCount } from '../../lib/agentIdentity.js'
 import { humanizeId } from '../../lib/format.js'
+import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { studioError } from '../../lib/studioError.js'
 import { useRouteOpen } from '../../lib/useRouteOpen.js'
 import { IdentityBackupDialog, IdentityRestoreDialog, copyText, useTypedConfirm } from './AgentIdentity.jsx'
 
+const IDENTITIES_KEY = 'settings:agent-identities'
+
 export default function AgentIdentities({ onReady = null }) {
   const open = useRouteOpen('GET', '/api/agent-identities')
   const { ask, el: confirmEl } = useTypedConfirm()
-  const [doc, setDoc] = useState(null)
+  const [doc, setDoc] = useState(() => (lastSeen.has(IDENTITIES_KEY) ? lastSeen.peek(IDENTITIES_KEY) : null))
   const [err, setErr] = useState(null)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState(null)        // { kind: 'backup' | 'restore', subject? }
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
-  const load = useCallback(() => {
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) setDoc(null)
+  }), [])
+  const load = useCallback((force = false) => {
     setErr(null)
-    return api.agentIdentities()
+    return lastSeen.read(IDENTITIES_KEY, () => api.agentIdentities(), { scopes: ['local'], force })
       .then(setDoc)
-      .catch((e) => setErr({ ...studioError(e, { doing: 'load the identities' }), retry: load }))
+      .catch((e) => setErr({ ...studioError(e, { doing: 'load the identities' }), retry: () => load(true) }))
       .finally(() => onReadyRef.current?.())
   }, [])
   useEffect(() => {
-    if (open) load()
-    else onReadyRef.current?.()
+    if (open) {
+      if (lastSeen.has(IDENTITIES_KEY)) onReadyRef.current?.()
+      void load(false)
+    } else onReadyRef.current?.()
   }, [open, load])
   if (!open) return null
 

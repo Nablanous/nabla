@@ -1,6 +1,7 @@
 // 기존 Settings 계정 설정은 Agent Hub 의 Advanced 에 있다. 계정별 로그인 상태와 사용량, 같은 줄에서 이어지는 로그인 카드를 가짜 API 와 로그인 터미널로 확인한다.
 // 계정을 더하는 곳은 여기가 아니라 Providers 의 계정 목록이다(D884 - agent-add-account.spec.js).
 import { test, expect } from './nablaTest.js'
+import { stubStatuses } from './agentsTab.js'
 import { stubConnect } from './settingsConnectFixtures.js'
 import { stubLoginTerminal } from './login-terminal.js'
 import { fakeShell, openConnectAdvanced, openConnectAgents } from './frame.js'
@@ -31,12 +32,11 @@ test('each account shows its sign-in, its usage bar and a Login while signed out
       { id: 'claude', name: 'Claude Code', enabled: true, default: true, account_explicit: false, account: null },
       { id: 'claude-work', name: 'Claude Code · Work', enabled: true, default: false, account_explicit: true, account },
     ] }], available: [], distros: [], errors: [] } }))
-  await page.route('**/api/registry/roster/*/status*', (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-2)
-    if (id === 'claude') return route.fulfill({ json: { installed: true, logged_in: true, email: 'default@example.test', login_available: true } })
-    return route.fulfill({ json: state.signedIn
+  await stubStatuses(page, (id) => {
+    if (id === 'claude') return { installed: true, logged_in: true, email: 'default@example.test', login_available: true }
+    return state.signedIn
       ? { installed: true, logged_in: true, email: 'work@example.test', org: 'Example Org', login_available: true }
-      : { installed: true, logged_in: false, email: null, login_available: true } })
+      : { installed: true, logged_in: false, email: null, login_available: true }
   })
   await page.route('**/api/usage*', (route) => route.fulfill({ json: {
     as_of: new Date().toISOString(), providers: {}, local: { by_model: {}, by_agent: {}, days: [] }, accounts: [],
@@ -93,10 +93,7 @@ test('in the desktop window the sign-in page opens through the shell, and Settin
       { id: 'claude', name: 'Claude Code', enabled: true, default: true, account_explicit: false, account: null },
       { id: 'claude-work', name: 'Claude Code · Work', enabled: true, default: false, account_explicit: true, account },
     ] }], available: [], distros: [], errors: [] } }))
-  await page.route('**/api/registry/roster/*/status*', (route) => {
-    const id = new URL(route.request().url()).pathname.split('/').at(-2)
-    return route.fulfill({ json: { installed: true, logged_in: id === 'claude', email: null, login_available: true } })
-  })
+  await stubStatuses(page, (id) => ({ installed: true, logged_in: id === 'claude', email: null, login_available: true }))
   await page.route('**/api/usage*', (route) => route.fulfill({ json: { as_of: new Date().toISOString(), providers: {}, local: { by_model: {}, by_agent: {}, days: [] }, accounts: [], agents: [] } }))
   await page.goto('/')
   // D670 - 계정 줄(옛 Settings › Agents)은 Agent Hub › Connect agents 의 설치된 도구다(계정 메뉴를 거치지 않는다 - D710)

@@ -6,6 +6,7 @@ import { allowedEfforts, resolvedDefault } from '../../lib/chatModel.js'
 import { effortName } from '../../lib/chatStatus.js'
 import { errorText } from '../../lib/errorText.js'
 import { submodelLabel } from '../../lib/format.js'
+import { conditionProblem } from '../../lib/routineDecision.js'
 import { clampMaxFollowups, DEFAULT_MAX_FOLLOWUPS, formatAllowedPaths, teamWriteGuards } from '../../lib/routineGuards.js'
 import { CHAT_PERMISSIONS, CHAT_THREADS, TEAM_MODES, TIME_LIMIT, TIME_LIMITS, chatPermissions, routineBlurb, timeLimitText } from '../../lib/routinesCopy.js'
 import { isWebhook, webhookFields, webhookTerms } from '../../lib/routineWebhook.js'
@@ -16,6 +17,7 @@ import AgentsHeaderMenu from '../AgentsHeaderMenu.jsx'
 import SavedTeamIcon from '../cards/SavedTeamIcon.jsx'
 import ErrorLine from '../ErrorLine.jsx'
 import Modal, { ModalActions, ModalHeader } from '../Modal.jsx'
+import RoutineDecision from './RoutineDecision.jsx'
 import RoutineWebhookFields from './RoutineWebhookFields.jsx'
 
 const DESCRIPTION_MAX = 240
@@ -84,6 +86,7 @@ function initialFields(definition, initialAgent, initialTeam, initialProject) {
       : simple ? ({ '*': 'daily', '1-5': 'weekdays' }[dow] || 'days') : trigger.cron ? 'cron' : 'daily',
     everyMinutes: trigger.every_minutes || 60,
     hook: webhookFields(trigger),
+    condition: definition?.condition || null,
     dailyRuns: definition?.limits?.daily_runs || 48,
     timeLimit: definition?.limits?.runtime_seconds || TIME_LIMIT,
     days: simple && !['*', '1-5'].includes(dow) ? [...new Set(dow.split(',').map((day) => Number(day) % 7))].sort() : [],
@@ -147,6 +150,7 @@ function documentOf(fields, definition, original, newId) {
       runtime_seconds: fields.timeLimit },
   }
   if (fields.schedule === 'webhook') body.limits.daily_runs = fields.dailyRuns
+  if (fields.condition || definition?.condition) body.condition = fields.condition
   if (fields.projectId) body.project_id = fields.projectId
   if (inChat) {
     body.chat = {
@@ -206,7 +210,10 @@ export default function RoutineEditor({ definition, initialTask = '', initialAge
   const missing = needsProject && !fields.projectId ? 'Choose a project'
     : !hasOwner ? (isTeam ? 'Choose an agent team' : 'Choose an agent')
       : fields.schedule === 'days' && !fields.days.length ? 'Choose a day' : undefined
-  const canSubmit = !missing
+  const eventTriggers = isTeam && !inChat && fields.eventTypes.length > 0
+  const webhook = fields.schedule === 'webhook' && !eventTriggers
+  const problemWithDecision = conditionProblem(fields.condition, fields.schedule, eventTriggers)
+  const canSubmit = !missing && !problemWithDecision
   // 특화 에이전트와 팀은 제 상한 안에서 제 모델과 강도로만 돈다 - 고를 것이 없는 칸은 세우지 않는다
   const special = isTeam || selectedAgent?.agent_class === 'custom'
   const inChatRow = isTeam ? engineTeamRowOf(engineAgents, fields.team) : engineRowOf(engineAgents, fields.agent)
@@ -386,6 +393,8 @@ export default function RoutineEditor({ definition, initialTask = '', initialAge
               onClick={() => toggle('days', day)}>{label}</button>)}
           </div>
         </div>}
+        {(webhook || fields.condition) && <RoutineDecision definition={definition} condition={fields.condition} webhook={webhook}
+          problem={problemWithDecision} onChange={condition => change('condition', condition)} />}
         {fields.schedule === 'webhook' && <RoutineWebhookFields value={fields.hook} saved={definition?.trigger} onChange={(hook) => change('hook', hook)} />}
         {['on_event', 'interval', 'webhook'].includes(fields.schedule) ? null : fields.schedule === 'cron' ? <label className="block text-sm text-ink">
           Cron expression
@@ -506,7 +515,7 @@ export default function RoutineEditor({ definition, initialTask = '', initialAge
       {problem && <ErrorLine text={problem.line} raw={problem.detail} />}
       <ModalActions>
         <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Cancel</button>
-        <button type="submit" className="btn-primary btn-lg" disabled={busy || !canSubmit} title={missing}>
+        <button type="submit" className="btn-primary btn-lg" disabled={busy || !canSubmit} title={missing || problemWithDecision || undefined}>
           {busy ? 'Saving…' : 'Save'}
         </button>
       </ModalActions>

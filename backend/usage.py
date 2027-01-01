@@ -41,7 +41,7 @@ import urllib.request
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, Optional
@@ -357,6 +357,26 @@ def _refresh_engine_claude_limits(refresh: bool, poll_interval: Optional[int] = 
             note_engine_claude_limits(None, root=root)
 
 
+def _clean_closed(raw: Any) -> Optional[dict[str, Any]]:
+    """엔진이 닫은 계정의 까닭(`why` · `until` · 선택 `because: "plan"`)만 남기고 모르는 값은 버린다."""
+    if not isinstance(raw, dict) or raw.get("why") not in ("limit", "refused"):
+        return None
+    raw_until = raw.get("until")
+    until = raw_until if isinstance(raw_until, str) and len(raw_until) <= 40 and _parse_ts(raw_until) is not None else None
+    out: dict[str, Any] = {"why": raw["why"], "until": until}
+    if raw.get("because") == "plan":
+        out["because"] = "plan"
+    return out
+
+
+def _closed_rank(info: Optional[dict[str, Any]]) -> int:
+    if not isinstance(info, dict):
+        return 0
+    if info.get("why") == "refused":
+        return 3 if info.get("because") == "plan" else 2
+    return 1 if info.get("why") == "limit" else 0
+
+
 def _closed_accounts() -> dict[str, dict[str, Any]]:
     """엔진이 어느 모델로도 일을 받지 못한다고 한 계정들(D906). 구독이 끝나 거절된 계정은 어느 창에도 나오지 않는다."""
     from backend import chat_engines
@@ -593,6 +613,47 @@ def _merge_claude_feed(feed: dict[str, Any], engine: Optional[dict[str, Any]] = 
             **_carry_failure(previous)}
 
 
+_CLAUDE_ERROR_BODY_MAX = 4096
+_CLAUDE_FORBIDDEN_CODES: dict[str, str] = {
+    "oauth_not_allowed_for_organization": "plan-inactive",
+}
+
+
+def _claude_error_code(e: urllib.error.HTTPError) -> Optional[str]:
+    """403 응답 본문에서 error_code 낱말 하나만 꺼낸다(최대 4KB). 본문의 다른 글은 저장·로깅하지 않는다."""
+    try:
+        raw = e.read(_CLAUDE_ERROR_BODY_MAX)
+    except Exception:  # noqa: BLE001 — 닫히거나 깨진 스트림은 모르는 403 으로
+        return None
+    finally:
+        with suppress(Exception):
+            e.close()
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", errors="ignore")
+    try:
+        doc = json.loads(raw.decode("utf-8", errors="ignore"))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    err = doc.get("error")
+    if not isinstance(err, dict):
+        return None
+    details = err.get("details")
+    code = details.get("error_code") if isinstance(details, dict) else None
+    if not isinstance(code, str) or not code:
+        code = err.get("error_code")
+    return code if isinstance(code, str) and code else None
+
+
+def _claude_token_is_old(oauth: dict[str, Any]) -> bool:
+    """저장된 접근 토큰의 기한(`expiresAt`, 밀리초)이 지났는가. 기한을 모르면 False 다."""
+    at = oauth.get("expiresAt")
+    return isinstance(at, (int, float)) and not isinstance(at, bool) and at / 1000 <= time.time()
+
+
 def _claude_usage_from(creds_p: Path) -> dict[str, Any]:
     """자격 파일 하나의 사용량 — 기본 계정(`claude_usage`)과 Settings 의 추가 계정이 같이 쓴다."""
     global _claude_oauth
@@ -614,11 +675,17 @@ def _claude_usage_from(creds_p: Path) -> dict[str, Any]:
         return {**base, "status": "no_auth", "failure_kind": "missing-credentials"}
     base["plan"] = oauth.get("subscriptionType")
     base["plan_detail"] = oauth.get("rateLimitTier")
+    # 로그아웃이 아니다: 쉬던 계정의 토큰은 CLI 가 다음에 돌 때 새로 받는다. 지금 물으면 답은 401 뿐이라 묻지 않는다.
+    if _claude_token_is_old(oauth):
+        return {**base, "status": "no_data", "failure_kind": "idle-token"}
     try:
         data = _fetch_claude_usage(token)
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
+        if e.code == 401:
             return {**base, "status": "auth_expired", "error": f"HTTP {e.code} — re-login required", **_http_failure(e)}
+        if e.code == 403:
+            kind = _CLAUDE_FORBIDDEN_CODES.get(_claude_error_code(e) or "", "refused")
+            return {**base, "status": "error", "error": "HTTP 403", "failure_kind": kind}
         return {**base, "status": "error", "error": f"HTTP {e.code}", **_http_failure(e)}
     except Exception as e:  # 타임아웃/네트워크 등 — 토큰 값은 어떤 메시지에도 싣지 않는다
         return {**base, "status": "error", "error": f"Usage lookup failed ({type(e).__name__})", **_failure_of_exc(e)}
@@ -1850,7 +1917,7 @@ _SEALED: dict[str, Any] = {"status": "no_data", "windows": [], "as_of": None, "s
 
 
 # 실패 직후에도 마지막 성공값을 보여 주는 시간 — `last_ok` 는 `windows` 와 별개의 새 칸이라 러너의 사전 폴백이 안 읽는다.
-_LAST_OK_KINDS = frozenset({"stale-token", "rate-limited", "network", "server", "parse"})   # 로그아웃·미분류는 옛 값을 안 든다
+_LAST_OK_KINDS = frozenset({"stale-token", "idle-token", "rate-limited", "network", "server", "parse"})   # 로그아웃·미분류는 옛 값을 안 든다
 _LAST_OK_MAX_S = 1800.0                  # 일반 실패 — 30분
 _LAST_OK_MAX_S_RATE_LIMITED = 86400.0    # 429 — Retry-After 상한과 같게 24시간
 
@@ -1866,7 +1933,8 @@ def _backoff_kind(val: dict[str, Any]) -> Optional[str]:
     kind = val.get("failure_kind")
     if kind == "rate-limited":
         return None
-    if kind == "stale-token" or val.get("status") == "auth_expired" or val.get("account_status") == "auth_expired":
+    if (kind in ("stale-token", "plan-inactive", "refused")
+            or val.get("status") == "auth_expired" or val.get("account_status") == "auth_expired"):
         return "auth"
     if kind == "network":
         return "network"
@@ -2023,7 +2091,8 @@ def _catalog() -> dict[str, dict]:
     """채팅 경로는 가용성 프로브 없이 정적 카탈로그만 읽는다."""
     def read() -> dict[str, dict]:
         try:
-            docs = model_catalog.project_rows(json.loads((storage.registry_dir() / "models.json").read_text(encoding="utf-8")))
+            # 요청 범위 안의 `storage.read_model_rows()` 투영본을 그대로 나누어 쓴다(D927)
+            docs = storage.read_model_rows()
             return {doc["id"]: doc for doc in docs if isinstance(doc, dict) and doc.get("id")}
         except (OSError, ValueError, TypeError):
             return {}
@@ -2932,7 +3001,9 @@ def _snapshot(refresh: bool, cached_only: bool) -> dict[str, Any]:
         except (ValueError, OSError):
             account_id, provider = None, {}
         if ident in closed and account_id in by_account:
-            by_account[account_id].update(usage_limited=True, resets_at=closed[ident]["until"])
+            info = _clean_closed(closed[ident])
+            if info is not None and _closed_rank(info) >= _closed_rank(by_account[account_id].get("closed")):
+                by_account[account_id].update(usage_limited=True, resets_at=info["until"], closed=info)
         from backend import default_model
         try:
             node = roster.node_overlay(agent)

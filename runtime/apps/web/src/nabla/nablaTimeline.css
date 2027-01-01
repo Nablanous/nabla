@@ -153,6 +153,22 @@
   font-size: 0.75rem;
   color: var(--muted-foreground);
 }
+/* Let the account and time move together below the reason in a narrow chat. */
+:root[data-nabla-look] [data-nabla-work-row]:has([data-nabla-failure-account]) {
+  flex-wrap: wrap;
+  row-gap: 0.125rem;
+  overflow-wrap: anywhere;
+
+  & [data-nabla-work-what] {
+    flex-basis: min(14rem, 80%);
+  }
+
+  & [data-nabla-work-end] {
+    max-width: 100%;
+    margin-inline-start: auto;
+    padding-right: 0;
+  }
+}
 :root[data-nabla-look] [data-nabla-work-result] {
   font-variant-numeric: tabular-nums;
 }

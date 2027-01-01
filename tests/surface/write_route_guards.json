@@ -271,6 +271,27 @@
     ]
   },
   {
+    "method": "PUT",
+    "path": "/api/assistant-work/assistants/{address}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/assistant-work/{work_id}/forwarded",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/assistant-work/{work_id}/withdraw",
+    "guards": [
+      "session"
+    ]
+  },
+  {
     "method": "POST",
     "path": "/api/auth/bootstrap",
     "guards": []
@@ -329,6 +350,13 @@
   {
     "method": "PUT",
     "path": "/api/automations/routines/{ident}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/automations/routines/{ident}/decision",
     "guards": [
       "session"
     ]
@@ -397,6 +425,11 @@
   },
   {
     "method": "POST",
+    "path": "/api/chat-cards/routines/{ident}/off",
+    "guards": []
+  },
+  {
+    "method": "POST",
     "path": "/api/chat-cards/routines/{ident}/on",
     "guards": []
   },
@@ -418,6 +451,16 @@
   {
     "method": "POST",
     "path": "/api/chat-cards/run/use",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/setup-requests/{ident}/approve",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat-cards/setup-requests/{ident}/decline",
     "guards": []
   },
   {
@@ -540,6 +583,13 @@
     ]
   },
   {
+    "method": "PUT",
+    "path": "/api/connect/assistant-access",
+    "guards": [
+      "session"
+    ]
+  },
+  {
     "method": "POST",
     "path": "/api/connect/auth/logout",
     "guards": [
@@ -658,6 +708,13 @@
     ]
   },
   {
+    "method": "DELETE",
+    "path": "/api/connect/pc-home/apps/{app_id}",
+    "guards": [
+      "session"
+    ]
+  },
+  {
     "method": "PUT",
     "path": "/api/connect/pc-home/callers/{caller_id}",
     "guards": [
@@ -727,6 +784,11 @@
   {
     "method": "POST",
     "path": "/api/connections/{conn_id}/agents/pc",
+    "guards": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/connections/{conn_id}/agents/teams",
     "guards": []
   },
   {

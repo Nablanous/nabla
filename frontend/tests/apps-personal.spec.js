@@ -87,6 +87,7 @@ test('the page of a harness agent lists the requests it made, and has no such gr
 test('without a requests route neither the bot window nor the page has a list or an error', async ({ page }) => {
   const state = await openHub(page, { personal: [JASON], requests: null })
   await cardOf(page, 'dot').click()
+  await expect(botWindow(page)).toBeVisible()                                           // 창은 누를 때 읽는다(D927) - 레일도 같은 요청을 읽어 읽은 수만으로는 창이 섰는지 모른다
   await expect.poll(() => requestReads(state)).toBeGreaterThan(0)
   await expect(list(botWindow(page))).toHaveCount(0)
   await page.keyboard.press('Escape')

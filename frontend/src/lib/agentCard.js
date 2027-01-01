@@ -8,7 +8,7 @@
 // D769 — Agent Hub 의 카드는 얼굴 · 이름 · 하네스와 모델뿐이고, 막힌 모양의 점만 얼굴 모서리에 선다. 이 파일의 상태 한 줄 · 사용량 · 활동 표지는 상세와
 // Providers 가 쓴다.
 import { outerLabel } from './privateText.js'
-import { formatResetDuration, percentText, resetMs, severityOf, spendText, usableNow } from './usageBar.js'
+import { accountProblem, formatResetDuration, percentText, resetMs, severityOf, spendText, usableNow } from './usageBar.js'
 
 /** Agent Hub 바깥 줄 · 툴팁에 올릴 에이전트 이름(D703) - 계정 이름표로 적은 메일이 이름에 섞여 있어도 바깥 표면에서는 걷는다. */
 export const agentOuterName = (name, fallback = '') => outerLabel(name, fallback) || fallback
@@ -61,13 +61,26 @@ export const runsOnEndpointKey = (status) => ['endpoint_key', 'harness_key'].inc
 // 모델이 막은 까닭(`readiness.reason_code`) → 낱말. 꺼 둔 모델, 공급자가 끝낸 모델, 이 PC 의 서버에서 지금 찾지 못한 모델(D768)이다
 const MODEL_WORD = { model_disabled: 'Model disabled', model_ended: 'Model ended', model_unavailable: 'Model unavailable' }
 
-/** 상태 낱말 하나 — `{ word, tone }`. 막힌 것이 앞선다: 상태 없음 → 조회 실패 → 안 깔림 → 대화 실패 → 키 없음 → 로그아웃 → 준비됨 → 그 밖(아직 안 쟀다).
+// 에이전트 카드 · 상세에서 `Ready` 대신 막힘 낱말로 세울 계정 막힘 종류(일시적 조회 실패 `unavailable` 은 빼고 실제로 막힌 것만)
+const ACCOUNT_BLOCK_KINDS = new Set(['plan-inactive', 'refused', 'login-expired', 'limit-reached'])
+
+/** 사용량 계정 행이 실제로 막혔으면 `{ kind, label, reason, hint, fixes }`, 아니면 null. */
+export function accountBlockProblem(account, now = Date.now()) {
+  const problem = accountProblem(account, { now })
+  return problem && ACCOUNT_BLOCK_KINDS.has(problem.kind) ? problem : null
+}
+
+/** 상태 낱말 하나 — `{ word, tone }`. 막힌 것이 앞선다: 상태 없음 → 조회 실패 → 모델 막힘 → 안 깔림 → 키 없음 → 확인 중/중복 → 로그아웃 → 계정 막힘 → 대화 실패 → 준비됨 → 그 밖(아직 안 쟀다).
  *  tone 은 글 색의 말이다: ok · warn · dim · unknown(상태를 아직 못 받음 · 조회 실패). */
-export function statusWord(status) {
+export function statusWord(status, account = null, { now = Date.now() } = {}) {
   if (status == null) return { word: 'Checking…', tone: 'unknown' }
   if (status.error) return { word: 'Unknown', tone: 'unknown' }
   if (MODEL_WORD[status.readiness?.reason_code]) return { word: MODEL_WORD[status.readiness.reason_code], tone: 'warn' }
   if (status.installed === false) return { word: 'Not installed', tone: 'warn' }
+  if (status.key !== 'missing' && status.logged_in !== false && status.uniqueness_verified !== false && !status.duplicate_of) {
+    const block = accountBlockProblem(account, now)
+    if (block) return { word: block.label, tone: 'warn' }
+  }
   if (status.readiness?.state === 'failing') return { word: "Can't connect", tone: 'warn' }
   if (status.key === 'missing' || (status.logged_in === false && runsOnEndpointKey(status))) return { word: 'Key missing', tone: 'warn' }
   if (status.uniqueness_verified === false) return { word: 'Checking sign-in', tone: 'dim' }
@@ -91,10 +104,14 @@ export const READINESS_TONE = { ready: 'ok', failing: 'err', offline: 'unknown' 
 
 /** 카드의 점 하나 — `{ state, tone, reason, label }`. `label` 은 상태 낱말(점의 이름 · 툴팁), `reason` 은 서버의 원문 그대로다(상세의 Technical details 가 보인다).
  *  서버가 아직 답하지 않았으면 회색(`Checking…`). */
-export function readinessDot(status) {
+export function readinessDot(status, account = null, { now = Date.now() } = {}) {
   const r = status && status.readiness
-  const label = statusWord(status).word
+  const label = statusWord(status, account, { now }).word
   if (status?.uniqueness_verified === false || status?.duplicate_of) return { state: 'offline', tone: 'unknown', reason: label, label }
+  if (status && !status.error && status.installed !== false && status.key !== 'missing' && status.logged_in !== false && !MODEL_WORD[r?.reason_code]) {
+    const block = accountBlockProblem(account, now)
+    if (block) return { state: 'offline', tone: 'warn', reason: block.hint || label, label: block.label }
+  }
   if (r && READINESS_TONE[r.state]) return { state: r.state, tone: READINESS_TONE[r.state], reason: String(r.reason || ''), label }
   return { state: 'unknown', tone: 'unknown', reason: status ? 'Status unknown' : 'Checking…', label }
 }

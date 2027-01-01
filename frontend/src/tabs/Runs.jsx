@@ -66,6 +66,7 @@ import { SkeletonLines } from '../components/Skeleton.jsx'
 import OpenInboxLink from '../components/inbox/OpenInboxLink.jsx'
 import { stateTone } from '../lib/statusStyle.js'
 import { refreshActivity, refreshRegistry, useLiveRegistry, useLiveRuns } from '../lib/liveData.js'
+import { lastSeen, onForgetLastSeen } from '../lib/lastSeen.js'
 import Notice from '../components/Notice.jsx'
 import ErrorState from '../components/ui/ErrorState.jsx'
 
@@ -201,8 +202,9 @@ export default function Runs({ active = true, initialRun = null, newSwarmRequest
 }
 
 function RunHistory({ active = true, initialRun = null, newSwarmRequest = 0, teamId = null, teamName = '', onOpenTeam = null, view = 'history', onView = null, onOpenRun = null }) {
-  const [runs, setRuns] = useState(null) // null=로딩
-  const [summary, setSummary] = useState(null)
+  const runsKey = `runs:list:${teamId || 'all'}`
+  const [runs, setRuns] = useState(() => (lastSeen.has(runsKey) ? lastSeen.peek(runsKey) : null)) // null=로딩
+  const [summary, setSummary] = useState(() => (!teamId && lastSeen.has('runs:summary') ? lastSeen.peek('runs:summary') : null))
   const [loadErr, setLoadErr] = useState(null)
   const [sel, setSel] = useState(null)
   const [node, setNode] = useState(null)
@@ -240,14 +242,28 @@ function RunHistory({ active = true, initialRun = null, newSwarmRequest = 0, tea
   const selIdRef = useRef(null)
   selIdRef.current = sel?.run_id || null
 
+  // 저장소가 비워지면(로그아웃 · 사용자 전환) 기억해 둔 목록도 즉시 비운다(D927)
+  useEffect(() => onForgetLastSeen((ev) => {
+    if (ev.type === 'all' || (ev.type === 'scope' && ev.scope === 'local')) {
+      setRuns(null)
+      setSummary(null)
+    }
+  }), [])
+
   // 오류는 `{ line, detail, cost, retryOpen? }` — 한 줄은 공용 errorText, 서버 원문은 접힌 Details, 비용 승인 대기(cost)는 Inbox 단추(S74)
-  const load = () => {
+  const load = (force = true) => {
     setLoadErr(null)
-    api.runs(teamId ? { structureId: teamId } : undefined).then(setRuns).catch((e) => { setLoadErr(failure(e, 'load the runs')); setRuns((r) => r || []) })
-    if (!teamId) api.runsSummary().then(setSummary).catch(() => {})
+    lastSeen.read(runsKey, () => api.runs(teamId ? { structureId: teamId } : undefined), { scopes: ['local'], force })
+      .then((rows) => { if (mountedRef.current) setRuns(rows) })
+      .catch((e) => { if (mountedRef.current) { setLoadErr(failure(e, 'load the runs')); setRuns((r) => r || []) } })
+    if (!teamId) {
+      lastSeen.read('runs:summary', () => api.runsSummary(), { scopes: ['local'], force })
+        .then((doc) => { if (mountedRef.current) setSummary(doc) })
+        .catch(() => {})
+    }
     refreshActivity()
   }
-  useEffect(() => { if (active) load() }, [active])  // 탭 진입 시 자동 새로고침
+  useEffect(() => { if (active) load(false) }, [active, runsKey])  // 탭 진입 시 기억한 목록을 세운 뒤 새로고침(D927)
   useEffect(() => { if (active) refreshRegistry().catch(() => {}) }, [active])
   // keepView: 같은 run 을 **다시** 읽는 경우(완료 직후 확정 기록 회수)다 — 읽던 상세를 비우지 않는다. 고른 보기는 run 을 바꿔도 그대로다(run 마다 같은 자리를 견주어 본다).
   // trace: 그 run 의 Trace 를 펼쳐 연다(Chat 의 Open in Runs).

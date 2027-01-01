@@ -725,217 +725,239 @@ def inspect_account(account_id: str) -> dict[str, Any]:
 
 def inspect_orphans() -> dict[str, Any]:
     """Discover all items already orphaned by a previous deletion or left unbound."""
+    # 화면 배너용 표시 읽기라 프로브를 기다리지 않고 식거나 빈 확인만 뒤에서 한 번 깨운다(D927)
     with read_scope.scope():
-        all_agents = roster.list_agents()
-        known_ids = {a["id"] for a in all_agents if isinstance(a.get("id"), str)}
-        candidates = _base_candidates(all_agents)
-        engine_settings = chat_engine.read_settings()
-        structures = _read_all_structures()
-        routines = routine_store.list_definitions()
+        with availability.display_reads():
+            report, warm_agents = _inspect_orphans()
+        if warm_agents:
+            from backend import roster_api
 
-        # 고아가 있을 때만 필요한 판정이다 - 에이전트마다 로그인 · 계정을 재어 이 읽기 시간의 거의 전부였다(화면은 이 목록을 열 때마다 읽는다)
-        @functools.cache
-        def model_ids() -> frozenset[str]:
-            return frozenset(m["id"] for m in storage.list_models() if isinstance(m, dict) and m.get("id"))
+            roster_api.warm_display_checks(warm_agents)
+        return report
 
-        @functools.cache
-        def routine_ok() -> frozenset[str]:
-            return frozenset(c["id"] for c in candidates if _routine_accepts(c))
 
-        @functools.cache
-        def chat_usable() -> frozenset[str]:
-            return frozenset(_chat_usable_ids(all_agents))
+def _inspect_orphans() -> tuple[dict[str, Any], Optional[list[dict[str, Any]]]]:
+    all_agents = roster.list_agents()
+    known_ids = {a["id"] for a in all_agents if isinstance(a.get("id"), str)}
+    candidates = _base_candidates(all_agents)
+    engine_settings = chat_engine.read_settings()
+    structures = _read_all_structures()
+    routines = routine_store.list_definitions()
+    probed_models = False
 
-        @functools.cache
-        def chat_moves() -> _ChatMoves:
-            return _ChatMoves(engine_settings)
+    # 고아가 있을 때만 필요한 판정이다 - 에이전트마다 로그인 · 계정을 재어 이 읽기 시간의 거의 전부였다(화면은 이 목록을 열 때마다 읽는다)
+    @functools.cache
+    def model_ids() -> frozenset[str]:
+        nonlocal probed_models
+        probed_models = True
+        return frozenset(m["id"] for m in storage.list_models() if isinstance(m, dict) and m.get("id"))
 
-        def is_missing(member: Any) -> bool:
-            return isinstance(member, str) and bool(member) and member not in known_ids and member not in model_ids()
+    @functools.cache
+    def routine_ok() -> frozenset[str]:
+        nonlocal probed_models
+        probed_models = True
+        return frozenset(c["id"] for c in candidates if _routine_accepts(c))
 
-        dependencies: list[dict[str, Any]] = []
+    @functools.cache
+    def chat_usable() -> frozenset[str]:
+        nonlocal probed_models
+        probed_models = True
+        return frozenset(_chat_usable_ids(all_agents))
 
-        # 1. Studio agents & specialized Chat agents
-        for doc in all_agents:
-            aid = doc.get("id")
-            if not isinstance(aid, str):
+    @functools.cache
+    def chat_moves() -> _ChatMoves:
+        nonlocal probed_models
+        probed_models = True
+        return _ChatMoves(engine_settings)
+
+    def is_missing(member: Any) -> bool:
+        return isinstance(member, str) and bool(member) and member not in known_ids and member not in model_ids()
+
+    dependencies: list[dict[str, Any]] = []
+
+    # 1. Studio agents & specialized Chat agents
+    for doc in all_agents:
+        aid = doc.get("id")
+        if not isinstance(aid, str):
+            continue
+        if roster.is_custom_spec(doc):
+            binding = agent_bindings.get(aid)
+            if binding is None:
+                compat = [c["id"] for c in candidates if _studio_agent_accepts(doc, c)]
+                dependencies.append({
+                    "ref_id": _ref_studio_agent(aid),
+                    "kind": "studio_agent",
+                    "group": "studio_agents",
+                    "name": _safe_label(doc.get("name"), "Custom agent"),
+                    "context": "No account assigned",
+                    "status": "unbound",
+                    "current_account_id": None,
+                    "can_unbind": False,
+                    "compatible_account_ids": compat,
+                })
+            elif binding.get("base_agent") not in known_ids:
+                compat = [c["id"] for c in candidates if _studio_agent_accepts(doc, c)]
+                dependencies.append({
+                    "ref_id": _ref_studio_agent(aid),
+                    "kind": "studio_agent",
+                    "group": "studio_agents",
+                    "name": _safe_label(doc.get("name"), "Custom agent"),
+                    "context": "Account removed",
+                    "status": "missing_account",
+                    "current_account_id": binding.get("base_agent"),
+                    "can_unbind": True,
+                    "compatible_account_ids": compat,
+                })
+        elif roster.agent_class(doc) == roster.CUSTOM:
+            setting = engine_settings.get(aid) or {}
+            base_id = setting.get("base_agent")
+            if setting.get("base_agent_unbound") is True and not base_id:
+                dependencies.append({
+                    "ref_id": _ref_chat_agent(aid),
+                    "kind": "chat_agent",
+                    "group": "studio_agents",
+                    "name": _safe_label(doc.get("name"), "Specialized agent"),
+                    "context": "No account assigned",
+                    "status": "unbound",
+                    "current_account_id": None,
+                    "can_unbind": False,
+                    **chat_moves().of(doc, candidates),
+                })
+            elif isinstance(base_id, str) and base_id and base_id not in known_ids:
+                dependencies.append({
+                    "ref_id": _ref_chat_agent(aid),
+                    "kind": "chat_agent",
+                    "group": "studio_agents",
+                    "name": _safe_label(doc.get("name"), "Specialized agent"),
+                    "context": "Account removed",
+                    "status": "missing_account",
+                    "current_account_id": base_id,
+                    "can_unbind": True,
+                    **chat_moves().of(doc, candidates),
+                })
+
+    # 2. Teams with missing agent_ref or missing pool entries (including internal teams)
+    for struct in structures:
+        sid = struct["meta"]["id"]
+        sname = _team_display_name(struct)
+        internal = _is_internal_team(struct)
+        nodes = (struct.get("graph") or {}).get("nodes") or []
+        unnamed_nodes = [
+            n for n in nodes
+            if isinstance(n, dict) and isinstance(n.get("agent_ref"), str) and n["agent_ref"]
+            and n["agent_ref"] not in known_ids
+            and not _safe_label((n.get("role") or {}).get("title") if isinstance(n.get("role"), dict) else None, "")
+        ]
+        unnamed_pools = [
+            n for n in nodes
+            if isinstance(n, dict) and isinstance(n.get("pool"), list)
+            and any(is_missing(m) for m in n["pool"])
+            and not _safe_label((n.get("role") or {}).get("title") if isinstance(n.get("role"), dict) else None, "")
+        ]
+        node_idx = 0
+        pool_idx = 0
+        for node in nodes:
+            if not isinstance(node, dict) or not isinstance(node.get("id"), str):
                 continue
-            if roster.is_custom_spec(doc):
-                binding = agent_bindings.get(aid)
-                if binding is None:
-                    compat = [c["id"] for c in candidates if _studio_agent_accepts(doc, c)]
-                    dependencies.append({
-                        "ref_id": _ref_studio_agent(aid),
-                        "kind": "studio_agent",
-                        "group": "studio_agents",
-                        "name": _safe_label(doc.get("name"), "Custom agent"),
-                        "context": "No account assigned",
-                        "status": "unbound",
-                        "current_account_id": None,
-                        "can_unbind": False,
-                        "compatible_account_ids": compat,
-                    })
-                elif binding.get("base_agent") not in known_ids:
-                    compat = [c["id"] for c in candidates if _studio_agent_accepts(doc, c)]
-                    dependencies.append({
-                        "ref_id": _ref_studio_agent(aid),
-                        "kind": "studio_agent",
-                        "group": "studio_agents",
-                        "name": _safe_label(doc.get("name"), "Custom agent"),
-                        "context": "Account removed",
-                        "status": "missing_account",
-                        "current_account_id": binding.get("base_agent"),
-                        "can_unbind": True,
-                        "compatible_account_ids": compat,
-                    })
-            elif roster.agent_class(doc) == roster.CUSTOM:
-                setting = engine_settings.get(aid) or {}
-                base_id = setting.get("base_agent")
-                if setting.get("base_agent_unbound") is True and not base_id:
-                    dependencies.append({
-                        "ref_id": _ref_chat_agent(aid),
-                        "kind": "chat_agent",
-                        "group": "studio_agents",
-                        "name": _safe_label(doc.get("name"), "Specialized agent"),
-                        "context": "No account assigned",
-                        "status": "unbound",
-                        "current_account_id": None,
-                        "can_unbind": False,
-                        **chat_moves().of(doc, candidates),
-                    })
-                elif isinstance(base_id, str) and base_id and base_id not in known_ids:
-                    dependencies.append({
-                        "ref_id": _ref_chat_agent(aid),
-                        "kind": "chat_agent",
-                        "group": "studio_agents",
-                        "name": _safe_label(doc.get("name"), "Specialized agent"),
-                        "context": "Account removed",
-                        "status": "missing_account",
-                        "current_account_id": base_id,
-                        "can_unbind": True,
-                        **chat_moves().of(doc, candidates),
-                    })
-
-        # 2. Teams with missing agent_ref or missing pool entries (including internal teams)
-        for struct in structures:
-            sid = struct["meta"]["id"]
-            sname = _team_display_name(struct)
-            internal = _is_internal_team(struct)
-            nodes = (struct.get("graph") or {}).get("nodes") or []
-            unnamed_nodes = [
-                n for n in nodes
-                if isinstance(n, dict) and isinstance(n.get("agent_ref"), str) and n["agent_ref"]
-                and n["agent_ref"] not in known_ids
-                and not _safe_label((n.get("role") or {}).get("title") if isinstance(n.get("role"), dict) else None, "")
-            ]
-            unnamed_pools = [
-                n for n in nodes
-                if isinstance(n, dict) and isinstance(n.get("pool"), list)
-                and any(is_missing(m) for m in n["pool"])
-                and not _safe_label((n.get("role") or {}).get("title") if isinstance(n.get("role"), dict) else None, "")
-            ]
-            node_idx = 0
-            pool_idx = 0
-            for node in nodes:
-                if not isinstance(node, dict) or not isinstance(node.get("id"), str):
-                    continue
-                nid = node["id"]
-                role = node.get("role") if isinstance(node.get("role"), dict) else {}
-                has_title = bool(_safe_label(role.get("title"), ""))
-                ref = node.get("agent_ref")
-                if isinstance(ref, str) and ref and ref not in known_ids:
-                    if not has_title:
-                        node_idx += 1
-                    label = _node_context(node, unnamed_index=node_idx, unnamed_total=len(unnamed_nodes), pool=False, internal=internal)
+            nid = node["id"]
+            role = node.get("role") if isinstance(node.get("role"), dict) else {}
+            has_title = bool(_safe_label(role.get("title"), ""))
+            ref = node.get("agent_ref")
+            if isinstance(ref, str) and ref and ref not in known_ids:
+                if not has_title:
+                    node_idx += 1
+                label = _node_context(node, unnamed_index=node_idx, unnamed_total=len(unnamed_nodes), pool=False, internal=internal)
+                compat = [c["id"] for c in candidates if _team_node_accepts(node, c)]
+                dependencies.append({
+                    "ref_id": _ref_team_node(sid, nid),
+                    "kind": "team_node",
+                    "group": "teams",
+                    "name": sname,
+                    "context": f"{label} · Account removed",
+                    "status": "missing_account",
+                    "current_account_id": ref,
+                    "can_unbind": False,
+                    "compatible_account_ids": compat,
+                })
+            pool = node.get("pool")
+            if isinstance(pool, list):
+                missing_members = [m for m in dict.fromkeys(pool) if is_missing(m)]
+                if missing_members and not has_title:
+                    pool_idx += 1
+                for member in missing_members:
+                    label = _node_context(node, unnamed_index=pool_idx, unnamed_total=len(unnamed_pools), pool=True, internal=internal)
                     compat = [c["id"] for c in candidates if _team_node_accepts(node, c)]
                     dependencies.append({
-                        "ref_id": _ref_team_node(sid, nid),
-                        "kind": "team_node",
+                        "ref_id": _ref_team_pool(sid, nid, member),
+                        "kind": "team_pool",
                         "group": "teams",
                         "name": sname,
                         "context": f"{label} · Account removed",
                         "status": "missing_account",
-                        "current_account_id": ref,
+                        "current_account_id": member,
                         "can_unbind": False,
                         "compatible_account_ids": compat,
                     })
-                pool = node.get("pool")
-                if isinstance(pool, list):
-                    missing_members = [m for m in dict.fromkeys(pool) if is_missing(m)]
-                    if missing_members and not has_title:
-                        pool_idx += 1
-                    for member in missing_members:
-                        label = _node_context(node, unnamed_index=pool_idx, unnamed_total=len(unnamed_pools), pool=True, internal=internal)
-                        compat = [c["id"] for c in candidates if _team_node_accepts(node, c)]
-                        dependencies.append({
-                            "ref_id": _ref_team_pool(sid, nid, member),
-                            "kind": "team_pool",
-                            "group": "teams",
-                            "name": sname,
-                            "context": f"{label} · Account removed",
-                            "status": "missing_account",
-                            "current_account_id": member,
-                            "can_unbind": False,
-                            "compatible_account_ids": compat,
-                        })
 
-        # 3. Routines pointing at missing agents
-        for defn in routines:
-            if not routine_authoring.is_agent_routine(defn):
-                continue
-            owner_id = defn["owner"]["agent_id"]
-            if owner_id not in known_ids:
-                chat = chat_runs.chat_of(defn)
-                compat = [c["id"] for c in candidates if (c["id"] in routine_ok() if chat is None else _routine_accepts(c, chat))]
-                dependencies.append({
-                    "ref_id": _ref_routine(defn["id"]),
-                    "kind": "routine",
-                    "group": "routines",
-                    "name": _safe_label(defn.get("name"), "Untitled routine"),
-                    "context": "Account removed",
-                    "status": "missing_account",
-                    "current_account_id": owner_id,
-                    "can_unbind": False,
-                    "compatible_account_ids": compat,
-                })
-
-        # 4. Chat defaults pointing at a removed account or left unbound in agent mode
-        chat_defaults = storage.app_settings().get("chat_defaults") or {}
-        default_agent = chat_defaults.get("agent")
-        if isinstance(default_agent, str) and default_agent and default_agent not in known_ids:
+    # 3. Routines pointing at missing agents
+    for defn in routines:
+        if not routine_authoring.is_agent_routine(defn):
+            continue
+        owner_id = defn["owner"]["agent_id"]
+        if owner_id not in known_ids:
+            chat = chat_runs.chat_of(defn)
+            if chat is not None:
+                probed_models = True
+            compat = [c["id"] for c in candidates if (c["id"] in routine_ok() if chat is None else _routine_accepts(c, chat))]
             dependencies.append({
-                "ref_id": REF_CHAT_DEFAULT,
-                "kind": "chat_default",
-                "group": "chat_defaults",
-                "name": "Chat default",
-                "context": "Default account removed",
+                "ref_id": _ref_routine(defn["id"]),
+                "kind": "routine",
+                "group": "routines",
+                "name": _safe_label(defn.get("name"), "Untitled routine"),
+                "context": "Account removed",
                 "status": "missing_account",
-                "current_account_id": default_agent,
-                "can_unbind": True,
-                "compatible_account_ids": [c["id"] for c in candidates if c["id"] in chat_usable()],
-            })
-        elif chat_defaults.get("mode") == "agent" and not default_agent:
-            dependencies.append({
-                "ref_id": REF_CHAT_DEFAULT,
-                "kind": "chat_default",
-                "group": "chat_defaults",
-                "name": "Chat default",
-                "context": "No default account selected",
-                "status": "unbound",
-                "current_account_id": None,
+                "current_account_id": owner_id,
                 "can_unbind": False,
-                "compatible_account_ids": [c["id"] for c in candidates if c["id"] in chat_usable()],
+                "compatible_account_ids": compat,
             })
 
-        indirect = _discover_indirect_dependents(dependencies, structures, routines, chat_defaults)
-        return {
-            "dependencies": dependencies,
-            "indirect_dependencies": indirect,
-            "replacement_accounts": _build_replacement_views(candidates),
-            "total": len(dependencies),
-            "indirect_total": len(indirect),
-            "counts": _count_groups(dependencies),
-        }
+    # 4. Chat defaults pointing at a removed account or left unbound in agent mode
+    chat_defaults = storage.app_settings().get("chat_defaults") or {}
+    default_agent = chat_defaults.get("agent")
+    if isinstance(default_agent, str) and default_agent and default_agent not in known_ids:
+        dependencies.append({
+            "ref_id": REF_CHAT_DEFAULT,
+            "kind": "chat_default",
+            "group": "chat_defaults",
+            "name": "Chat default",
+            "context": "Default account removed",
+            "status": "missing_account",
+            "current_account_id": default_agent,
+            "can_unbind": True,
+            "compatible_account_ids": [c["id"] for c in candidates if c["id"] in chat_usable()],
+        })
+    elif chat_defaults.get("mode") == "agent" and not default_agent:
+        dependencies.append({
+            "ref_id": REF_CHAT_DEFAULT,
+            "kind": "chat_default",
+            "group": "chat_defaults",
+            "name": "Chat default",
+            "context": "No default account selected",
+            "status": "unbound",
+            "current_account_id": None,
+            "can_unbind": False,
+            "compatible_account_ids": [c["id"] for c in candidates if c["id"] in chat_usable()],
+        })
+
+    indirect = _discover_indirect_dependents(dependencies, structures, routines, chat_defaults)
+    return {
+        "dependencies": dependencies,
+        "indirect_dependencies": indirect,
+        "replacement_accounts": _build_replacement_views(candidates),
+        "total": len(dependencies),
+        "indirect_total": len(indirect),
+        "counts": _count_groups(dependencies),
+    }, (all_agents if probed_models else None)
 
 
 def unexpected_dependents(account_id: str, allowed_skip_refs: Any = ()) -> list[dict[str, Any]]:

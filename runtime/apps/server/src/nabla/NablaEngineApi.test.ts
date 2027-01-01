@@ -326,6 +326,7 @@ describe("NablaEngineApi.listEngines", () => {
     }));
     const closedFor: ClosedFor = ({ instanceId }, model) => {
       if (instanceId === codex) return { why: "refused", until: null };
+      if (instanceId === claudeWork) return { why: "refused", until: null, because: "plan" };
       if (model === "claude-opus-5-5") return { why: "limit", until: until + 1 };
       return instanceId === claudeAgent ? { why: "limit", until } : undefined;
     };
@@ -334,8 +335,11 @@ describe("NablaEngineApi.listEngines", () => {
       const byId = new Map(listing.instances.map(({ instanceId, closed }) => [instanceId, closed]));
       // The model that has room first decides.
       expect(byId.get(claudeAgent)).toEqual({ why: "limit", until: "2027-01-01T05:00:00.000Z" });
+      expect(Object.hasOwn(byId.get(claudeAgent) ?? {}, "because")).toBe(false);
       expect(byId.get(codex)).toEqual({ why: "refused", until: null });
-      expect(byId.get(claudeWork)).toBeUndefined();
+      expect(Object.hasOwn(byId.get(codex) ?? {}, "because")).toBe(false);
+      expect(byId.get(claudeWork)).toEqual({ why: "refused", until: null, because: "plan" });
+      expect(byId.get(deepseek)).toBeUndefined();
     }).pipe(
       Effect.provideService(NablaAccountRoom, {
         turnEnded: () => Effect.void,
@@ -349,6 +353,7 @@ describe("NablaEngineApi.listEngines", () => {
               snapshot({ models }),
               snapshot({ instanceId: claudeWork, models }),
               snapshot({ instanceId: codex, driver: ProviderDriverKind.make("codex") }),
+              harness({}),
             ]),
           }),
         ),

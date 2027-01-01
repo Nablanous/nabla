@@ -381,6 +381,7 @@ describe("thread workflows", () => {
         { id: "newest-queued", status: "queued", ordinal: 3 },
         { id: "older-completed", status: "completed", ordinal: 1 },
         { id: "newest-finished", status: "waiting", ordinal: 2 },
+        { id: "beside", status: "completed", ordinal: 4, besideConversation: true },
       ],
     } as never;
 

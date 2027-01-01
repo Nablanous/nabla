@@ -5,6 +5,7 @@ import { connectApi } from '../api.js'
 import { pairConnectDevice, runtimeHandleNow } from '../features/chat/runtimeHost.js'
 import { openPlace } from '../features/engine-chat/placeOpener.js'
 import { CONNECT_AUTH_CHANGED } from './connectAccount.js'
+import { forgetLastSeenScope } from './lastSeen.js'
 
 const PIN_KEY = 'nabla.connect.pinnedHostId'
 const SELECTED_KEY = 'nabla.connect.selectedHostId'
@@ -147,8 +148,16 @@ export async function refreshConnectHosts({ force = false } = {}) {
     if (read.devicesOf !== undefined && read.devicesOf !== state.devicesOf) {
       resumes.clear()
       paired.clear()
+      // Connect 계정이 바뀌면 이전 계정의 다른 컴퓨터 기억을 비운다(D927)
+      forgetLastSeenScope('remote')
     }
+    const prevHosts = state.hosts
     Object.assign(state, read, { loaded: true, inFlight: null })
+    for (const prev of prevHosts) {
+      if (prev.isSelf || !prev.connected) continue
+      const stillConnected = state.hosts.some((h) => h.deviceId === prev.deviceId && h.connected)
+      if (!stillConnected) forgetLastSeenScope(`computer:${prev.deviceId}`)
+    }
     for (const [id, proxy] of paired) {
       if (!state.hosts.some((h) => h.deviceId === id && sameProxy(h, proxy))) paired.delete(id)
     }
