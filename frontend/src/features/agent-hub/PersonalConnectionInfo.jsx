@@ -4,7 +4,7 @@ import { api } from '../../api.js'
 import { Row } from '../../components/AgentDetail.jsx'
 import IconButton from '../../components/IconButton.jsx'
 import Modal, { ModalHeader } from '../../components/Modal.jsx'
-import { PrivateInline } from '../../components/PrivateText.jsx'
+import PrivateText, { PrivateInline } from '../../components/PrivateText.jsx'
 import { IconCheck, IconCopy, IconX } from '../../components/icons.jsx'
 import { useLiveProjects } from '../../lib/liveData.js'
 import { clonePath } from '../../lib/projects.js'
@@ -63,7 +63,8 @@ export default function PersonalConnectionInfo({ id, service, account = '', emai
       <ModalHeader title="Connection details" onClose={onClose} />
       <div className="settings-group">
         <Row k="Service" v={service} testId="personal-agent-service" />
-        <Row k="Account" testId="personal-agent-account" v={account || email ? <PrivateInline text={[account, email].filter(Boolean).join(' · ')} /> : null} />
+        <Row k="Account" testId="personal-agent-account" v={account ? <PrivateInline text={account} /> : null} />
+        {email && <Row k="Nabla account" testId="personal-agent-nabla-account" v={<PrivateText value={email} wrap />} />}
         <Row k="Runs on" v={runsOn} />
         <Row k="Same access as" v={sharedWith.join(', ')} testId="personal-agent-same-access" />
         <Row k="Connection ID" mono v={id} testId="personal-agent-connection-id" />

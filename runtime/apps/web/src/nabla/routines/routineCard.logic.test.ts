@@ -68,6 +68,17 @@ describe("what Nabla says of a Routine", () => {
     expect(readNablaRoutine({ ...routine, name: " " })).toBeNull();
   });
 
+  it("keeps all 17 facts through Report on a full routine card", () => {
+    const facts = [
+      ...Array.from({ length: 13 }, (_, i) => ({ title: `Fact ${i + 1}`, text: "Value" })),
+      { title: "Time limit", text: "1 hour" },
+      { title: "Runs per day", text: "3" },
+      { title: "Calls per run", text: "12" },
+      { title: "Report", text: "After every run" },
+    ];
+    expect(readNablaRoutine({ ...routine, on: false, facts })?.facts).toEqual(facts);
+  });
+
   it("keeps the full fixed Decision input in the saved routine's details", () => {
     const input = "a".repeat(65_535) + "b";
     const read = readNablaRoutine({ ...routine, facts: [{ title: "Fixed text", text: input }] });

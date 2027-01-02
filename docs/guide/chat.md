@@ -126,7 +126,7 @@ Your assistants’ conversations appear alongside your other chats, below any pi
 
 While an agent works, its thread moves to **Working** unless it’s pinned. It returns when the agent finishes or needs your reply or approval. **Working**, **Snoozed** and **Settled** each show your own chats first, then organization threads. Folding the organization keeps these sections in view.
 
-Select **Settle** on a thread you are done with, and it moves to **Settled**, a folded part at the bottom of the list. A thread that has been quiet for 7 days, or whose pull request was merged, moves there by itself. Select **Settled** to open or fold it. Nothing in it is deleted, and a new message brings a thread back to the top. Right-click a thread to pin it, rename it, mark it unread or snooze it until later. **Delete** removes the conversation for good.
+Select **Settle** on a thread you are done with, and it moves to **Settled**, a folded part at the bottom of the list. A thread that has been quiet for 7 days, or whose pull request was merged, moves there by itself. Select **Settled** to open or fold it. Nothing in it is deleted, and a new message brings a thread back to the top. Right-click a thread to pin it, rename it, mark it unread or snooze it until later. **Delete** takes a thread off the list, and you cannot bring it back. Its text stays in Nabla's data on the computer it ran on until you [remove that data](updates-and-data.md#remove-your-data-too).
 
 ## Talk in a channel
 

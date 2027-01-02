@@ -575,6 +575,7 @@ def _slot(ident: str) -> dict:
 
 def _usage(payload: dict) -> dict:
     # 같은 숫자 검증·미상·실측/추정 구분을 사용량 원장과 공유한다.
+    payload = tracking_kinds.read_usage(payload)
     target = usage_ledger.empty()
     usage_ledger._add(target, {
         "seconds": _number(payload.get("seconds")), "cost_usd": _number(payload.get("cost_usd")),

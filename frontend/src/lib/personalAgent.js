@@ -12,6 +12,23 @@ export const SERVICE_LABELS = {
   chatgpt: 'ChatGPT', claude: 'Claude', cursor: 'Cursor', gemini: 'Gemini', muse: 'Muse',
 }
 
+// 서버가 비서에 붙이는 이름(backend/assistants.py 의 TITLES). 다른 컴퓨터의 주소는 여기서 찾을 수 없다.
+export const TITLES = {
+  'grok-bot': 'Grok Bot', dot: 'ChatGPT dot', muse: 'Meta Muse', 'claude-duet': 'Claude Duet',
+  gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude',
+}
+
+export function serviceOfName(name) {
+  if (typeof name !== 'string') return null
+  const base = name.trim().replace(/ \d+$/, '').toLowerCase()
+  for (const table of [TITLES, SERVICE_LABELS]) {
+    for (const [service, title] of Object.entries(table)) {
+      if (service !== 'other' && title.toLowerCase() === base) return service
+    }
+  }
+  return null
+}
+
 /** 얼굴(`AgentAvatar` 의 `agentRef`) - 벤더 마크가 분명한 서비스만. 나머지는 중립 마크로 그려진다(D198 - 모르는 얼굴을 지어내지 않는다). */
 export const SERVICE_FACE = { hermes: 'hermes', 'claude-scheduled': 'claude', spark: 'gemini' }
 /** 서비스 이름 -> 벤더 마크의 하네스 id(없으면 null). */

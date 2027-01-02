@@ -41,6 +41,7 @@ const drawnPictures = (mark) => mark.evaluate(async (el) => {
   const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
   const out = []
   for (const img of el.tagName === 'IMG' ? [el] : el.querySelectorAll('img')) {
+    await img.decode()                                         // 그림이 뜨기 전에는 `currentSrc` 가 비어 그림 대신 이 페이지를 읽는다
     const res = await fetch(img.currentSrc)
     out.push((res.headers.get('content-type') || '').includes('svg')
       ? hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode((await res.text()).replace(/\s+/g, '').replace(/"/g, "'"))))
@@ -182,7 +183,9 @@ const LOCAL_MODEL = { 'local-models': 'my-own-model', cohere: 'command-r:35b', b
 const localModelFor = (key) => LOCAL_MODEL[key] || Object.keys(MANIFEST.ids.model).find((family) => MANIFEST.ids.model[family] === key)
 // 에이전트 카드로는 닿지 않는 로고 — 클라우드 개인 에이전트의 얼굴(소유자가 고른 아바타 셋 · Claude Duet 의 앱 아이콘)과 Apps 카탈로그 앱의 마크는 아래 시험과 apps 스펙이, 전문 도구의 마크(D843)는
 // tests/governance/test_agent_logos.py 와 agent-logos.spec.js 가 잰다
+// API 키에만 쓰는 마크 중 Perplexity 와 TypeSafe 는 decision-screens.spec.js 가, Artificial Analysis 는 아래 Settings › API keys 시험이 잰다.
 const PERSONAL_ONLY = new Set(['dot-avatar', 'grok-bot-avatar', 'muse-avatar', 'claude-duet',
+  'perplexity', 'typesafe', 'artificial-analysis',
   ...[...Object.values(MANIFEST.ids.app), ...Object.values(MANIFEST.ids.tool)].filter((key) => !harnessFor(key) && !localModelFor(key))])
 
 function galleryRoster() {
@@ -348,7 +351,7 @@ for (const theme of THEMES) {
     for (const [id, logo] of Object.entries(BOTS)) await expect(one(`bot-${id}`), `bot ${id}`).toHaveAttribute('data-logo', logo)
     // DeepSeek 의 키는 Providers 에 제 줄이 없다 - 그 키로 도는 하네스의 줄(`sub-deepseek`)이 선다(D880)
     for (const [env, logo] of Object.entries(KEYS).filter(([name]) => name !== 'DEEPSEEK_API_KEY')) await expect(one(`key-${env}`), `API key ${env}`).toHaveAttribute('data-logo', logo)
-    // 마크 없는 것(범용 봇 · Artificial Analysis 키)은 글자가 아니라 사람들 아이콘이다
+    // 마크가 없는 범용 봇은 사람들 아이콘이다
     await expect(one('bot-other')).toHaveCount(0)
     await expect(entry('bot-other').locator('svg').first()).toBeVisible()
     expectAccessibleAndLoaded(await auditLogos(page, '[data-testid="agent-hub-connect"]'), 'Agent Hub › Providers')
@@ -356,7 +359,7 @@ for (const theme of THEMES) {
     const keys = await openSettings(page, 'keys')
     const key = (testId) => keys.getByTestId(testId).locator('[data-logo]')
     for (const [env, logo] of Object.entries(KEYS)) await expect(key(`connect-key-${env}`), `API key ${env}`).toHaveAttribute('data-logo', logo)
-    await expect(key('connect-key-AA_API_KEY')).toHaveCount(0)
+    await expect(key('connect-key-AA_API_KEY')).toHaveAttribute('data-logo', 'artificial-analysis')
     expectAccessibleAndLoaded(await auditLogos(page, '[data-testid="settings-api-keys"]'), 'Settings › API keys')
     expect(external).toEqual([])
   })

@@ -196,7 +196,8 @@ test('list and detail distinguish routing outcomes and link to API keys', async 
   await page.getByTestId('routine-details').hover()
   await shot(page, 'outcomes')
   await button(page.getByTestId('routine-details'), 'API keys').click()
-  await expect(page).toHaveURL(/settings\/api-keys/)
+  // 앱은 주소의 해시로 절을 열고 곧 지운다(D670) - 주소가 아니라 열린 절을 본다
+  await expect(page.getByTestId('settings')).toHaveAttribute('data-section', 'api-keys')
 })
 
 const gated = { ...base, condition, condition_display: display }

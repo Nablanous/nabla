@@ -54,6 +54,8 @@ export interface BrowserUseCaller extends CallingTurn {
 export interface BrowserUseReply {
   readonly text: string;
   readonly picture: PagePicture | undefined;
+  /** Whether the text has words that the page wrote. */
+  readonly quotes?: boolean;
 }
 
 export class BrowserUse extends Context.Service<
@@ -398,7 +400,8 @@ export const makeBrowserUse = Effect.gen(function* () {
       first.push(`The browser still saves ${names}. Look again for where it is.`);
     }
     if ((view.look === "" || isBlank(view)) && first.length > 0) {
-      return { text: first.join("\n"), picture: undefined };
+      const quotes = status.dialog !== undefined && status.dialog !== null;
+      return { text: first.join("\n"), picture: undefined, quotes };
     }
 
     const { list, told } = view;
@@ -440,6 +443,7 @@ export const makeBrowserUse = Effect.gen(function* () {
         .filter((line) => line !== "")
         .join("\n"),
       picture: Result.isSuccess(shown) ? shown.success.picture : undefined,
+      quotes: true,
     };
   });
 

@@ -1,11 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
-import { beforeEach, vi } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, vi } from "vite-plus/test";
 
 import type {
   ElicitationRequest,
@@ -82,7 +83,10 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Tool } from "effect/ai";
 import { formatClaudeResumeCompactionQuestion } from "@nabla-engine/shared/claudeCompaction";
-import { backgroundWorkHoldsCompletion } from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  derivePendingBackgroundWork,
+} from "@nabla-engine/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 import { getModelSelectionStringOptionValue } from "@nabla-engine/shared/model";
 import { SpawnExecutableResolution } from "@nabla-engine/shared/shell";
@@ -149,6 +153,21 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof ClaudeSdk>()),
   resolveSettings: vi.fn(),
 }));
+
+// On Windows an adapter started without TEMP or TMP looks for its tasks' output under this
+// computer's own temp folder. Nothing cleans what Claude Code leaves there, so on a busy computer
+// every look walked thousands of folders and the tests ran out of time.
+const ownTemp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-adapter-test-"));
+
+beforeAll(() => {
+  vi.stubEnv("TEMP", ownTemp);
+  vi.stubEnv("TMP", ownTemp);
+});
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+  NodeFS.rmSync(ownTemp, { recursive: true, force: true, maxRetries: 5 });
+});
 
 beforeEach(() => {
   vi.mocked(ClaudeSdk.resolveSettings).mockReset().mockResolvedValue({
@@ -4805,6 +4824,106 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect.each([
+    { scenario: "carried totals", version: "2.1.277", previous: 100, extra: 9 },
+    { scenario: "unseen session", version: "2.1.285", previous: null, extra: undefined },
+    { scenario: "lower totals", version: "2.1.285", previous: 200, extra: undefined },
+    { scenario: "unknown version", version: "unknown", previous: 100, extra: undefined },
+    { scenario: "missing version", version: undefined, previous: 100, extra: undefined },
+    { scenario: "legacy reset", version: "2.1.276", previous: 100, extra: 109 },
+  ])("counts Claude ledger growth after resume with $scenario", ({ version, previous, extra }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        freshQueueOnReopen: true,
+        close: (queue) => Queue.shutdown(queue),
+      });
+      const runTurn = Effect.fn("test.runLedgerTurn")(function* (ordinal: number, total: number) {
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: DateTime.makeUnsafe(0),
+            attemptId: RunAttemptId.make(`ledger-${ordinal}`),
+            text: `Turn ${ordinal}`,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+          }),
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            claude_code_version: version,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: `00000000-0000-4000-8000-00000000071${ordinal}`,
+          }),
+        );
+        if (ordinal === 1) {
+          yield* harness.offerAndWait(
+            makeSubagentTaskStartedFrame({
+              taskId: "ledger-agent",
+              toolUseId: "toolu-ledger-agent",
+              uuid: "00000000-0000-4000-8000-000000000730",
+            }),
+          );
+        }
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: `00000000-0000-4000-8000-00000000072${ordinal}`,
+            result: "Done",
+            modelUsage: {
+              sonnet: {
+                inputTokens: total,
+                outputTokens: total,
+                cacheReadInputTokens: 0,
+                cacheCreationInputTokens: 0,
+                webSearchRequests: 0,
+                costUSD: 0,
+                contextWindow: 200_000,
+                maxOutputTokens: 32_000,
+              },
+            },
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        return lastProviderTurn(harness.events).turnTokenUsage;
+      });
+      if (previous !== null) {
+        const first = yield* runTurn(1, previous);
+        assert.isTrue(first?.hasSubagents);
+        assert.deepEqual(first?.otherUsage, {
+          inputTokens: previous - 1,
+          outputTokens: previous - 1,
+        });
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId: lastProviderTurn(harness.events).id,
+          requestRuntimeRestart: true,
+        });
+      }
+      const resumed = yield* runTurn(2, 110);
+      assert.equal(harness.getOpenedOptions()?.resume, WAKE_NATIVE_SESSION);
+      assert.equal(resumed?.inputTokens, 1);
+      assert.equal(resumed?.outputTokens, 1);
+      assert.deepEqual(
+        resumed?.otherUsage,
+        extra === undefined ? undefined : { inputTokens: extra, outputTokens: extra },
+      );
+      const next = yield* runTurn(3, 115);
+      assert.deepEqual(next?.otherUsage, { inputTokens: 4, outputTokens: 4 });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("reports the session cwd on each process's first init, not on repeated inits", () =>
     Effect.gen(function* () {
       const initCwds: Array<string> = [];
@@ -7285,6 +7404,295 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       McpProviderSessions.layer,
       NodeServices.layer,
       NodeCrypto.layer,
+    );
+
+    const personalSteer = {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: MessageId.make("message-during-command"),
+      text: "Check the tests first.",
+      attachments: [],
+    } as const;
+    const streamBoundary = (type: "message_start" | "message_stop") =>
+      claudeSdkFrame({
+        type: "stream_event",
+        event: { type, message: { id: "msg_build" } },
+        parent_tool_use_id: null,
+        session_id: WAKE_NATIVE_SESSION,
+        uuid: `stream-${type}`,
+      });
+    const buildCall = (name = "Bash", parent: string | null = null) =>
+      claudeSdkFrame({
+        type: "assistant",
+        message: {
+          id: "msg_build",
+          model: "claude-sonnet-4-6",
+          role: "assistant",
+          type: "message",
+          content: [
+            {
+              type: "tool_use",
+              id: name === "Bash" ? WAKE_TOOL_USE_ID : "read-result",
+              name,
+              input: name === "Bash" ? { command: "sleep 20" } : { file_path: "result.txt" },
+            },
+          ],
+        },
+        parent_tool_use_id: parent,
+        session_id: WAKE_NATIVE_SESSION,
+        uuid: `build-${name}`,
+      });
+
+    const recordCommandMoves = Effect.gen(function* () {
+      const moved: Array<string> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: (id) =>
+          Effect.sync(() => {
+            moved.push(id);
+            return true;
+          }),
+      });
+      return { harness, moved };
+    });
+
+    it.effect("offers a personal steer before retrying a command move until registration", () =>
+      Effect.gen(function* () {
+        const steps: Array<string> = [];
+        let attempts = 0;
+        const harness = yield* makeWakeHarnessWithOptions({
+          offer: (message) =>
+            Effect.sync(() => {
+              if (message.priority === "now") steps.push("now");
+            }),
+          backgroundTasks: (id) =>
+            Effect.sync(() => {
+              steps.push(id);
+              return ++attempts === 4;
+            }),
+        });
+        const turn = yield* openTurn(harness, personalSteer);
+        yield* harness.offerAndWait(streamBoundary("message_start"));
+        yield* harness.offerAndWait(buildCall());
+        yield* harness.offerAndWait(streamBoundary("message_stop"));
+        yield* TestClock.adjust(1_500);
+        yield* turn.steer;
+        yield* TestClock.adjust(100);
+        assert.deepEqual(steps, ["now", WAKE_TOOL_USE_ID]);
+        yield* turn.send({ ...personalSteer, messageId: MessageId.make("second-steer") });
+        yield* TestClock.adjust(400);
+        assert.equal(attempts, 3);
+        yield* TestClock.adjust(2_000);
+        yield* turn.send({ ...personalSteer, messageId: MessageId.make("after-move") });
+        yield* TestClock.adjust(200);
+        assert.equal(attempts, 4);
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect.each([false, true])(
+      "waits for the complete command batch (later call: %s)",
+      (later) =>
+        Effect.gen(function* () {
+          const { harness, moved } = yield* recordCommandMoves;
+          const turn = yield* openTurn(harness, personalSteer);
+          yield* harness.offerAndWait(streamBoundary("message_start"));
+          yield* harness.offerAndWait(buildCall());
+          yield* turn.steer;
+          yield* TestClock.adjust(1_000);
+          assert.deepEqual(moved, []);
+          if (later) yield* harness.offerAndWait(buildCall("Read"));
+          yield* harness.offerAndWait(streamBoundary("message_stop"));
+          yield* TestClock.adjust(1_000);
+          assert.deepEqual(moved, later ? [] : [WAKE_TOOL_USE_ID]);
+        }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect("leaves the running command alone for agent, routine and server steers", () =>
+      Effect.gen(function* () {
+        const { harness, moved } = yield* recordCommandMoves;
+        const turn = yield* openTurn(harness);
+        yield* harness.offerAndWait(buildCall());
+        yield* turn.steer;
+        yield* turn.send({
+          ...personalSteer,
+          messageId: MessageId.make("routine"),
+          scheduledTaskId: ScheduledTaskId.make("daily"),
+        });
+        yield* turn.send({
+          ...personalSteer,
+          messageId: MessageId.make("server"),
+          creationSource: "server",
+        });
+        yield* TestClock.adjust(1_000);
+        assert.deepEqual(
+          harness.offeredMessages.slice(1).map((m) => m.priority),
+          ["next", "next", "next"],
+        );
+        assert.deepEqual(moved, []);
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    it.effect("moves a foreground agent without moving its nested command", () =>
+      Effect.gen(function* () {
+        const { harness, moved } = yield* recordCommandMoves;
+        const turn = yield* openTurn(harness, personalSteer);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "builder",
+            tool_use_id: "builder-call",
+            description: "Build",
+            subagent_type: "general-purpose",
+            is_backgrounded: false,
+            task_type: "local_agent",
+            prompt: "Build.",
+            uuid: "foreground-builder",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(buildCall("Bash", "builder-call"));
+        yield* turn.steer;
+        yield* TestClock.adjust(1_000);
+        assert.deepEqual(moved, ["builder-call"]);
+      }).pipe(Effect.scoped, Effect.provide(layers)),
+    );
+
+    const buildResult = (background: boolean, stdout = "") =>
+      claudeSdkFrame({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: WAKE_TOOL_USE_ID,
+              content: background
+                ? `Command was manually backgrounded by user with ID: ${WAKE_TASK_ID}.`
+                : "done",
+            },
+          ],
+        },
+        tool_use_result: {
+          stdout,
+          stderr: "",
+          interrupted: false,
+          ...(background ? { backgroundTaskId: WAKE_TASK_ID, backgroundedByUser: true } : {}),
+        },
+        parent_tool_use_id: null,
+        session_id: WAKE_NATIVE_SESSION,
+        uuid: "command-result",
+      });
+
+    it.effect.each(["read", "result", "turn end", "Stop", "session close"] as const)(
+      "interrupts an unanswered command move on %s",
+      (end) =>
+        Effect.gen(function* () {
+          const started = yield* Deferred.make<void>();
+          const interrupted = yield* Deferred.make<void>();
+          yield* Effect.gen(function* () {
+            const harness = yield* makeWakeHarnessWithOptions({
+              backgroundTasks: () =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+                  ),
+                ),
+              close: Queue.shutdown,
+            });
+            const turn = yield* openTurn(harness, personalSteer);
+            yield* harness.offerAndWait(buildCall());
+            yield* turn.steer;
+            yield* TestClock.adjust(1);
+            assert.isTrue(yield* Deferred.isDone(started));
+            if (end === "session close") return;
+            if (end === "read") {
+              yield* turn.send(agentMessage);
+              yield* turn.lifecycle(1, "started");
+            } else if (end === "result") {
+              yield* harness.offerAndWait(buildResult(false));
+            } else if (end === "turn end") {
+              yield* turn.answer(0, "Done.");
+            } else {
+              yield* harness.runtime.interruptTurn({
+                providerThread: harness.providerThread,
+                providerTurnId: turn.providerTurnId,
+              });
+            }
+            assert.isTrue(yield* Deferred.isDone(interrupted));
+          }).pipe(Effect.scoped);
+          assert.isTrue(yield* Deferred.isDone(interrupted));
+        }).pipe(Effect.provide(layers)),
+    );
+
+    it.effect("keeps a moved command on its original row until the task reports its result", () =>
+      Effect.gen(function* () {
+        const { harness, moved } = yield* recordCommandMoves;
+        const turn = yield* openTurn(harness, personalSteer);
+        const rows = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "command_execution"
+              ? [event.turnItem]
+              : [],
+          );
+        yield* harness.offerAndWait(buildCall());
+        yield* turn.steer;
+        yield* turn.lifecycle(1, "queued");
+        yield* TestClock.adjust(1);
+        assert.deepEqual(moved, [WAKE_TOOL_USE_ID]);
+        yield* harness.offerAndWait(claudeSdkFrame({ ...wakeTaskStarted, is_backgrounded: false }));
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "background_tasks_changed",
+            tasks: [
+              {
+                task_id: WAKE_TASK_ID,
+                task_type: "local_bash",
+                description: WAKE_TASK_DESCRIPTION,
+              },
+            ],
+            uuid: "moved-command-roster",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.offerAndWait(buildResult(true, "1 of 2 built"));
+        yield* harness.offerAndWait(turnOneResult);
+        yield* turn.lifecycle(1, "cancelled");
+        yield* turn.lifecycle(1, "started");
+        yield* turn.answer(1, "I will check the tests.");
+        yield* harness.awaitTerminal(1);
+        const first = rows()[0]!;
+        const thread = providerThreadRosterEvents(harness.events).at(-1)!.providerThread;
+        const task = thread.pendingBackgroundTasks?.[0];
+        assert.isDefined(task);
+        assert.deepInclude(task, {
+          taskId: WAKE_TASK_ID,
+          kind: "command",
+          nativeItemId: WAKE_TOOL_USE_ID,
+          command: "sleep 20",
+          itemId: first.id,
+          sourceThreadId: harness.threadId,
+        });
+        assert.isTrue(rows().every((row) => row.status === "running" && row.completedAt === null));
+        assert.deepEqual(
+          derivePendingBackgroundWork({
+            latestRun: { id: first.runId!, ordinal: 1, status: "completed" },
+            providerThreads: [thread],
+            turnItems: [rows().at(-1)!],
+          }),
+          [task],
+        );
+        const beforeNotification = rows().length;
+        yield* harness.offerAndWait(wakeNotification);
+        yield* harness.until(() => rows().length > beforeNotification);
+        assert.deepInclude(rows().at(-1), {
+          id: first.id,
+          runId: first.runId,
+          status: "completed",
+          output: `1 of 2 built\n${WAKE_SUMMARY}`,
+        });
+      }).pipe(Effect.scoped, Effect.provide(layers)),
     );
 
     it.effect("waits for the step Claude is on and moves no subagent aside", () =>

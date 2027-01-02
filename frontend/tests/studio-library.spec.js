@@ -762,7 +762,7 @@ test.describe('with a stubbed library', () => {
     await enter(page, 'tools')
     await expect(studio(page).getByTestId('studio-views').getByRole('radio')).toHaveText(['Workflows', 'Agents', 'Tools', 'Skills'])
     await page.getByTestId('studio-tools-new').click()
-    await expect(page.getByTestId('tool-type').getByRole('radio')).toHaveText(['Text', 'JSON'])
+    await expect(page.getByTestId('tool-type').getByRole('radio')).toHaveText(['Text', 'JSON', 'Decision'])
     await expect(await palette(page, 'open custom mcp', 'studio-mcp')).toHaveCount(0)
     await expect(await palette(page, 'open tools', 'studio-tools')).toHaveCount(1)                  // 앞 줄이 없는 것은 팔레트가 비어서가 아니다
   })

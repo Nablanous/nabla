@@ -10,6 +10,7 @@ function entry(
     readonly workflowName?: string | null;
     readonly at?: string | null;
     readonly sequence?: number;
+    readonly description?: string | null;
   } = {},
 ): {
   readonly check: PullRequestCheck;
@@ -18,7 +19,7 @@ function entry(
   readonly sequence?: number;
 } {
   return {
-    check: { name, status, description: null, url: null },
+    check: { name, status, description: extra.description ?? null, url: null },
     workflowName: extra.workflowName ?? null,
     at: extra.at ?? null,
     ...(extra.sequence === undefined ? {} : { sequence: extra.sequence }),
@@ -215,5 +216,56 @@ describe("dedupeChecks", () => {
     ]);
 
     expect(checks.map((check) => check.name)).toEqual(["CI / build", "build"]);
+  });
+
+  it.each(["failure", "cancelled", "success", "pending"] as const)(
+    "never lets a later skipped run displace %s in either listing order",
+    (status) => {
+      const earlier = entry("test", status, {
+        workflowName: "CI",
+        at: "2026-08-11T12:10:00Z",
+      });
+      const skipped = entry("test", "skipped", {
+        workflowName: "CI",
+        at: "2026-08-11T12:20:00Z",
+      });
+
+      expect(
+        [
+          [earlier, skipped],
+          [skipped, earlier],
+        ].map((runs) => dedupeChecks(runs).map((check) => check.status)),
+      ).toEqual([[status], [status]]);
+    },
+  );
+
+  it("keeps the newer non-skipped result when a later run is skipped", () => {
+    const checks = dedupeChecks([
+      entry("test", "failure", { workflowName: "CI", at: "2026-08-11T12:10:00Z" }),
+      entry("test", "success", { workflowName: "CI", at: "2026-08-11T12:20:00Z" }),
+      entry("test", "skipped", { workflowName: "CI", at: "2026-08-11T12:30:00Z" }),
+    ]);
+
+    expect(checks.map((check) => check.status)).toEqual(["success"]);
+  });
+
+  it("keeps the newer skipped run when every run of a check was skipped", () => {
+    const older = entry("test", "skipped", {
+      workflowName: "CI",
+      at: "2026-08-11T12:10:00Z",
+      description: "older skip",
+    });
+    const newer = entry("test", "skipped", {
+      workflowName: "CI",
+      at: "2026-08-11T12:20:00Z",
+      description: "newer skip",
+    });
+
+    expect(
+      [
+        [older, newer],
+        [newer, older],
+      ].map((runs) => dedupeChecks(runs).map((check) => [check.status, check.description])),
+    ).toEqual([[["skipped", "newer skip"]], [["skipped", "newer skip"]]]);
   });
 });

@@ -46,6 +46,7 @@ import {
   claudeLedgerDelta,
   claudeModelLedger,
   claudeReportedContextWindows,
+  claudeResumeLedger,
   normalizeClaudeTurnTokenUsage,
   runningClaudeTurnTokenUsage,
   type ClaudeLedgerUsage,
@@ -578,8 +579,8 @@ export const ClaudeProviderCapabilitiesV2 = {
     emitsTurnCompleted: true,
     supportsInterrupt: true,
     supportsActiveSteering: true,
-    // Only the person's own words stop the work in hand (`nabla/claudeSteer.ts`), so a notice the
-    // engine steers by itself is read between two steps.
+    // Only a person can interrupt a tool or move a command aside (`nabla/claudeSteer.ts`).
+    // Claude reads engine notices between steps.
     activeSteeringConfirmsRead: true,
     supportsSteeringByInterruptRestart: false,
     supportsQueuedMessages: true,
@@ -5173,6 +5174,8 @@ interface ActiveClaudeTurnContext {
       readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
       readonly liveQuery: ClaudeLiveQueryContext;
       readonly reportUnread: boolean;
+      // Set only once the CLI has been offered the person's message.
+      readonly direct?: true;
       readonly cancelledAtStop?: true;
       // Claude said it holds this steer, so it starts it once the step or the answer it is on ends.
       readonly held: boolean;
@@ -5180,6 +5183,9 @@ interface ActiveClaudeTurnContext {
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
   readonly steerUuids: Set<string>;
+  readonly steerBackgroundMoves: Map<string, Fiber.Fiber<void>>;
+  // Unresolved top-level calls in arrival order, keyed to their assistant message.
+  readonly unresolvedToolUseBatches: Map<string, string>;
   // Claude can run another model than requested, such as when an organization disallows it.
   executedModel: string | undefined;
 }
@@ -5238,8 +5244,6 @@ interface ClaudeLiveQueryContext {
   readonly subagentsFromEarlierProcesses: ReadonlySet<ActiveClaudeSubagent>;
   // Subagents this process still ran when a replacement took over; only its exit can end them.
   handedOffSubagents: ReadonlySet<ActiveClaudeSubagent>;
-  // The SDK's per-process model ledger at the last result; a new process starts at zero.
-  modelLedger: ClaudeModelLedger | undefined;
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string;
@@ -6022,6 +6026,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
         // Wake buffers replay result frames, so ledger growth is measured once on arrival.
         const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
+        const lastLedgerBySession = new Map<string, ClaudeModelLedger>();
         const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
         // A worktree handoff changes the project settings even within one session.
         let bypassCache: { cwd: string | null; availability: ClaudeBypassAvailability } | null =
@@ -7175,8 +7180,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             : { model: input.context.executedModel }),
         });
 
+        type ToolOwner = Pick<ActiveClaudeTurnContext, "input" | "providerTurnId">;
         const buildToolCallArtifacts = (input: {
-          readonly context: ActiveClaudeTurnContext | null;
+          readonly context: ToolOwner | null;
           readonly nativeItemId: string;
           readonly toolName: string;
           readonly classification: ClaudeToolClassification;
@@ -9313,11 +9319,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         });
 
         const endToolCalls = Effect.fnUntraced(function* (input: {
-          readonly context: ActiveClaudeTurnContext | null;
+          readonly context: ToolOwner | null;
           readonly toolCalls: ReadonlyArray<ActiveClaudeToolCall>;
+          readonly output?: ClaudeNativeToolOutput;
           readonly status: Extract<
             OrchestrationV2ProviderTurn["status"],
-            "interrupted" | "failed" | "cancelled"
+            "interrupted" | "failed" | "cancelled" | "completed"
           >;
           readonly completedAt: DateTime.Utc;
         }) {
@@ -9335,7 +9342,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 rootNodeId: toolCall.rootNodeId,
                 parentNodeId: toolCall.parentNodeId,
                 ordinal: toolCall.ordinal,
-                output: NO_CLAUDE_NATIVE_TOOL_OUTPUT,
+                output: input.output ?? NO_CLAUDE_NATIVE_TOOL_OUTPUT,
                 status: input.status,
                 startedAt: toolCall.startedAt,
                 updatedAt: input.completedAt,
@@ -9344,6 +9351,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           }
         });
+        // A Bash result with a task id only acknowledges the move. The notification can arrive
+        // after the turn (or during the next one), so keep the original owner with the command.
+        const backgroundCommands = new Map<
+          string,
+          {
+            readonly query: ClaudeAgentSdkQuerySession;
+            readonly context: ToolOwner;
+            readonly call: ActiveClaudeToolCall;
+            // What it had written when it moved. The notification of its end repeats none of it.
+            readonly written: string;
+          }
+        >();
+        const endBackgroundCommand = Effect.fnUntraced(function* (
+          taskId: string,
+          status: "completed" | "failed" | "cancelled",
+          summary?: string,
+        ) {
+          const command = backgroundCommands.get(taskId);
+          if (command === undefined) return;
+          backgroundCommands.delete(taskId);
+          const text = [command.written, summary ?? ""].filter((part) => part.length > 0).join("\n");
+          yield* endToolCalls({
+            context: command.context,
+            toolCalls: [command.call],
+            status,
+            ...(text.length === 0 ? {} : { output: { type: "content_block", value: text } as const }),
+            completedAt: yield* DateTime.now,
+          });
+        });
+
         const endSubagentCallsOfClosedQuery = Effect.fnUntraced(function* (
           nativeThreadId: string,
           status: "interrupted" | "failed",
@@ -9377,6 +9414,83 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(delivery === undefined ? {} : { delivery }),
           });
 
+        const hasDirectSteer = (context: ActiveClaudeTurnContext) =>
+          context.pendingSteers.size > 0 &&
+          Array.from(context.pendingSteers.values()).some((steer) => steer.direct);
+
+        // Claude can start the next call as soon as the command moves, before its output is ready.
+        const hasLaterCallInBatch = (context: ActiveClaudeTurnContext, toolUseId: string) => {
+          const batch = context.unresolvedToolUseBatches.get(toolUseId);
+          let after = false;
+          for (const [id, other] of context.unresolvedToolUseBatches) {
+            if (after && other === batch) return true;
+            if (id === toolUseId) after = true;
+          }
+          return false;
+        };
+
+        const stopSteerBackgroundMoves = (context: ActiveClaudeTurnContext) =>
+          Fiber.interruptAll([...context.steerBackgroundMoves.values()]);
+
+        const scheduleSteerBackgroundMoves = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+          live: ClaudeLiveQueryContext,
+        ) {
+          if (!hasDirectSteer(context)) return;
+          for (const [toolUseId, call] of context.toolCalls) {
+            const batch = context.unresolvedToolUseBatches.get(toolUseId);
+            if (
+              call.classification.itemType !== "command_execution" ||
+              inputRecordValue(call.input, "run_in_background") === true ||
+              // Permission callbacks and nested commands have no root assistant batch.
+              batch === undefined ||
+              batch === context.reasoning.messageId ||
+              context.steerBackgroundMoves.has(toolUseId) ||
+              hasLaterCallInBatch(context, toolUseId)
+            ) {
+              continue;
+            }
+            // The SDK can show a command several seconds before it accepts a move.
+            const move = Effect.gen(function* () {
+              if (
+                !hasDirectSteer(context) ||
+                context.steersClosed ||
+                live.stopping ||
+                (yield* Ref.get(activeTurn)) !== context ||
+                (yield* Ref.get(queryContext)) !== live ||
+                (yield* Ref.get(interruptedTurns)).has(context.providerTurnId) ||
+                !context.toolCalls.has(toolUseId) ||
+                !context.unresolvedToolUseBatches.has(toolUseId) ||
+                hasLaterCallInBatch(context, toolUseId)
+              ) {
+                return;
+              }
+              return yield* live.query.backgroundTasks(toolUseId);
+            });
+            const fiber = yield* move.pipe(
+              Effect.repeat({
+                schedule: Schedule.spaced("200 millis"),
+                while: (moved) => moved === false,
+              }),
+              Effect.asVoid,
+              Effect.catch((cause) =>
+                Effect.logWarning("orchestration-v2.claude-steer-background-command-failed", {
+                  toolUseId,
+                  cause,
+                }),
+              ),
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  context.steerBackgroundMoves.delete(toolUseId);
+                }),
+              ),
+              Effect.forkIn(sessionScope),
+            );
+            // Keep a successful move until the tool result, even if another steer arrives first.
+            context.steerBackgroundMoves.set(toolUseId, fiber);
+          }
+        });
+
         const markSteersAccepted = Effect.fnUntraced(function* (
           context: ActiveClaudeTurnContext,
           message: SDKMessage,
@@ -9399,6 +9513,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // A result contradicting a confirmed cancellation leaves delivery uncertain.
             if (message.type === "result" && steer.cancelledAtStop) continue;
             context.pendingSteers.delete(uuid);
+            if (steer.direct && !hasDirectSteer(context)) yield* stopSteerBackgroundMoves(context);
             yield* emitSteerStatus(context, steer.message.messageId, "completed");
           }
         });
@@ -9422,6 +9537,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
+          yield* stopSteerBackgroundMoves(input.context);
           yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
           if (input.status === "completed") {
             yield* assistantDeltas.flushTurn(input.context.nativeTurnId);
@@ -9824,13 +9940,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return now;
         });
 
-        const endSubagentsOfClosedQuery = Effect.fnUntraced(function* (input: {
+        const endBackgroundWorkOfClosedQuery = Effect.fnUntraced(function* (input: {
           readonly closedQuery: ClaudeLiveQueryContext;
           readonly context: ActiveClaudeTurnContext;
           readonly subagents: Iterable<readonly [string, ActiveClaudeSubagent]>;
           readonly buffered: ReadonlyArray<SDKMessage> | undefined;
           readonly interrupted: boolean;
         }) {
+          for (const [taskId, command] of backgroundCommands) {
+            if (command.query === input.closedQuery.query) {
+              yield* endBackgroundCommand(taskId, input.interrupted ? "cancelled" : "failed");
+            }
+          }
           for (const [taskId, subagent] of input.subagents) {
             if (
               subagent.task.status !== "running" ||
@@ -9874,7 +9995,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ) {
           const context = closedQuery.lastTurn;
           if (context === null) return;
-          yield* endSubagentsOfClosedQuery({
+          yield* endBackgroundWorkOfClosedQuery({
             closedQuery,
             context,
             subagents: [...(yield* Ref.get(sessionSubagentsByTaskId))].filter(([, subagent]) =>
@@ -9920,7 +10041,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* resetBackgroundTaskStateForNativeThreadProcess(closedQuery.nativeThreadId);
           }
           // Preserve buffered outcomes before Stop clears the wake buffer.
-          yield* endSubagentsOfClosedQuery({
+          yield* endBackgroundWorkOfClosedQuery({
             closedQuery,
             context,
             subagents,
@@ -10437,6 +10558,24 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           });
         });
 
+        const commandRosterDetails = (launch: ActiveClaudeToolCall | undefined) => {
+          if (
+            launch?.classification.itemType !== "command_execution" &&
+            launch?.toolName !== "Monitor"
+          )
+            return {};
+          const command = firstStringInputField(launch.input, ["command"]);
+          if (command === undefined) return {};
+          return {
+            command,
+            itemId: idAllocator.derive.turnItemFromProviderItem({
+              driver: CLAUDE_PROVIDER,
+              nativeItemId: launch.nativeItemId,
+            }),
+            sourceThreadId: launch.threadId,
+          };
+        };
+
         const applyBackgroundTaskRosterMessage = Effect.fnUntraced(function* (input: {
           readonly nativeThreadId: string;
           readonly message: SDKMessage;
@@ -10506,22 +10645,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               message.tool_use_id === undefined || input.activeContext === null
                 ? undefined
                 : findToolCall(input.activeContext, message.tool_use_id);
-            const command =
-              launch?.classification.itemType === "command_execution" ||
-              launch?.toolName === "Monitor"
-                ? firstStringInputField(launch.input, ["command"])
-                : undefined;
             yield* upsertPendingBackgroundTask(input.nativeThreadId, {
-              ...(launch === undefined || command === undefined
-                ? {}
-                : {
-                    itemId: idAllocator.derive.turnItemFromProviderItem({
-                      driver: CLAUDE_PROVIDER,
-                      nativeItemId: launch.nativeItemId,
-                    }),
-                    sourceThreadId: launch.threadId,
-                  }),
-              ...(command === undefined ? {} : { command }),
+              ...commandRosterDetails(launch),
               ...claudePendingBackgroundTask({
                 taskId: message.task_id,
                 taskType: claudeTaskTypeFromSdkMessage(message),
@@ -10538,6 +10663,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
             rosterChanged = true;
           } else if (message.type === "system" && message.subtype === "task_notification") {
+            yield* endBackgroundCommand(
+              message.task_id,
+              claudeTaskOutcome(message.status),
+              message.summary,
+            );
             yield* endClaudeMonitorTasks((taskId) => taskId === message.task_id);
             yield* Ref.update(toolUseIdsByTaskId, (current) => {
               if (!current.has(message.task_id)) return current;
@@ -10866,6 +10996,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.streamUsage =
                 usage === undefined ? null : { messageId: event.message.id, usage };
               if (usage !== undefined) yield* emitContextUsage(context, usage, true);
+            } else if (event.type === "message_stop") {
+              reasoning.messageId = null;
+              yield* scheduleSteerBackgroundMoves(context, liveQuery);
             } else if (event.type === "message_delta") {
               const usage: typeof event.usage | undefined = event.usage;
               const stream = context.streamUsage;
@@ -11687,6 +11820,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           const toolPresentations = claudeToolPresentationsFromAssistantMessage(message);
           for (const toolUse of claudeToolUseBlocksFromAssistantMessage(message)) {
+            if (message.type === "assistant" && parentToolUseIdFromSdkMessage(message) === null) {
+              context.unresolvedToolUseBatches.set(toolUse.id, message.message.id);
+            }
             context.nativeAssistantToolNames.set(toolUse.id, toolUse.name);
             const nativeToolInput = claudeNativeToolInputFromUnknown(toolUse.input);
             if (toolUse.name === "Agent") {
@@ -11735,6 +11871,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           for (const { toolResult, output } of claudeToolResultEntriesFromMessage(message)) {
             // A foreground fork's stream opens with a placeholder result for its own launch call.
             if (parentToolUseIdFromSdkMessage(message) === toolResult.tool_use_id) continue;
+            context.unresolvedToolUseBatches.delete(toolResult.tool_use_id);
+            const move = context.steerBackgroundMoves.get(toolResult.tool_use_id);
+            if (move !== undefined) {
+              context.steerBackgroundMoves.delete(toolResult.tool_use_id);
+              yield* Fiber.interrupt(move);
+            }
             const subagent = yield* resolveSubagentByToolUseId(context, toolResult.tool_use_id);
             const runHandles = parseClaudeWorkflowRunHandles(claudeNativeToolOutputValue(output));
             if (subagent !== undefined && runHandles !== undefined) {
@@ -11774,6 +11916,61 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 toolInput: EMPTY_CLAUDE_NATIVE_TOOL_INPUT,
                 parentToolUseId,
               }));
+            const backgroundTaskId =
+              output.type === "structured_tool_use_result"
+                ? field(output.value, "backgroundTaskId")
+                : undefined;
+            if (
+              parentToolUseId === null &&
+              toolCall.runId !== null &&
+              toolCall.classification.itemType === "command_execution" &&
+              // A command that Claude started in the background did what its row says: it started.
+              inputRecordValue(toolCall.input, "run_in_background") !== true &&
+              typeof backgroundTaskId === "string" &&
+              backgroundTaskId.length > 0 &&
+              !isClaudeToolResultError(toolResult)
+            ) {
+              context.toolCalls.delete(toolCall.nativeItemId);
+              // The acknowledgement may already carry stdout or stderr. Keep it on the running row.
+              yield* emitToolCallArtifacts(
+                buildToolCallArtifacts({
+                  ...toolCall,
+                  context,
+                  toolInput: toolCall.input,
+                  presentation: toolCall.presentation,
+                  status: "running",
+                  updatedAt: yield* DateTime.now,
+                  output,
+                }),
+              );
+              backgroundCommands.set(backgroundTaskId, {
+                query: liveQuery.query,
+                context: { input: context.input, providerTurnId: context.providerTurnId },
+                call: toolCall,
+                // Without the fallback, which only says that the command moved.
+                written: claudeCommandOutputText({
+                  type: "structured_tool_use_result",
+                  value: claudeNativeToolOutputValue(output),
+                }),
+              });
+              // A foreground task_started carried no roster entry. Link the later snapshot
+              // to the same row as a command that started in the background.
+              const task = rosterForNativeThread(
+                yield* Ref.get(pendingBackgroundTasksByNativeThread),
+                liveQuery.nativeThreadId,
+              ).get(backgroundTaskId);
+              if (task?.itemId === undefined) {
+                yield* upsertPendingBackgroundTask(liveQuery.nativeThreadId, {
+                  ...task,
+                  kind: "command",
+                  taskId: backgroundTaskId,
+                  nativeItemId: toolCall.nativeItemId,
+                  ...commandRosterDetails(toolCall),
+                });
+                yield* emitRosterUpdate(liveQuery.nativeThreadId, context);
+              }
+              continue;
+            }
             const appOutput =
               parentToolUseId === null &&
               toolCall.runId !== null &&
@@ -13238,7 +13435,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 (subagent) => subagent.task.status === "running",
               ),
             ),
-            modelLedger: new Map(),
             taskOutputRoot: claudeTaskOutputRoot(
               adapterOptions.environment,
               path,
@@ -13258,6 +13454,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return context;
           });
+          let resumeLedgerPending = shouldResume;
+          let modelLedger: ClaudeModelLedger | undefined = shouldResume ? undefined : new Map();
           yield* querySession.messages.pipe(
             Stream.runForEach((message) =>
               sdkMessageLock.withPermits(1)(
@@ -13292,13 +13490,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }
                   if (message.type === "result") {
                     const ledger = claudeModelLedger(message.modelUsage);
-                    const growth = claudeLedgerDelta(context.modelLedger, ledger);
+                    const previous = resumeLedgerPending
+                      ? claudeResumeLedger(
+                          context.claudeCodeVersion,
+                          lastLedgerBySession.get(message.session_id),
+                        )
+                      : modelLedger;
+                    const growth = claudeLedgerDelta(previous, ledger);
                     if (growth !== undefined) resultLedgerUsage.set(message, growth);
-                    // A ledger that went backwards cannot anchor the next turn's growth.
-                    context.modelLedger =
-                      growth === undefined && context.modelLedger !== undefined
-                        ? undefined
-                        : ledger;
+                    // A reset across processes still gives the new process its first baseline.
+                    modelLedger =
+                      growth === undefined && modelLedger !== undefined ? undefined : ledger;
+                    resumeLedgerPending = false;
+                    if (Ref.getUnsafe(queryContext) === context) {
+                      if (ledger === undefined) lastLedgerBySession.delete(message.session_id);
+                      else lastLedgerBySession.set(message.session_id, ledger);
+                    }
                     for (const [model, window] of claudeReportedContextWindows(
                       message.modelUsage,
                     )) {
@@ -13553,6 +13760,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               heldRootFrames: [],
               pendingSteers: new Map(),
               steerUuids: new Set(),
+              steerBackgroundMoves: new Map(),
+              unresolvedToolUseBatches: new Map(),
               executedModel: undefined,
             };
             const attachTurn = Effect.gen(function* () {
@@ -13839,6 +14048,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               next.add(turnInput.providerTurnId);
               return next;
             });
+            yield* stopSteerBackgroundMoves(currentTurn);
             // Force stop disconnects subscribers before closing the adapter, so report steers
             // once before either timeout or caller interruption ends Stop.
             let reportedUnconfirmedSteers = false;
@@ -14148,6 +14358,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   : Effect.void,
               ),
             );
+            const pending = currentTurn.pendingSteers.get(steerUuid);
+            if (priority === "now" && pending !== undefined) {
+              currentTurn.pendingSteers.set(steerUuid, { ...pending, direct: true });
+              yield* scheduleSteerBackgroundMoves(currentTurn, existing);
+            }
           },
           (effect, turnInput) =>
             effect.pipe(

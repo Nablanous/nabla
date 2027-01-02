@@ -1,5 +1,5 @@
 // 개인 에이전트의 상세(D634 · D813) - 일반 에이전트의 상세와 같은 틀(DetailFrame, D769)에 묶음 셋이다: 맡은 프로젝트(PersonalProjects) · 설정(PersonalSettings) · 최근에 한 일(PersonalRecent).
-// 머리는 얼굴 · 이름 · 상태 한 낱말 · 마지막으로 본 때뿐이고, 할 일이 있을 때만(철회 · 보고 꺼짐 · 등록 없음) 까닭 한 줄이 이름 아래에 선다. 그 에이전트가 앱 연결을 청했으면 그 줄이 하나 더 선다.
+// 머리에는 얼굴 · 이름 · 상태 · 마지막으로 본 때와 앱 · 계정이 선다. 할 일이 있을 때만(철회 · 보고 꺼짐 · 등록 없음) 까닭 한 줄이 이름 아래에 선다.
 // 이 PC 에 붙은 비서의 얼굴은 누르면 사진을 바꾼다(PersonalPicture, D873). 봇이 제 사진을 보낼 수 있는 앱이고 아직 사진이 없으면 봇에게 할 말 한 줄이 묶음의 맨 앞에 선다.
 // 드물게 보는 것은 모두 ⋯ 다: 이름 · 앱 · 계정 이름표 · 연결 설정 · 연결의 사실(서비스 · 계정 · 돌리는 에이전트 · 연결 id · 붙는 주소) · 지우기. Chat · Test · Login 은 없다 - Nabla 가 이 에이전트를 실행하지 않는다.
 // `Remove personal agent…` 는 확인 창을 거쳐 등록을 지우고 그 연결을 철회한다(`DELETE /api/personal-agents/{id}` - 받은 보고는 Inbox 에 남는다). 등록이 없는 연결(`connections add` 만 한 상태)은
@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
 import DetailFrame, { DETAIL_FACE, DetailStatus } from '../../components/DetailFrame.jsx'
 import Modal, { ModalActions, ModalHeader } from '../../components/Modal.jsx'
-import { PrivateInline } from '../../components/PrivateText.jsx'
+import PrivateText, { PrivateInline } from '../../components/PrivateText.jsx'
 import { IconInfo, IconPencil, IconPlug, IconTrash } from '../../components/icons.jsx'
 import MoreButton from '../../components/layout/MoreButton.jsx'
 import { Button } from '../../components/ui/index.js'
@@ -33,7 +33,7 @@ import PersonalSettings from './PersonalSettings.jsx'
 import PersonalTools from './PersonalTools.jsx'
 import { ConnectLogo, ConnectModal } from './connect/ConnectParts.jsx'
 import HermesConnectCard from './connect/HermesConnectCard.jsx'
-import { MCP_URL, contactWord, isCloudConnection, localMcpCommand, stateLine, stateWord } from './personalServices.js'
+import { MCP_URL, appBehindName, contactWord, isCloudConnection, localMcpCommand, stateLine, stateWord } from './personalServices.js'
 import { useSave } from './useSave.js'
 
 /** 지우기의 확인 창 - `registered` 면 등록과 연결을, 아니면 연결만 지운다 */
@@ -116,6 +116,7 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
 
   const lastContactAt = entry.card.lastContactAt
   const contactText = contactWord(lastContactAt)
+  const app = appBehindName(entry)
   const account = pcCaller?.account_label || connection?.account_label || ''
   const email = pcCaller?.account_email || connection?.account_email || ''
   const line = forgetError || (pcCaller ? null : stateLine(state))
@@ -135,7 +136,14 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
             {(lastContactAt || lamp.tone === 'warn') && (
               <span title={lastContactAt ? fmtClock(lastContactAt) : undefined} data-testid="personal-agent-contact">{contactText}</span>
             )}
-            {account && <span data-testid="personal-agent-account-label"><PrivateInline text={account} /></span>}
+            {app && <span>{app}</span>}
+            {account && <span className="min-w-0 wrap-anywhere" data-testid="personal-agent-account-label"><PrivateInline text={account} /></span>}
+            {email && (
+              <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2">
+                Nabla account
+                <PrivateText value={email} wrap />
+              </span>
+            )}
           </>
         )}
         actions={(
@@ -165,7 +173,7 @@ export default function PersonalAgentDetail({ entry, live = null, roster = [], a
         <PersonalIdentity name={name === FALLBACK_NAME ? '' : name} service={serviceId} label={account} caller={pcCaller?.id || null} connection={pcCaller ? null : connId} bot={Boolean(bot)} onSaved={reread} onClose={close} />
       )}
       {open === 'info' && (
-        <PersonalConnectionInfo id={connId} service={card?.kind || SERVICE_LABELS[serviceId] || service?.name || 'Personal agent'} account={account} email={email || connection?.seat_of || ''}
+        <PersonalConnectionInfo id={connId} service={card?.kind || SERVICE_LABELS[serviceId] || service?.name || 'Personal agent'} account={account} email={email}
           runsOn={card?.runtimeAgent && (runtime && onOpenAgent
             ? <button type="button" className="link-btn" onClick={() => onOpenAgent(runtime.id)} data-testid="personal-agent-runtime">{displayName(runtime.name) || runtime.id}</button>
             : <span data-testid="personal-agent-runtime">{card.runtimeAgent}</span>)}

@@ -1250,13 +1250,14 @@ def admitted_turns() -> tuple[list[str], bool]:
 
 def _active_row(row: Any) -> bool:
     """`GET /api/nabla/threads/active` 한 줄(계약 6a `NablaActiveThread`)이 읽을 수 있는 꼴인가."""
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or "activeRunId" not in row:
         return False
     tid = row.get("threadId")
+    run_id = row["activeRunId"]
     count = row.get("pendingRequestCount")
     return (isinstance(tid, str) and bool(tid.strip()) and len(tid) <= 512
             and isinstance(row.get("status"), str) and row["status"] in THREAD_STATUSES
-            and (row.get("activeRunId") is None or isinstance(row.get("activeRunId"), str))
+            and (run_id is None or (isinstance(run_id, str) and bool(run_id.strip())))
             and isinstance(count, int) and not isinstance(count, bool) and count >= 0
             and isinstance(row.get("resumes", False), bool))
 

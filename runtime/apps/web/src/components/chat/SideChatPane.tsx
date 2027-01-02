@@ -23,6 +23,7 @@ import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { useNablaEmbedded } from "../../nabla/nablaEmbedded";
 import "../../nabla/nablaAuxUi.css";
+import { deletedThreadNote } from "../../nabla/threadDeleteWords";
 import { hostRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
@@ -108,10 +109,7 @@ export default function SideChatPane(props: {
       if (!api) return;
       const confirmed = await settlePromise(() =>
         api.dialogs.confirm(
-          [
-            `Delete side chat "${shell.title}"?`,
-            "This permanently clears its conversation history.",
-          ].join("\n"),
+          [`Delete side chat "${shell.title}"?`, deletedThreadNote()].join("\n"),
           { variant: "destructive" },
         ),
       );

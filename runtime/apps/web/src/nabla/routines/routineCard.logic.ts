@@ -47,7 +47,7 @@ export interface NablaRoutineNow {
   readonly facts: ReadonlyArray<NablaRoutineFact>;
 }
 
-const MOST_FACTS = 15;
+const MOST_FACTS = 17;
 
 type Raw = { readonly [key: string]: unknown };
 const isRecord = (value: unknown): value is Raw =>

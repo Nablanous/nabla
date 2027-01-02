@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { relTime } from '../../src/lib/format.js'
-import { NO_CONTACT, contactInfo, latestContact, personalCard } from '../../src/lib/personalAgent.js'
+import { NO_CONTACT, contactInfo, latestContact, personalCard, serviceOfName } from '../../src/lib/personalAgent.js'
 import {
   LAMP,
   connectPhase,
@@ -20,6 +20,17 @@ const NOW = Date.parse('2026-10-20T10:00:00Z')
 const T_5M = '2026-10-20T09:55:00Z'
 const T_2H = '2026-10-20T08:00:00Z'
 const T_1D = '2026-10-19T10:00:00Z'
+
+test('only whole assistant titles and service labels identify an app', () => {
+  for (const [name, service] of [
+    ['Meta Muse 1', 'muse'], ['Claude Duet 23', 'claude-duet'], ['Grok Bot', 'grok-bot'],
+    ['ChatGPT dot 1', 'dot'], ['ChatGPT 1', 'chatgpt'], ['Claude 1', 'claude'], ['Gemini 1', 'gemini'],
+    ['  gemini SPARK  ', 'spark'], ['Cursor', 'cursor'], ['Dots', 'dot'], ['Duet', 'claude-duet'], ['Muse', 'muse'],
+  ]) assert.equal(serviceOfName(name), service, name)
+  for (const name of ['Nablanous PM', 'Other service', 'Muse fan', 'My Muse', 'Muse1', 'Claude 1 2', '', null, undefined]) {
+    assert.equal(serviceOfName(name), null, name)
+  }
+})
 
 test('relTime and contactInfo format relative last contact using injected clock', () => {
   assert.equal(relTime(T_5M, NOW), '5m ago')

@@ -1,5 +1,6 @@
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeTurnState, TurnTokenUsage } from "@nabla-engine/contracts";
+import { compareSemverVersions, parseSemver } from "@nabla-engine/shared/semver";
 
 function finiteNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -49,7 +50,7 @@ function withEarlierSegmentUsage(
   return total;
 }
 
-/** Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process. */
+/** Per-model totals from the SDK's cumulative `modelUsage`. */
 export type ClaudeModelLedger = ReadonlyMap<
   string,
   { readonly input: number; readonly output: number }
@@ -58,6 +59,15 @@ export type ClaudeModelLedger = ReadonlyMap<
 export interface ClaudeLedgerUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+}
+
+// Claude Code 2.1.277 started restoring saved totals on headless resume.
+export function claudeResumeLedger(
+  version: string | undefined,
+  previous: ClaudeModelLedger | undefined,
+): ClaudeModelLedger | undefined {
+  if (typeof version !== "string" || parseSemver(version) === null) return undefined;
+  return compareSemverVersions(version, "2.1.277") < 0 ? new Map() : previous;
 }
 
 /** Unknown when absent or empty: a process that did model work never reports an empty ledger. */
@@ -210,7 +220,7 @@ export function normalizeClaudeTurnTokenUsage(
     };
   }
 
-  // The result omits subagent and compaction work that the process-wide ledger records.
+  // The result omits subagent and compaction work that the model ledger records.
   const otherUsage =
     observed.ledger !== undefined &&
     inputTokens !== undefined &&

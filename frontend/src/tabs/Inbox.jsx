@@ -178,7 +178,7 @@ export default function Inbox({ active, selected = null, onSelect, onOpenRun, on
     {!live.loaded ? <SkeletonLines rows={4} className="p-5 max-w-xl" label="Loading inbox" testId="inbox-loading" /> :
       <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
         {(latest || current || requests.runs.total > 0 || requests.quiet.some(({ count }) => count > 0) || requests.awayNotes?.length > 0) && <InboxList requests={requests} news={live.reports} agents={live.agents}
-          current={selected ? '' : current?.key} sender={selected ? from : ''} onRequest={openRequest} onNews={(row) => { setFrom(row.sender.id); openReport(row.id) }}
+          current={selected ? '' : current?.key} sender={selected ? from : ''} onRequest={openRequest} onNews={(row) => { setFrom(row.sender.id); openReport(row.id) }} active={active}
           className="w-full max-h-[38%] shrink-0 border-b border-line sm:w-80 sm:max-w-[40%] sm:max-h-none sm:border-b-0 sm:border-r" />}
         <div ref={columnRef} className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-5 *:mx-auto *:max-w-[var(--content-w)]">
           {selected && loading && <p role="status" className="text-sm text-mut">Loading report…</p>}

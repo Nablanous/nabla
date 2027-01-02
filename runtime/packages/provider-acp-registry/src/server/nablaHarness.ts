@@ -927,7 +927,9 @@ const geminiAsksServers = (priority: number): GeminiRule => ({
   priority,
 });
 
-const GEMINI_UPDATE = "Update Gemini CLI to 0.50 or later, or choose Full access.";
+const GEMINI_ASKS_SINCE = "0.68.0";
+const GEMINI_UPGRADE = `Update Gemini CLI to ${GEMINI_ASKS_SINCE} or later`;
+const GEMINI_UPDATE = `${GEMINI_UPGRADE}, or choose Full access.`;
 const GEMINI_ALLOWS =
   "This project's .gemini/settings.json has a list of allowed tools. Remove it, or choose Full access.";
 const GEMINI_SYSTEM_FOLDER: Partial<Record<NodeJS.Platform, string>> = {
@@ -1594,7 +1596,7 @@ const GEMINI: AskingAgent = {
   name: "Gemini CLI",
   registryId: "gemini",
   update: GEMINI_UPDATE,
-  answers: (initialized) => answersSince(initialized, "gemini-cli", "0.50.0"),
+  answers: (initialized) => answersSince(initialized, "gemini-cli", GEMINI_ASKS_SINCE),
   start: startGemini,
   inProject: geminiInProject,
   isItsQuestion: ({ options }) => options.some(({ optionId }) => optionId === "proceed_once"),
@@ -1728,6 +1730,7 @@ export const startInProject = Effect.fn("nablaHarness.startInProject")(function*
   trust: NablaFolderTrust | undefined,
   stateDir: string,
   files: Files,
+  asksFirst = false,
 ): Effect.fn.Return<InProject, EffectAcpErrors.AcpError, ChildProcessSpawner.ChildProcessSpawner> {
   const word = folderAgentOf(settings);
   if (trust === undefined || word === undefined) return { leftOut: false, start: { spawn } };
@@ -1746,7 +1749,11 @@ export const startInProject = Effect.fn("nablaHarness.startInProject")(function*
   const cannot = stopped(folderNotTrusted(trust, word));
   if (agent === undefined) return yield* cannot;
   const { name } = agent;
-  const { since, update, version, printsVersion, without } = agent.inProject;
+  const { version, printsVersion, without } = agent.inProject;
+  const { since, update } =
+    asksFirst && agent === GEMINI
+      ? { since: GEMINI_ASKS_SINCE, update: `${GEMINI_UPGRADE}.` }
+      : agent.inProject;
   // Until the person has answered, all there is to say is where they can.
   const say = Effect.mapError((error: EffectAcpErrors.AcpError) =>
     trust.agents[word] === "without" ? error : cannot,
@@ -1890,6 +1897,7 @@ export const makeAskingFlavor = (
   };
   return {
     ...nablaHarnessFlavor,
+    ...(agent === GEMINI ? { clientFileSystem: { writeTextFile: acpPolicyAsks } } : {}),
     asksInDefaultModeOnly: true,
     // An agent learns only when it starts that it has to ask.
     runtimeKeyForPolicy: (policy) => (acpPolicyAsks(policy) ? "asks" : "full-access"),

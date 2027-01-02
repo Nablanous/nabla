@@ -144,8 +144,12 @@ def test_delegation_refuses_a_reserved_id_with_the_same_words(reserved):
 
 def test_delegation_scope_still_checks_the_allow_list_after_the_reserved_ids():
     conn = {"allow": {"agents": ["codex"], "max_permission": "plan"}}
-    with pytest.raises(tasks.Forbidden, match="^This agent is not enabled for this connection$"):
+    with pytest.raises(tasks.Forbidden) as refused:
         tasks.check_scope(conn, {"assignee": {"agent_id": "kimi"}, "permission": "plan"})
+    assert str(refused.value) == (
+        "This agent is not allowed for this connection. "
+        "Ask the owner to allow it in Nabla (Agent Hub › Access or Settings › Agent access)"
+    )
     tasks.check_scope(conn, {"assignee": {"agent_id": "codex"}, "permission": "plan"})
     tasks._check_agent_id("codex")
 

@@ -3735,13 +3735,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const held = yield* projectionStore.getHeldQueuedRuns(threadId);
     if (held.length === 0) return;
     const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "turnItems"], {
-      turnItemTypes: ["run_interrupt_request"],
+      turnItemTypes: ["run_interrupt_request", "user_message"],
     });
     // Only the newest run completing shows the thread moved past the hold; a late or
     // bookkeeping update to an older run, overtaken by a failure or Stop, does not.
     if (
       latestExecutedRun(projection.runs)?.id !== completedRunId ||
-      projection.turnItems.some((item) => item.runId === completedRunId) ||
+      projection.turnItems.some(
+        (item) => item.type === "run_interrupt_request" && item.runId === completedRunId,
+      ) ||
       worktreeSetupPending(projection)
     )
       return;
@@ -6676,6 +6678,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             input.command.type === "queued-message.promote-to-steer"
               ? "promoted_queued_to_steer"
               : "steer",
+          ...(input.command.type === "queued-message.promote-to-steer" &&
+          input.command.promotedByAgent
+            ? { promotedByAgent: true as const }
+            : {}),
           text: input.text,
           attachments: input.attachments,
           ...(input.context ? { context: input.context } : {}),
@@ -7682,7 +7688,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (backInLine && command.delegatedCompletion === undefined));
     if (
       holdForStop ||
-      (stoppedByPerson && sentByUserFromClient && command.deliveryIntent === "auto")
+      (stoppedByPerson &&
+        sentByUserFromClient &&
+        command.deliveryIntent === "auto" &&
+        !StoppedChat.runsPersonsWords(projection, projection.messages))
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -8275,6 +8284,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeAttemptId: attemptId,
         status: "queued",
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
+        ...(StoppedChat.followsAgentsSteer(projection, command)
+          ? { promotedByAgent: true as const }
+          : {}),
         ...(worktreeMissingRun !== undefined ||
         holdForStop ||
         backAfterRestart ||
@@ -12015,7 +12027,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1 },
+        payload: { ...StoppedChat.sentIn(queuedRun, command), queuePosition: 1 },
       });
       const stops =
         isLiveRun(target) && !(yield* stopReachedRun(command, command.threadId, target.id));
@@ -12054,7 +12066,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...reorderedRun, queuePosition: 1 },
+        payload: { ...StoppedChat.sentIn(reorderedRun, command), queuePosition: 1 },
       });
       const stops =
         goalCommand !== null &&
@@ -12103,7 +12115,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, steerWhenReadyRunId: target.id },
+        payload: {
+          ...StoppedChat.sentIn(queuedRun, command),
+          steerWhenReadyRunId: target.id,
+        },
       });
       return;
     }
@@ -13426,7 +13441,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* markStoppedRun({ ...input, thread, run });
       }
       if (run.status !== "queued") continue;
-      if (peerIds && !peerIds.has(run.userMessageId)) continue;
+      if (peerIds && !peerIds.has(run.userMessageId)) {
+        // From here on `queueHeld: false` says that the person let it go after this Stop.
+        if (run.queueHeld === false) {
+          const { queueHeld: _, ...waiting } = run;
+          yield* emitEvent({
+            type: "run.updated",
+            threadId: thread.id,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: input.now,
+            payload: waiting,
+          });
+        }
+        continue;
+      }
       if (bufferedMessageIds.has(run.userMessageId)) {
         yield* dispatchQueuedRunCancel(
           {
@@ -13694,6 +13723,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         )
       ) {
         return;
+      }
+      // Nabla: Force stop of the work an ended turn left running is the person's Stop too.
+      if (
+        command.reason === RunExecutionService.FORCE_STOP_REASON &&
+        !isLiveRun(stoppedRun) &&
+        !projection.runs.some((run) => run.id !== stoppedRun.id && isActiveRun(run))
+      ) {
+        yield* markStoppedRun({
+          command,
+          events,
+          thread: projection.thread,
+          run: stoppedRun,
+          now,
+        });
+        yield* holdStoppedThread({
+          command,
+          events,
+          projection,
+          cohortRunIds: [stoppedRun.id],
+          now,
+        });
       }
       yield* settleBackgroundWork({
         command,
@@ -16898,6 +16948,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 threadId,
                 queuedRunId: queued.id,
                 targetRunId: run.id,
+                ...(queued.promotedByAgent ? { promotedByAgent: true as const } : {}),
               }).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logWarning("Failed to deliver a deferred steer", {

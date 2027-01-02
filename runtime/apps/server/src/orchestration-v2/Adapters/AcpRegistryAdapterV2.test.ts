@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect cannot request a Windows junction.
+import * as NodeFS from "node:fs";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -1555,18 +1558,44 @@ describe("AcpRegistryAdapterV2", () => {
           theirs: process.env.THEIRS,
           trusts: process.env.GEMINI_CLI_TRUST_WORKSPACE,
         };
-        const { modes, ...answer } = JSON.parse(hello);
+        const { modes, edits, checkFs, ...answer } = JSON.parse(hello);
+        const save = () => require("node:fs").writeFileSync(log, JSON.stringify(seen));
+        const send = (message) =>
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+        let turn = 0, next = 0, pending;
+        const call = (method, params) => new Promise((resolve) => {
+          pending = resolve;
+          send({ id: ++next, method, params: { sessionId: "s", ...params } });
+        });
         const lines = require("node:readline").createInterface({ input: process.stdin });
-        lines.on("line", (line) => {
-          const { id, method, params } = JSON.parse(line);
+        lines.on("line", async (line) => {
+          const { id, method, params, error, result: reply } = JSON.parse(line);
+          if (!method) return pending({ error, reply });
+          if (method === "initialize" && checkFs) seen.fs = params.clientCapabilities.fs;
+          if (method === "session/new" && checkFs) seen.sessionCwd = params.cwd;
           if (method === "session/new") seen.meta = params._meta;
           if (method === "session/load") seen.loaded = params.sessionId;
           if (method === "session/set_mode") modes.currentModeId = params.modeId;
           if (method === "session/prompt") {
             seen.heard = true;
             seen.mode = modes?.currentModeId;
+            for (const step of edits?.[turn++] ?? []) {
+              if (step.diffs) {
+                await call("session/request_permission", {
+                  toolCall: { kind: "edit", toolCallId: String(next), title: "Edit",
+                    content: step.diffs.map(diff => ({ type: "diff", ...diff })) },
+                  options: [
+                    { kind: "allow_once", optionId: "proceed_once", name: "Allow" },
+                    { kind: "reject_once", optionId: "cancel", name: "Decline" },
+                  ],
+                });
+              } else {
+                const { error } = await call("fs/write_text_file", step);
+                (seen.writes ??= []).push(error ? error.message : "ok");
+              }
+            }
           }
-          require("node:fs").writeFileSync(log, JSON.stringify(seen));
+          save();
           const [plugin] = seen.meta?.pluginDirs ?? [];
           const hook = { event: "pre_tool_use", disabled: false, sourceDir: plugin + "/hooks" };
           const result = method === "initialize"
@@ -1578,7 +1607,7 @@ describe("AcpRegistryAdapterV2", () => {
               : method === "session/prompt" ? { stopReason: "end_turn" }
               : {};
           if (id !== undefined) {
-            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+            send({ id, result });
           }
         });`,
     );
@@ -1594,11 +1623,15 @@ describe("AcpRegistryAdapterV2", () => {
         runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
         {
           answer,
+          cwd = directory,
           say,
           turns,
+          decisions = [],
         }: {
           readonly answer?: string;
+          readonly cwd?: string;
           readonly say?: string;
+          readonly decisions?: ReadonlyArray<"accept" | "decline" | "cancel" | "stop">;
           readonly turns?: ReadonlyArray<
             Pick<ProviderAdapter.ProviderAdapterV2RuntimePolicy, "runtimeMode" | "interactionMode">
           >;
@@ -1628,7 +1661,7 @@ describe("AcpRegistryAdapterV2", () => {
         const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode,
           interactionMode: "default",
-          cwd: directory,
+          cwd,
           ...(answer === undefined
             ? {}
             : { folderTrust: { agents: { [adapter.folderAgent ?? ""]: answer }, roots: [] } }),
@@ -1647,6 +1680,7 @@ describe("AcpRegistryAdapterV2", () => {
         if (turns !== undefined) {
           const now = yield* DateTime.now;
           const modes = [];
+          let answered = 0;
           for (const [index, access] of turns.entries()) {
             yield* runtime.startTurn(
               makeTurnInput({
@@ -1661,13 +1695,37 @@ describe("AcpRegistryAdapterV2", () => {
                 }),
               }),
             );
+            let stopped = false;
             const terminal = yield* runtime.events.pipe(
+              Stream.tap((event) => {
+                if (
+                  event.type !== "runtime_request.updated" ||
+                  event.runtimeRequest.status !== "pending"
+                ) {
+                  return Effect.void;
+                }
+                const decision = decisions[answered++];
+                if (decision === undefined) return Effect.die("Unexpected edit request");
+                if (decision === "stop") {
+                  stopped = true;
+                  return runtime.interruptTurn({
+                    providerThread,
+                    providerTurnId: event.runtimeRequest.providerTurnId!,
+                  });
+                }
+                return runtime.respondToRuntimeRequest({
+                  requestId: event.runtimeRequest.id,
+                  decision,
+                });
+              }),
               Stream.filter((event) => event.type === "turn.terminal"),
               Stream.runHead,
             );
-            assert.equal(Option.getOrThrow(terminal).status, "completed");
-            modes.push((yield* seen).mode);
+            assert.equal(Option.getOrThrow(terminal).status, stopped ? "interrupted" : "completed");
+            // A stopped agent is still rewriting its file. The last read waits for a whole turn.
+            if (!stopped) modes.push((yield* seen).mode);
           }
+          assert.equal(answered, decisions.length);
           return { ...(yield* seen), modes };
         }
         if (say === undefined) return yield* seen;
@@ -1700,6 +1758,169 @@ describe("AcpRegistryAdapterV2", () => {
     const folder = (id: string) => path.join(stateDir, "providers", id);
     return { path, directory, folder, start };
   });
+
+  it.effect("offers client writes only to Gemini chats that ask first", () =>
+    Effect.gen(function* () {
+      const { start } = yield* addedAgents;
+      const gemini = { agentInfo: { name: "gemini-cli", version: "0.74.1" } };
+      const grok = { _meta: { grokShell: true, "x.ai/pluginDirs": true } };
+      const kimi = { agentInfo: { name: "Kimi Code CLI", version: "2.11.0" } };
+      for (const [command, hello] of [
+        ["gemini", gemini],
+        ["grok", grok],
+        ["kimi", kimi],
+      ] as const) {
+        for (const mode of ["full-access", "auto-accept-edits", "approval-required"] as const) {
+          const seen = yield* start(command, { ...hello, checkFs: true }, mode);
+          assert.deepEqual(seen.fs, {
+            readTextFile: false,
+            writeTextFile: command === "gemini" && mode !== "full-access",
+          });
+        }
+      }
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect(
+    "applies each approved Gemini diff once in its session and turn, preserving bytes",
+    () =>
+      Effect.gen(function* () {
+        const { path, directory, start } = yield* addedAgents;
+        const file = path.join(directory, "first.txt");
+        const other = path.join(directory, "other.txt");
+        const fresh = path.join(directory, "new.txt");
+        NodeFS.writeFileSync(file, "before");
+        NodeFS.writeFileSync(other, "unchanged");
+        const oldMode = NodeFS.statSync(file).mode;
+        const update = { path: file, content: "\uFEFF한글\r\n" };
+        const create = { path: fresh, content: "hello\n" };
+        const change = { path: other, content: "second" };
+        const ask = { diffs: [{ path: other, newText: change.content }] };
+        const edits = [
+          [
+            change,
+            {
+              diffs: [
+                {
+                  path:
+                    process.platform === "win32" ? file.toUpperCase().replaceAll("\\", "/") : file,
+                  oldText: "before",
+                  newText: "\uFEFF한글\n",
+                },
+                { path: fresh, newText: create.content },
+              ],
+            },
+            { ...update, sessionId: "another" },
+            { ...update, content: "different" },
+            { ...update, path: other },
+            update,
+            create,
+            update,
+            ask,
+            change,
+            ask,
+            change,
+            ask,
+          ],
+          [change, ask, ask],
+          [change],
+        ];
+        const access = { runtimeMode: "approval-required", interactionMode: "default" } as const;
+        const { writes } = yield* start(
+          "gemini",
+          {
+            agentInfo: { name: "gemini-cli", version: "0.74.1" },
+            edits,
+          },
+          access.runtimeMode,
+          {
+            turns: [access, access, access],
+            decisions: ["accept", "decline", "cancel", "accept", "accept", "stop"],
+          },
+        );
+        const denied =
+          "The file was not changed: this content was not allowed in this chat. Read the file again, then ask for the edit again.";
+        assert.deepEqual(writes, [
+          denied,
+          denied,
+          denied,
+          denied,
+          "ok",
+          "ok",
+          denied,
+          denied,
+          denied,
+          denied,
+          denied,
+        ]);
+        assert.deepEqual(NodeFS.readFileSync(file), Buffer.from(update.content));
+        assert.equal(NodeFS.statSync(file).mode, oldMode);
+        assert.deepEqual(NodeFS.readFileSync(fresh), Buffer.from(create.content));
+        assert.equal(NodeFS.readFileSync(other, "utf8"), "unchanged");
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("opens Gemini sessions and saves approved edits at the resolved project root", () =>
+    Effect.gen(function* () {
+      const { path, directory, start } = yield* addedAgents;
+      const project = path.join(directory, "project");
+      const cwd = path.join(directory, "opened");
+      NodeFS.mkdirSync(project);
+      NodeFS.symlinkSync(project, cwd, "junction");
+      const root = NodeFS.realpathSync.native(project);
+      const file = path.join(root, "note.txt");
+      const content = "approved\n";
+      const access = { runtimeMode: "approval-required", interactionMode: "default" } as const;
+      const seen = yield* start(
+        "gemini",
+        {
+          agentInfo: { name: "gemini-cli", version: "0.74.1" },
+          checkFs: true,
+          edits: [[{ diffs: [{ path: file, newText: content }] }, { path: file, content }]],
+        },
+        access.runtimeMode,
+        { cwd, answer: "trusted", turns: [access], decisions: ["accept"] },
+      );
+      assert.equal(seen.sessionCwd, root);
+      assert.equal(seen.trusts, "true");
+      assert.deepEqual(seen.writes, ["ok"]);
+      assert.equal(NodeFS.readFileSync(path.join(cwd, "note.txt"), "utf8"), content);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("keeps Gemini Auto-accept edits inside the project and preserves hard links", () =>
+    Effect.gen(function* () {
+      const { path, directory, start } = yield* addedAgents;
+      const outside = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const file = path.join(directory, "project.txt");
+      const alias = path.join(directory, "alias.txt");
+      const link = path.join(directory, "linked");
+      NodeFS.symlinkSync(outside, link, "junction");
+      NodeFS.writeFileSync(file, "before");
+      NodeFS.linkSync(file, alias);
+      const access = { runtimeMode: "auto-accept-edits", interactionMode: "default" } as const;
+      const { writes } = yield* start(
+        "gemini",
+        {
+          agentInfo: { name: "gemini-cli", version: "0.74.1" },
+          edits: [
+            [file, path.join(outside, "out"), path.join(link, "out")].map((path) => ({
+              path,
+              content: "after",
+            })),
+          ],
+        },
+        access.runtimeMode,
+        { turns: [access] },
+      );
+      assert.deepEqual(
+        (writes as string[]).map((result) => result === "ok"),
+        [true, false, false],
+      );
+      assert.equal(NodeFS.readFileSync(alias, "utf8"), "after");
+      assert.isFalse(NodeFS.existsSync(path.join(outside, "out")));
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
 
   it.effect("starts an agent in a project by the person's answer, and keeps it that way", () =>
     Effect.gen(function* () {
@@ -1808,7 +2029,7 @@ describe("AcpRegistryAdapterV2", () => {
       }
       assert.deepEqual(yield* start("gemini", gemini("0.36.0"), "approval-required"), {
         waits: true,
-        says: "Update Gemini CLI to 0.50 or later, or choose Full access.",
+        says: "Update Gemini CLI to 0.68.0 or later, or choose Full access.",
       });
       const unhooked = { _meta: { ...grok._meta, withoutHooks: true } };
       assert.deepEqual(yield* start("grok", unhooked, "approval-required"), {

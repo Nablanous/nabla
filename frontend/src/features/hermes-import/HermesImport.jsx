@@ -9,6 +9,7 @@ import { Button, ErrorState } from '../../components/ui/index.js'
 import { cronText } from '../../lib/cronText.js'
 import { errorText } from '../../lib/errorText.js'
 import { extractUsageLimit, friendlyModelLabel } from '../../lib/format.js'
+import { intervalWhileVisible } from '../../lib/visiblePoll.js'
 import { useNotificationChannels } from '../../lib/notificationChannels.js'
 import { HERMES_STEPS, hermesEventText, hermesJobTechnical, hermesSchedule, hermesStep, hermesWhere, jobsLabel, whenOr } from '../../lib/routinesCopy.js'
 
@@ -68,9 +69,9 @@ export default function HermesImport({ active, onBack, onOpenRun }) {
     setBusy(false)
     const read = () => { if (!acting.current) refresh() }
     read()
-    const timer = setInterval(read, 2000)
+    const stopPoll = intervalWhileVisible(read, 2000)
     return () => {
-      clearInterval(timer)
+      stopPoll()
       cancelRead()
       acting.current?.abort()
       acting.current = null

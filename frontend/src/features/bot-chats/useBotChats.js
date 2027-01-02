@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../api.js'
 import { refreshSessionState, useLiveSessionState } from '../../lib/liveData.js'
 import { chatSessionKey } from '../session-state/index.js'
+import { intervalWhileVisible } from '../../lib/visiblePoll.js'
 import { botChatRows, busySignature } from './botChats.js'
 
 const REREAD_MS = 30_000
@@ -39,10 +40,10 @@ export function useBotChats(active = true) {
   }, [active, busy, tick])
   useEffect(() => {
     if (!active) return undefined
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') setTick((n) => n + 1) }, REREAD_MS)
+    const stop = intervalWhileVisible(() => setTick((n) => n + 1), REREAD_MS)
     const onChanged = () => setTick((n) => n + 1)
     window.addEventListener(BOT_CHATS_CHANGED_EVENT, onChanged)
-    return () => { clearInterval(timer); window.removeEventListener(BOT_CHATS_CHANGED_EVENT, onChanged) }
+    return () => { stop(); window.removeEventListener(BOT_CHATS_CHANGED_EVENT, onChanged) }
   }, [active])
   const rows = useMemo(() => botChatRows(list.rows || [], snapshot.sessions), [list.rows, snapshot.sessions])
   return { rows, loaded: list.rows !== null, error: list.error, reload: () => setTick((n) => n + 1) }

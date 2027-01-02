@@ -810,23 +810,77 @@ def parse_workspace_ref(value: Any) -> Optional[str]:
     return "/".join([name, *segments])
 
 
-def resolve_workspace(conn: dict[str, Any], ref: Optional[str]) -> Optional[str]:
+def _uses_assistant_access(conn: Optional[Mapping[str, Any]], *, remote: bool = False) -> Optional[bool]:
+    """이 연결의 접근을 Agent Hub › Access 로 고치는가(True), Settings › Agent access 로 고치는가(False), 연결을 모르는가(None)."""
+    if not isinstance(conn, Mapping):
+        return None
+    kind = conn.get("kind")
+    if not kind:
+        return None
+    if kind == "personal" and conn.get("personal_assistant") is not False and (remote or not conn.get("tenant")):
+        return True
+    return False
+
+
+def access_where(
+    conn: Optional[Mapping[str, Any]] = None,
+    *,
+    switch: Optional[str] = None,
+    allow: str = "allow it",
+    remote: bool = False,
+) -> str:
+    """거절 문장에 붙일 사람이 누를 자리 안내 한 문장 — 연결의 `kind` 로 고른다(D929)."""
+    place = "in Nabla on that computer" if remote else "in Nabla"
+    assistant = _uses_assistant_access(conn, remote=remote)
+    if assistant is True:
+        if pa_confirmation.assistant_access(conn):            # 이미 골랐다(D929) - 꺼 두었거나 없는 것이다
+            return f"Ask the owner to turn it on or add it {place}"
+        return f"Ask the owner to open this assistant {place} (Agent Hub › Access) and choose Full access or Ask first"
+    if assistant is False:
+        if switch:
+            return f"Ask the owner to turn on {switch} for this connection {place} (Settings › Agent access)"
+        return f"Ask the owner to {allow} for this connection {place} (Settings › Agent access)"
+    if switch:
+        return f"Ask the owner to turn on {switch} {place} (Agent Hub › Access or Settings › Agent access)"
+    return f"Ask the owner to {allow} {place} (Agent Hub › Access or Settings › Agent access)"
+
+
+def or_access_where(
+    conn: Optional[Mapping[str, Any]] = None,
+    *,
+    switch: Optional[str] = None,
+    allow: str = "allow it",
+    remote: bool = False,
+) -> str:
+    """앞 절 뒤에 `or ask the owner …` 로 잇는 소문자 시작 안내."""
+    text = access_where(conn, switch=switch, allow=allow, remote=remote)
+    return text[0].lower() + text[1:]
+
+
+def resolve_workspace(
+    conn: dict[str, Any],
+    ref: Optional[str],
+    *,
+    caller: Optional[Mapping[str, Any]] = None,
+    remote: bool = False,
+) -> Optional[str]:
     """별칭 → 실행에 쓸 절대 경로(스레드에서 — 해석이 파일 시스템을 읽는다). 연결에 없는 이름 · 뿌리 밖(링크로 빠져나가는 것
     포함)은 403. 없으면 None(기본 스크래치)."""
     if not ref:
         return None
+    who = caller if caller is not None else conn
     name, _, rest = parse_workspace_ref(ref).partition("/")
     roots = connection_reach.folders(conn)
     root = next((r for r in roots if r.get("name") == name), None)
     if root is None:
-        raise Forbidden("This workspace name is not enabled for this connection")
+        raise Forbidden(f"This workspace is not allowed for this connection. {access_where(who, remote=remote, allow='allow it')}")
     base = Path(root["path"])
     try:
         target = base.joinpath(*(rest.split("/") if rest else [])).resolve()
     except (OSError, RuntimeError, ValueError):
         raise Invalid(_WS_HINT) from None
     if not safepath.inside(base, target):
-        raise Forbidden("The workspace is outside the folders enabled for this connection")
+        raise Forbidden(f"This workspace is outside the folders allowed for this connection. {access_where(who, remote=remote, allow='allow that folder')}")
     return str(target)
 
 
@@ -2259,7 +2313,7 @@ def resolve_manager(spec: Optional[dict[str, str]], *, conn: Optional[dict[str, 
     if caller_tenant is not None:
         allowed = (conn.get("allow") or {}).get("agents") or []
         if ident not in allowed:
-            raise Forbidden("This agent is not enabled for this connection")
+            raise Forbidden(f"This agent is not allowed for this connection. {access_where(conn, allow='allow it')}")
     doc = roster.get_agent(ident)
     if doc is None:
         raise NotFound("Agent not found")
@@ -2709,7 +2763,7 @@ def check_scope(conn: dict[str, Any], task: dict[str, Any]) -> None:
         if is_reserved(assignee["agent_id"]):
             raise Forbidden("Del and other design assistants cannot take delegated tasks")
         if assignee["agent_id"] not in (allow.get("agents") or []):
-            raise Forbidden("This agent is not enabled for this connection")
+            raise Forbidden(f"This agent is not allowed for this connection. {access_where(conn, allow='allow it')}")
     elif own_only or assignee.get("team_id") not in (allow.get("teams") or []):
         # 사람이 허락한 팀이 아니면 이 연결의 초안인지 본다(orchestration PRD §13) - 초안도 아니면 예전 문장 그대로 403 이다.
         # 초안 판정은 파일을 읽고 규칙을 다시 재므로 새 위임(`_submit`)은 스레드에서 부른다
@@ -2723,10 +2777,14 @@ def check_scope(conn: dict[str, Any], task: dict[str, Any]) -> None:
     limit = connection_limit(conn)
     wanted = permissions.breadth(task["permission"])
     if limit is None or wanted is None or wanted > permissions.breadth(limit):
-        raise Forbidden(f"This connection allows {'research' if limit == research_connection.LIMIT else 'plan'} permission only")
+        if limit == research_connection.LIMIT:
+            raise Forbidden("This research connection allows research permission only and cannot allow edits")
+        if task.get("permission") == "full":
+            raise Forbidden("Only plan or edits permission is available through a connection; full is never available")
+        raise Forbidden(f"This connection allows plan permission only. {access_where(conn, allow='allow edits')}")
     ws = task.get("workspace")
     if ws is not None and not _inside_any(ws, _root_paths(conn)):
-        raise Forbidden("The workspace is outside the folders enabled for this connection")
+        raise Forbidden(f"This workspace is outside the folders allowed for this connection. {access_where(conn, allow='allow that folder')}")
     if "agent_id" not in assignee and not own_only and assignee.get("team_id") in (allow.get("teams") or []):
         # 사람이 허락한 팀만 여기서 잰다 — 이 연결의 초안은 위의 `check_delegable` 이 이미 쟀다. 팀 파일을 읽어 준비하는 판정이라 값싼 범위 검사를
         # 모두 지난 뒤 맨 끝에서 잰다

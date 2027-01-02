@@ -273,6 +273,7 @@ export function derivePendingBackgroundWork(input: {
   }
 
   const byTaskId = new Map<string, PendingBackgroundWorkTask>();
+  const listedItems = new Set<string>();
 
   const providerThreads =
     input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
@@ -284,6 +285,7 @@ export function derivePendingBackgroundWork(input: {
       if (task.taskId.length === 0 || byTaskId.has(task.taskId)) {
         continue;
       }
+      if (task.itemId !== undefined) listedItems.add(task.itemId);
       const { description: rawDescription, ...named } = task;
       const description = rawDescription?.trim();
       byTaskId.set(task.taskId, {
@@ -298,7 +300,8 @@ export function derivePendingBackgroundWork(input: {
 
   for (const item of pendingBackgroundTurnItems(input)) {
     const taskId = nativeTaskIdFromTurnItem(item);
-    if (byTaskId.has(taskId)) {
+    // A Claude command keeps its tool-use id when it acquires a separate background task id.
+    if (byTaskId.has(taskId) || listedItems.has(item.id)) {
       continue;
     }
 

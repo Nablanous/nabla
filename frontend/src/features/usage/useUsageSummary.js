@@ -3,6 +3,7 @@
 // 지출은 결제 경로의 읽기 라우트 하나만 부르고 실패하면 그 칸만 `—` 이다(화면 전체를 오류로 만들지 않는다). `once`(사용량 창, D724)면 기간마다 한 번만 읽고 지출은 부르지 않는다.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../api.js'
+import { intervalWhileVisible } from '../../lib/visiblePoll.js'
 
 const POLL_MS = 60_000
 
@@ -38,13 +39,11 @@ export default function useUsageSummary(period, { active = true, once = false } 
     load(period)
     loadSpend()
     if (once) return undefined
-    // 앞 읽기가 아직 돌면 이번 주기는 건너뛴다 - 끊고 다시 읽으면 60초보다 느린 한 벌은 영영 그려지지 않는다
-    const tick = setInterval(() => {
-      if (document.visibilityState !== 'visible') return
+    // 앞 읽기가 아직 돌면 이번 주기는 건너뛴다 - 끊고 다시 읽으면 60초보다 느린 한 벌은 영영 그려지지 않는다. 가려진 창에서는 타이머를 멈춘다
+    return intervalWhileVisible(() => {
       loadSpend()
       if (!req.current) load(period)
     }, POLL_MS)
-    return () => clearInterval(tick)
   }, [active, once, period, load, loadSpend])
 
   useEffect(() => () => req.current?.abort(), [])

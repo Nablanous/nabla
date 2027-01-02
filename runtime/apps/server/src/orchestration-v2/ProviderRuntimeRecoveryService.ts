@@ -1322,7 +1322,7 @@ export const make = Effect.gen(function* () {
                   .pipe(Effect.map(({ turnItems }) => turnItems)),
               stopsOf: () =>
                 projections.getThreadRecords(threadId, ["runs", "turnItems"], {
-                  turnItemTypes: ["run_interrupt_request"],
+                  turnItemTypes: ["run_interrupt_request", "user_message"],
                 }),
             });
             if (goesOn) goingOn.add(threadId);

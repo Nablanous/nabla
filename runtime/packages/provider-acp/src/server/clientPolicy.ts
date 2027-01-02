@@ -38,18 +38,20 @@ function resolveAcpPermissionPath(path: string, cwd: string | null): string | un
   return `${cwd}${cwd.endsWith(NodePath.sep) ? "" : NodePath.sep}${trimmed}`;
 }
 
-function acpPathIsWithinRoot(path: string, root: string): boolean {
-  const relative = NodePath.relative(root, path);
+export function acpPathIsWithinRoot(
+  path: string,
+  root: string,
+  paths: NodePath.PlatformPath = NodePath,
+): boolean {
+  const relative = paths.relative(root, path);
   return (
     relative === "" ||
-    (relative !== ".." &&
-      !relative.startsWith(`..${NodePath.sep}`) &&
-      !NodePath.isAbsolute(relative))
+    (relative !== ".." && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative))
   );
 }
 
 // Canonicalize existing ancestors for symlink-aware checks of new paths; fail closed on errors.
-function acpCanonicalPathForContainment(path: string): string | undefined {
+export function acpCanonicalPathForContainment(path: string): string | undefined {
   // realpath must resolve symlinks before ..; lexical normalization can hide traversal.
   let candidate = path;
   const missingSuffix: Array<string> = [];

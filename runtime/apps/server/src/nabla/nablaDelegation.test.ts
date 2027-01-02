@@ -2524,9 +2524,17 @@ describe("queued messages, answers, merges and scheduled task runs toward Nabla 
         expect(dispatched).toMatchObject([
           { type: "queued-run.cancel" },
           { type: "queued-run.edit", threadId: threads.helper.id, editedByAgent: true },
-          { type: "queued-message.promote-to-steer", threadId: threads.helper.id },
+          {
+            type: "queued-message.promote-to-steer",
+            threadId: threads.helper.id,
+            promotedByAgent: true,
+          },
           { type: "queued-run.edit", threadId: threads.basic.id, editedByAgent: true },
-          { type: "queued-message.promote-to-steer", threadId: threads.basic.id },
+          {
+            type: "queued-message.promote-to-steer",
+            threadId: threads.basic.id,
+            promotedByAgent: true,
+          },
         ]);
       }).pipe(Effect.provide(toolkit(dispatched)));
     },

@@ -1,9 +1,11 @@
 // 떠 있는 알림(Toast)의 자리 - 오른쪽 아래 구석에서 가까우면서 단추 · 입력칸 · 사이드바 · 터미널을 가리지 않는 곳이다.
 // 화면마다 높이를 적어 두지 않고 그 자리에 실제로 보이는 요소를 재므로 입력칸이 자라거나 패널이 열려도 맞다. 빈자리가 없으면 가장 덜 가리는 곳이다.
+import { intervalWhileVisible, pageHidden } from './visiblePoll.js'
 const STEP = 12           // 재는 점의 간격 - 이보다 작은 컨트롤은 없다
 const INSET = 20          // 창 끝과의 사이
 const GAP = 8             // 이웃 요소와의 사이
-const CHECK_MS = 250
+const CHECK_MS = 1000
+const SCROLL_QUIET_MS = 500
 const NARROW = '200px'     // 가장 좁은 pane(240px)에 드는 알림의 폭
 const CONTROLS = 'button, a[href], input, textarea, select, summary, label, [contenteditable="true"], .react-flow__node, .xterm, '
   + '[data-slot="toast-viewport"] > *, [data-slot="toast-popup"], .notice[data-surface="float"], '      // Chat 의 알림 둘과 다른 알림
@@ -79,8 +81,9 @@ export function keepClear(toast) {
     toast.style.bottom = `${INSET + spot.j * STEP}px`
   }
   const place = () => {
+    if (pageHidden()) return
     // 누르려는 알림은 달아나지 않고, 굴리는 동안에는 지나가는 줄마다 비키지 않는다
-    if (spot && (toast.matches(':hover, :focus-within') || performance.now() - scrolledAt < 2 * CHECK_MS)) return
+    if (spot && (toast.matches(':hover, :focus-within') || performance.now() - scrolledAt < SCROLL_QUIET_MS)) return
     const size = sizeNow()
     if (!size.width) return
     if (spot && (spot.width !== size.width || spot.height !== size.height)) spot = null     // 글이 바뀌어 커졌다
@@ -89,15 +92,15 @@ export function keepClear(toast) {
     if (!spot || covered(size, view, costAt, spot.i, spot.j) > spot.cover + MOVE_AT) search(view)
     toast.style.pointerEvents = ''
   }
-  const onResize = () => { spot = null }       // 끄는 동안 사건마다 찾지 않고 다음 차례에 한 번 찾는다
+  const onResize = () => { spot = null }       // 창 크기가 바뀌면 다시 찾는다
   const onScroll = () => { scrolledAt = performance.now() }
   place()
-  const timer = setInterval(place, CHECK_MS)
+  const stopPoll = intervalWhileVisible(place, CHECK_MS)
   window.addEventListener('resize', onResize)
   window.addEventListener('wheel', onScroll, { passive: true, capture: true })
   window.addEventListener('touchmove', onScroll, { passive: true, capture: true })
   return () => {
-    clearInterval(timer)
+    stopPoll()
     toast.style.maxWidth = ''
     window.removeEventListener('resize', onResize)
     window.removeEventListener('wheel', onScroll, { capture: true })

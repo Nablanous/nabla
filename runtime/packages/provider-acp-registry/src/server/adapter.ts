@@ -217,15 +217,17 @@ const makeAcpRegistryRuntime = Effect.fnUntraced(function* (
           ? spawn
           : { ...spawn, env: { ...spawn.env, ...processEnvironment } };
       // Nabla: a project's own settings start programs only where the person trusts them (D890).
+      const asksFirst = acpPolicyAsks(input.runtimePolicy);
       const inProject = yield* startInProject(
         options.settings,
         { ...resolved, spawn: launch },
         input.runtimePolicy.folderTrust,
         host.paths.stateDir,
         files,
+        asksFirst,
       );
       // Nabla: below full access Gemini CLI, Grok Build and Kimi Code start so that they ask (D881).
-      const asking = acpPolicyAsks(input.runtimePolicy) ? askingAgent(options.settings) : undefined;
+      const asking = asksFirst ? askingAgent(options.settings) : undefined;
       const { withSessions, ...start } =
         asking === undefined
           ? { ...inProject.start, withSessions: undefined }

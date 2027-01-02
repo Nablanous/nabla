@@ -32,7 +32,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, TypeVar
 
-from backend import (assistant_work, atomic_io, audit, channel_calls, chat_engine, chat_engine_leads, chat_engine_teams, chat_engines, chat_operate, connection_reach, engine_threads,
+from backend import (agent_ids, assistant_work, atomic_io, audit, channel_calls, chat_engine, chat_engine_leads, chat_engine_teams, chat_engines, chat_operate, connection_reach, engine_threads,
                      filelock, network_mail, pa_confirmation, pa_questions, pc_home, read_scope, redact, roster, safepath, storage, task_conditions, tasks, text_clean)
 from backend.chat_engine import EngineError
 from backend.chat_engine_leads import team_agent_id
@@ -67,16 +67,46 @@ BURST, BURST_SECONDS = 30, 600.0
 _PROBLEM_EMAIL = re.compile(r"""(?:<redacted>|[^\s@<>()\[\],;:"/]{1,192})(?:@|%40)(?:[\w.-]|%[0-9A-Fa-f]{2})*(?:\w|%[0-9A-Fa-f]{2})""")
 _FRAME = re.compile(r"^\[Nabla network\][^\n]*\n<<<(nm_[0-9A-HJKMNP-TV-Z]{26})>>>\n([\s\S]*)\n<<<end \1>>>\n[^\n]*$")
 NOTE = chat_operate.NOTE
-NOT_ENABLED = "This connection is not allowed to use coding threads. Turn on Coding threads for it in Nabla (Settings › Agent access)"
-NOT_ENABLED_THERE = ("Coding threads are turned off on the owner's computer. Ask the owner to turn them on in Nabla on that computer "
+NOT_ENABLED = f"Coding threads are turned off for this connection. {tasks.access_where(switch='Coding threads')}"
+NOT_ENABLED_THERE = ("Coding threads are turned off on the owner's computer. Ask the owner to turn on Coding threads in Nabla on that computer "
                      "(Settings › Agent access)")
 NOT_FOUND = "Thread not found. Use a thread_id from thread_list or thread_start"
 NOT_SET_UP = "Chat is not set up on this computer, so it has no coding threads. Ask the owner to open Chat in Nabla once"
-AGENT_NOT_ALLOWED = "This agent is not enabled for this connection. Pick one from thread_agents"
+AGENT_NOT_ALLOWED = f"This agent is not allowed for this connection. Pick one from thread_agents, or {tasks.or_access_where()}"
 ONE_OF = "Give agent_id for one agent or team_id for a team, not both"
 TEAM_NOT_ALLOWED = "You may not start this team. Pick one from thread_agents. A team that starts with ready: works only in a project that you manage"
-AGENT_NOT_USABLE = ("This connection may not use the agent of this thread, or that agent cannot run now. You can read the thread. To message it, "
-                    "ask the owner to allow its agent for you in Nabla (Settings › Agent access)")
+AGENT_NOT_USABLE = f"You can read this thread, but its agent is not allowed or cannot run now. {tasks.access_where(allow='allow its agent')}"
+
+
+def _caller_conn(caller: "Caller") -> Mapping[str, Any]:
+    """거절 안내가 참조할 연결 문서 — 원격 비서는 `policy`, 로컬 연결은 원래 `conn` 의 `kind` 와 `personal_assistant` 를 따른다."""
+    return caller.policy if caller.remote else caller.conn
+
+
+def not_enabled(conn: Optional[Mapping[str, Any]] = None) -> str:
+    return f"Coding threads are turned off for this connection. {tasks.access_where(conn, switch='Coding threads')}"
+
+
+def agent_not_allowed(caller: Optional["Caller"] = None, *, agent_id: Optional[str] = None) -> str:
+    if agent_ids.is_reserved(agent_id):
+        return "Del and other design assistants cannot be used in coding threads. Pick an agent from thread_agents"
+    if caller is None:
+        return AGENT_NOT_ALLOWED
+    return f"This agent is not allowed for this connection. Pick one from thread_agents, or {tasks.or_access_where(_caller_conn(caller), remote=caller.remote)}"
+
+
+def team_not_allowed(caller: Optional["Caller"] = None) -> str:
+    if caller is None:
+        return TEAM_NOT_ALLOWED
+    return f"This team is not allowed for this connection. Pick one from thread_agents, or {tasks.or_access_where(_caller_conn(caller), remote=caller.remote)}"
+
+
+def agent_not_usable(caller: Optional["Caller"] = None) -> str:
+    if caller is None:
+        return AGENT_NOT_USABLE
+    return f"You can read this thread, but its agent is not allowed or cannot run now. {tasks.access_where(_caller_conn(caller), allow='allow its agent', remote=caller.remote)}"
+
+
 OWN_MODEL_ONLY = "This agent runs only on its own model and effort. Omit model and effort"
 SIGN_IN_PENDING = "Nabla is still checking this agent's sign-in. Try again in a few seconds"
 NOT_GIT = "This workspace is not a git repository, so it has no worktrees. Omit worktree"
@@ -141,7 +171,7 @@ def connection(conn_id: Any, *, here: bool = True) -> dict[str, Any]:
     if conn.get("revoked_at"):
         raise tasks.Forbidden(chat_operate.REVOKED)
     if here and not _on(conn):                                # 원격 앱의 스레드는 그 사람의 PC 에 있다 - 여기까지 왔으면 짝지은 PC 가 없다
-        raise tasks.Conflict(pc_home.NOT_PAIRED) if conn.get("tenant") else tasks.Forbidden(NOT_ENABLED)
+        raise tasks.Conflict(pc_home.NOT_PAIRED) if conn.get("tenant") else tasks.Forbidden(not_enabled(conn))
     return conn
 
 
@@ -535,9 +565,9 @@ def _plan(caller: Caller, want: Mapping[str, Any], folder: Optional[str]) -> Pla
     agent_id, permission = want["agent_id"], want["permission"]
     team = _is_team(agent_id)
     if agent_id not in _allowed(caller) or not (team or chat_operate._agent_doc(agent_id)):
-        raise tasks.Forbidden(TEAM_NOT_ALLOWED if team else AGENT_NOT_ALLOWED)
+        raise tasks.Forbidden(team_not_allowed(caller) if team else agent_not_allowed(caller, agent_id=agent_id))
     if tasks._RANK[permission] > chat_operate._cap_rank(caller.conn):
-        raise tasks.Forbidden(chat_operate.PERMISSION_HINT)
+        raise tasks.Forbidden(chat_operate.permission_refused(_caller_conn(caller), permission=permission, remote=caller.remote))
     target, refusal = _targets([agent_id])[agent_id]
     if target is None:
         raise tasks.StartRefused(503, SIGN_IN_PENDING) if _unchecked(refusal) else tasks.Conflict(refusal["message"])
@@ -649,7 +679,7 @@ def start(caller: Caller, body: Any) -> dict[str, Any]:
     if _seen(caller, thread_id, request_id, digest):
         return {**get(caller, thread_id), "created": False}
     _ready(caller)
-    folder = tasks.resolve_workspace(caller.conn, want["workspace"])
+    folder = tasks.resolve_workspace(caller.conn, want["workspace"], caller=_caller_conn(caller), remote=caller.remote)
     if folder is not None and not os.path.isdir(folder):         # 이름을 잘못 적은 폴더다 - 열 수 없는 스레드를 사람에게 묻지 않는다
         raise tasks.Invalid(NO_FOLDER)
     if want["agent_id"].startswith(READY):
@@ -688,8 +718,10 @@ def _ready_made(caller: Caller, want: dict[str, Any], folder: Optional[str]) -> 
     from backend.ready_teams import add
 
     charge = project_rule.at(caller, _place(folder))
-    if not caller.every_team or charge is None or not charge.works:
+    if charge is None or not charge.works:
         raise tasks.Forbidden(TEAM_NOT_ALLOWED)
+    if not caller.every_team:
+        raise tasks.Forbidden(team_not_allowed(caller))
     try:
         team = add.add(want["agent_id"][len(READY):])["team"]
     except add.ReadyTeamError as exc:
@@ -802,7 +834,7 @@ def _agent_of(caller: Caller, instance: Any) -> str:
             return agent_id
     if any(_unchecked(refusal) for _, refusal in targets.values()):
         raise tasks.StartRefused(503, SIGN_IN_PENDING)
-    raise tasks.Forbidden(AGENT_NOT_USABLE)
+    raise tasks.Forbidden(agent_not_usable(caller))
 
 
 def _submit(caller: Caller, thread_id: str, request_id: str, *, act: str, digest: str, text: str, opened: Optional[dict[str, Any]],
@@ -870,7 +902,7 @@ def _hand_over(caller: Caller, thread_id: str, entry: Mapping[str, Any], ask: Ma
     agreed = ask["answered"] == "confirmed"
     if ask["act"] == "start":
         want = entry["opened"]
-        folder = tasks.resolve_workspace(caller.conn, want["workspace"])
+        folder = tasks.resolve_workspace(caller.conn, want["workspace"], caller=_caller_conn(caller), remote=caller.remote)
         plan = _plan(caller, {**want, **want["asked"]}, folder)
         caller = _for(caller, folder, own=True, alone=_alone(want, plan.worktree))
         if ((plan.model or want["model"], plan.effort) != (want["model"], want["effort"])

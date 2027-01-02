@@ -25,6 +25,39 @@ test('an open report says its first sentence once', () => {
   assert.deepEqual(newsText({ title: 'Only a title', body: null }), { title: 'Only a title', body: '' })
 })
 
+const codeLead = '`Promise<T>` now returns `Array<string>` from `__init__.py`'
+const codeTitle = 'Promise<T> now returns Array<string> from __init__.py'
+const codeBody = codeLead + '\n\nMore.'
+
+for (const [kind, title, source] of [['routine', codeTitle, routine()], ['agent', codeLead, null]]) {
+  test(`${kind} rows keep the code in the first line`, () => {
+    assert.equal(newsLine({ title, source, body_preview: codeBody.slice(0, 300) }), codeTitle)
+  })
+
+  test(`an open ${kind} report shows the intact code once`, () => {
+    assert.deepEqual(newsText({ title, source, body: codeBody }), { title: codeTitle, body: 'More.' })
+  })
+}
+
+test('a shortened title leaves the whole line of code in the report', () => {
+  const title = 'Renamed __init__.py and…'
+  const body = 'Renamed `__init__.py` and `a_b_c` in three places.'
+  assert.deepEqual(newsText({ title, body }), { title: '', body })
+  assert.ok(newsLine({ title, body_preview: body }).startsWith('Renamed __init__.py and'))
+})
+
+test('a row keeps to the sentence that was sent, not the whole first line', () => {
+  const body = 'Renamed `__init__.py`. The old name still works for one more version, and the guide says how to change it.'
+  assert.equal(newsLine({ title: 'Renamed __init__.py.', body_preview: body, source: routine() }), 'Renamed __init__.py.')
+  assert.equal(newsLine({ title: 'Renamed __init__.py and…', body_preview: 'Renamed `__init__.py` and `a_b_c` in three places.' }), 'Renamed __init__.py and…')
+})
+
+test('a different headline stays above the original code', () => {
+  const title = 'Changed return types'
+  assert.equal(newsLine({ title, body_preview: codeBody }), title)
+  assert.deepEqual(newsText({ title, body: codeBody }), { title, body: codeBody })
+})
+
 test('a sender that is gone keeps the name in its reports', () => {
   assert.equal(senderName({ sender: { id: 'agent:codex', name: 'Codex' } }), 'Codex')
   assert.equal(senderName({ sender: { id: 'personal:', name: '' } }), 'Unknown sender')

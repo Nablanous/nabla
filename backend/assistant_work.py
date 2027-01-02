@@ -87,7 +87,7 @@ def _directory() -> list[Row]:
     rows = []
     for app in pc_home_callers.work_callers(partition, home["approved_at"]):
         service = app["service"]
-        known = next((a for a in assistants.ASSISTANTS if service in (a.id, a.service)), None)
+        known = next((a for a in assistants.ASSISTANTS if service == a.id), None)
         for one in app["bots"] or [app]:
             bot = one["id"] if app["bots"] else None
             ident = "home-" + _key(partition, app["id"], bot)

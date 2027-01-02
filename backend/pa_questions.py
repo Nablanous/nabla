@@ -90,7 +90,13 @@ def _ask(lead: Words, *, work: Any = None, message: Any = None, agents: str = ""
 
 def on_computer(asked: Words, computer: str) -> Words:
     """The same question when several computers are linked (D870): it also says which one the work runs on."""
-    return f'{asked[0]} Computer: "{_quoted(computer)}".', f'{asked[1]} 컴퓨터: "{_quoted(computer)}".'
+    name = _quoted(computer)
+
+    def labeled(question: str, label: str) -> str:
+        header, newline, fields = question.partition("\n")
+        return f'{header} {label}: "{name}".{newline}{fields}'
+
+    return labeled(asked[0], "Computer"), labeled(asked[1], "컴퓨터")
 
 
 def _in(folder: Optional[str]) -> str:
@@ -186,15 +192,28 @@ def manage(project: str, goal: Any, check: Words, report: Words, *, works: bool,
 
 
 def project_todo(project: str, title: str, assigned: Optional[str], done_when: Sequence[str] = (), links: Sequence[str] = ()) -> Words:
-    """The agent that picks the to-do up reads all of it, so the person sees all of it, uncut (D895). A line has 200 characters at most."""
-    def quoted(*values: str) -> str:
-        return ", ".join(f'"{text_clean.in_quotes(value, 512)}"' for value in values)
+    """사람이 에이전트와 같은 글을 끝까지 읽는다(D895). 칸은 따옴표 대신 줄바꿈으로 가른다."""
+    def line(value: str) -> str:
+        return text_clean.one_line(value, len(value))
 
-    team_en, team_ko = (f" for team {quoted(assigned)}", f" 담당 팀은 {quoted(assigned)}입니다.") if assigned else ("", "")
-    done_en, done_ko = (f" Done when: {quoted(*done_when)}.", f" 완료 기준: {quoted(*done_when)}.") if done_when else ("", "")
-    links_en, links_ko = (f" Links: {quoted(*links)}.", f" 링크: {quoted(*links)}.") if links else ("", "")
-    return (f"May I add {quoted(title)} to project {quoted(project)}{team_en}?{done_en}{links_en} A team routine may start work on it.",
-            f"{quoted(project)} 프로젝트에 다음 할 일을 추가해도 될까요? {quoted(title)}{team_ko}{done_ko}{links_ko} 팀 루틴이 이 일을 시작할 수 있습니다.")
+    name = text_clean.in_quotes(project, 512)
+    title = line(title)
+    fields: list[Words] = [
+        (f'May I add this to-do to project "{name}"? A team routine may start work on it.',
+         f'"{name}" 프로젝트에 다음 할 일을 추가해도 될까요? 팀 루틴이 이 일을 시작할 수 있습니다.'),
+        (f"Title: {title}", f"제목: {title}"),
+    ]
+    if assigned:
+        team_name = line(assigned)
+        fields.append((f"Team: {team_name}", f"담당 팀: {team_name}"))
+    if done_when:
+        fields.append(("Done when:", "완료 기준:"))
+        for criterion in done_when:
+            item = f"- {line(criterion)}"
+            fields.append((item, item))
+    for link in map(line, links):
+        fields.append((f"Link: {link}", f"링크: {link}"))
+    return "\n".join(en for en, _ in fields), "\n".join(ko for _, ko in fields)
 
 
 def create_agent(name: str, description: str, runs_on: str, *, can_edit: bool, computer: Optional[str] = None) -> Words:

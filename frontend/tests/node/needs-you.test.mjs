@@ -164,4 +164,21 @@ test('remote computer rows show the computer name as a fact and isolate keys by 
     ['awayRoutine:dev_a:sur_1', 'Turn on Nightly check?', 'Claude · Laptop', 'Review'],
   ])
   assert.equal(got[0].face.remote, true)
+  assert.equal(got[0].face.deviceId, 'dev_a')
+  assert.equal(got[0].face.agent_id, 'editor')
+  assert.equal(got[2].face.deviceId, 'dev_a')
+  assert.equal(got[3].face.deviceId, 'dev_a')
+  assert.equal(got[3].face.team_name, undefined)
+
+  const teamCard = { ...card, itemId: 'c_team', sender: { name: 'Ops Team', team_id: 'ops-team' } }
+  const teamReq = { ...req, requestId: 'r_team', agent: { name: 'Ops Team', rosterAgent: null } }
+  const teamGot = needRows([
+    ['awayCard', [{ deviceId: 'dev_a', computer: 'Laptop', card: teamCard }]],
+    ['awayRequest', [{ deviceId: 'dev_a', computer: 'Laptop', request: teamReq }]],
+  ], NEEDS, by)
+  assert.equal(teamGot[0].face.team_id, 'ops-team')
+  assert.equal(teamGot[0].face.team_name, 'Ops Team')
+  assert.equal(teamGot[0].face.deviceId, 'dev_a')
+  assert.equal(teamGot[1].face.team_name, 'Ops Team')
+  assert.equal(teamGot[1].face.agent_id, null)
 })

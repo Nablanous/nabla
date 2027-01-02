@@ -9,6 +9,7 @@
   처음 부를 때 보존 창(90일)의 감사 파일에서 이미 적은 열쇠를 모으고, 그 뒤에는 이 프로세스가 적은 열쇠를 더한다 - 엔진이 다시 켜져도(엔진은 다시 보내지 않지만) 두 번 세지 않는다.
 - **합계는 주 에이전트 + `otherUsage`다.** 엔진의 주 칸은 주 에이전트 몫이고 Claude 의 네이티브 하위 에이전트 · 압축 몫은 `otherUsage` 에 따로 온다(계약 4.3b) - 둘을 더해
   `tokens_total` 로 적는다. 셀 수 없는 몫이 있는 턴(`usageStatus` 가 `complete` 가 아니거나, `hasSubagents` 인데 `otherUsage` 가 없다)은 `floor: true` 다(하한).
+  이어받은 세션의 앞선 합계가 딸린 몫으로 적힌 줄은 읽을 때 `tracking_kinds.read_usage` 가 거른다(원장은 그대로다).
 - **글은 싣지 않는다.** 보고에는 처음부터 프롬프트 · 답 · 제목이 없고, 폴더 경로도 원장에 적지 않는다 - 경로는 Nabla 프로젝트 열쇠로만 바꿔 남긴다.
   그 폴더는 등록된 프로젝트 폴더(클론 · worktree 뿌리)와 글로만 견준다(`reported_project_key`) - 엔진 연결이 보낸 경로로 git 을 띄우거나 파일 시스템을 만지지
   않는다(UNC 공유를 여는 것만으로 SMB 인증이 나갈 수 있다). 등록된 폴더가 아니면 프로젝트 없음이다.
@@ -33,7 +34,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Optional
 
-from backend import audit, chat_engine, engine_threads
+from backend import audit, chat_engine, engine_threads, tracking_kinds
 from backend.chat_engine import EngineError
 
 TRANSPORT = "engine"
@@ -566,7 +567,7 @@ def _prune_ledger(ledger: _Ledger, keep: set[str]) -> None:
 
 
 def _turn_dict(doc: dict[str, Any]) -> Optional[dict[str, Any]]:
-    payload = doc["payload"]
+    payload = tracking_kinds.read_usage(doc["payload"])
     stamp = payload.get("completed_at") or payload.get("started_at") or doc.get("ts")
     try:
         moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))

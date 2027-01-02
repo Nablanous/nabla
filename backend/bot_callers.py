@@ -395,7 +395,7 @@ def with_faces(rows: list[Any]) -> list[Any]:
                 try:
                     from backend import pc_home_callers
 
-                    pc_callers_map = {c["id"]: c for c in pc_home_callers.list_callers() if isinstance(c, dict) and c.get("id")}
+                    pc_callers_map = {c["id"]: c for c in pc_home_callers.list_callers(include_removed=True) if isinstance(c, dict) and c.get("id")}
                 except Exception:  # noqa: BLE001
                     pc_callers_map = {}
             rc = pc_callers_map.get(remote_id)

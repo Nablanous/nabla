@@ -92,7 +92,7 @@ def _checked_connection(conn_id: str) -> dict[str, Any]:
     if conn.get("revoked_at"):
         raise tasks.Forbidden(chat_operate.REVOKED)
     if not groups.capability_on(conn.get("can"), conn.get("kind"), chat_operate.CAPABILITY):
-        raise tasks.Forbidden(chat_operate.NOT_ENABLED)
+        raise tasks.Forbidden(chat_operate.not_enabled(conn))
     return conn
 
 
@@ -116,7 +116,7 @@ def _local_chat_start(conn: dict[str, Any], body: dict[str, Any]) -> tuple[dict[
         with roster.strict_io():
             return chat_operate.start(conn, body)
     except tasks.Forbidden as exc:
-        if str(exc) == chat_operate.AGENT_NOT_ALLOWED and _local_chat_options(conn)["note"] == pc_home.NOT_PAIRED:
+        if (isinstance(exc, chat_operate._AgentNotAllowed) or str(exc) == chat_operate.AGENT_NOT_ALLOWED) and _local_chat_options(conn)["note"] == pc_home.NOT_PAIRED:
             raise tasks.Conflict(pc_home.NOT_PAIRED) from None
         raise
     except OSError as exc:
@@ -302,7 +302,7 @@ async def chat_start(conn_id: str, request: Request, body: Any = Body(None)):
                 opts_data = (await route.call("chat_agents", {})).get("data")
                 gate_conn = pa_confirmation.apply_pc_caller_policy(conn, opts_data)
                 if confirmation_id in (None, ""):           # 답을 받은 다시 부르기는 PC 가 잰다 - 이미 시작한 대화를 돌려줄 수도 있다
-                    chat_operate.check_listed(opts_data, agent_id, model, effort, permission, ref)
+                    chat_operate.check_listed(opts_data, agent_id, model, effort, permission, ref, conn=gate_conn, remote=True)
                 if model and effort:
                     resolved_exec = pa_confirmation.format_execution({"agent": agent_id, "model": model, "effort": effort})
                 elif isinstance(opts_data, dict):

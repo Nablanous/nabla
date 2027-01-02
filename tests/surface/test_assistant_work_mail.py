@@ -26,6 +26,16 @@ def ask(desk, to="수업 비서", request="one"):
     return mail.engine_send(desk.tid, {"to": to, "request_id": request, "message": "When is it?"}, at_home=True)
 
 
+def test_an_absent_product_never_uses_its_connector_or_a_provider_thread(desk):
+    pc_home_callers.record_seen({"id": "chat", "name": "ChatGPT", "service": "chatgpt", "_work_scope": desk.caller.work_scope})
+    wrong, created = ask(desk, "Dots")
+    assert not created and wrong["code"] == "unknown_recipient" and "ChatGPT 1" in wrong["note"]
+    assert not any(work.messages(row) for row in work.directory())
+    assert ask(desk, "ChatGPT", "chat")[0]["to_name"] == "ChatGPT 1"
+    assert mail._engine_resolve_name("me", "cursor", {"coding": {"title": "Cursor"}}, []).code == "unknown_recipient"
+    assert mail._engine_resolve_name("me", "cursor", {}, [{"id": "cursor", "kind": "local", "service": "cursor"}]).code == "unknown_recipient"
+
+
 def test_only_current_home_can_discover_read_or_reply(desk):
     [target] = mail.engine_team(desk.tid, at_home=True, filter_text="pa:")["members"]
     assert target["name"] == "수업 비서" and target["service"] == "gemini"

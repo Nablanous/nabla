@@ -8,7 +8,9 @@ import {
 import { fileContentRevision } from "@nabla-engine/shared/fileContentRevision";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { Cause } from "effect";
-import { GTProvider } from "gt-react";
+import { updateClientSettings } from "~/hooks/useSettings";
+import { I18nProvider } from "~/i18n/I18nProvider";
+import { startI18n, whenLocaleReady } from "~/i18n/runtime";
 import ko from "~/i18n/translations/ko.json";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -304,7 +306,7 @@ describe("file changed on disk", () => {
     expect(state.writeFile).not.toHaveBeenCalled();
   });
 
-  it.each(["en", "ko"])(
+  it.each(["en", "ko"] as const)(
     "names a closed file once and asks on reopening without another write (%s)",
     async (locale) => {
       using _settings = setup();
@@ -326,20 +328,23 @@ describe("file changed on disk", () => {
               );
           }),
       );
-      const panel = (open: boolean, language = locale) => (
+      // The app sets the language, so English runs without `gt-react`, as it does for a person.
+      const speak = (language: "en" | "ko") =>
+        act(async () => {
+          await updateClientSettings({ language });
+          await whenLocaleReady();
+        });
+      startI18n();
+      await speak(locale);
+      await using _language = { [Symbol.asyncDispose]: () => speak("en") };
+      const panel = (open: boolean) => (
         <AppAtomRegistryProvider>
-          <GTProvider locale={language} translations={{ ko }}>
+          <I18nProvider>
             <ToastProvider>{open ? markdownPreview(false) : null}</ToastProvider>
-          </GTProvider>
+          </I18nProvider>
         </AppAtomRegistryProvider>
       );
       await using screen = await render(panel(true));
-      // GT keeps the last provider's locale even after unmount.
-      await using _language = {
-        [Symbol.asyncDispose]: async () => {
-          if (locale !== "en") await screen.rerender(panel(false, "en"));
-        },
-      };
       await act(async () =>
         screen.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(),
       );

@@ -83,7 +83,7 @@ test('Grok Bot opens a keyless OAuth window with 1-click message copy, app link,
   await expect(dialog).toHaveCount(0)
 })
 
-test('dot and Muse each open keyless OAuth windows tailored to their app', async ({ page }) => {
+test('Dots, Muse, Duet and Gemini each open keyless OAuth windows tailored to their app', async ({ page }) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await openHub(page)
 
@@ -94,7 +94,7 @@ test('dot and Muse each open keyless OAuth windows tailored to their app', async
   await expect(dialog.getByTestId('connect-message')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-verify-message')).toHaveText(VERIFY_MSG)
   await expect(dialog.getByTestId('connect-create-key')).toHaveCount(0)
-  await expect(dialog.getByTestId('connect-warn')).toHaveCount(0)
+  await expect(dialog.getByTestId('connect-warn')).toHaveText('OpenAI lists custom MCP servers for ChatGPT Business, Enterprise and Edu on the web.')
   await page.keyboard.press('Escape')
 
   // Muse
@@ -125,6 +125,13 @@ test('dot and Muse each open keyless OAuth windows tailored to their app', async
   await expect(dialog.getByTestId('connect-message')).toHaveCount(0)
   await expect(dialog.getByTestId('connect-verify-message')).toHaveText(VERIFY_MSG)
   await expect(dialog.getByTestId('connect-create-key')).toHaveCount(0)
+  // 긴 주의는 첫 문장만 보이고 나머지는 Details 안에 있다
+  const warn = dialog.getByTestId('connect-warn')
+  await expect(warn).toContainText('Use Gemini in English with a personal Google account and History on.')
+  const rest = warn.getByText('You must be 18 or older and in the US.', { exact: true })
+  await expect(rest).toBeHidden()
+  await warn.getByText('Details', { exact: true }).click()
+  await expect(rest).toBeVisible()
 })
 
 test('when the gateway host configures a custom MCP URL, the window uses it with the Active chip', async ({ page }) => {

@@ -181,10 +181,50 @@ def test_reports_that_did_not_change_are_not_opened_again(root, monkeypatch):
     assert listed() == [third["id"], first["id"]]
 
 
+def _opened_files(monkeypatch) -> list:
+    """이 뒤로 여는 파일의 이름이 쌓인다. 보고 하나를 여는 길은 `tasks._read_obj_checked` 를, 나머지는 `reports._read_obj` 를 지난다."""
+    opened: list = []
+    for module, name in ((reports, "_read_obj"), (tasks, "_read_obj_checked")):
+        real = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda p, real=real: (opened.append(p.name if p else None), real(p))[1])
+    return opened
+
+
 def _report_clock(monkeypatch):
     waits = []
     monkeypatch.setattr(reports, "time", SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append))
     return waits
+
+
+@pytest.mark.parametrize("operation", ["read_text", "stat"])
+def test_get_report_retries_while_saving(root, monkeypatch, operation):
+    _agent([_duty()])
+    doc = _report(T0)
+    path = reports.report_path(doc["id"])
+    waits = _report_clock(monkeypatch)
+    real = getattr(type(path), operation)
+
+    def busy_once(target, *args, **kwargs):
+        if target == path and not waits:
+            raise PermissionError
+        return real(target, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), operation, busy_once)
+    assert reports.get_report(doc["id"]) == doc
+    assert waits == [0.005]
+
+
+def test_get_report_does_not_wait_for_missing_or_broken_files(root, monkeypatch):
+    _agent([_duty()])
+    doc = _report(T0)
+    path = reports.report_path(doc["id"])
+    waits = _report_clock(monkeypatch)
+    path.write_bytes(b"{")
+    assert reports.get_report(doc["id"]) is None
+    path.unlink()
+    assert reports.get_report(doc["id"]) is None
+    assert reports.get_report("rpt_" + "0" * 32) is None
+    assert waits == []
 
 
 def test_report_retries_a_busy_file_and_shows_the_new_state(root, monkeypatch):
@@ -718,9 +758,7 @@ def test_the_limit_is_decided_from_the_index_and_the_index_is_rebuilt_from_the_r
         assert reports.count_recent("bot-conn", now=at) == 1, broken
         assert json.loads(path.read_text(encoding="utf-8"))["stamps"] == [reports.stamp(at)]
     # (d) 색인이 있으면 새 보고의 상한 판정이 보고 JSON 을 열지 않는다
-    opened: list = []
-    real = reports._read_obj
-    monkeypatch.setattr(reports, "_read_obj", lambda p: (opened.append(p.name if p else None), real(p))[1])
+    opened = _opened_files(monkeypatch)
     assert _send(at + timedelta(minutes=1), "second")[1] is True
     assert [n for n in opened if n and n.startswith("rpt_")] == []
 
@@ -754,9 +792,7 @@ def test_get_updates_opens_only_reports_with_notes_or_tasks_and_a_note_updates_t
     conn = tasks.get_connection("bot-conn")                                              # 열두 번째 보고에서 위임한 Task 하나
     task = tasks._new_task(conn, reports.delegation_draft(reps[12], agent, conn, {"agent_id": "codex", "task": "t"}))
     tasks._insert(task)
-    opened: list = []
-    real = reports._read_obj
-    monkeypatch.setattr(reports, "_read_obj", lambda p: (opened.append(p.name if p else None), real(p))[1])
+    opened = _opened_files(monkeypatch)
     items = reports.collect_updates(agent, lambda run: None)
     assert {n for n in opened if n and n.startswith("rpt_")} == {f"{ids[3]}.json", f"{ids[7]}.json", f"{ids[12]}.json"}
     note_keys = sorted(i["key"] for i in items if i["key"].startswith("note:"))

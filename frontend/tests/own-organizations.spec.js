@@ -491,10 +491,12 @@ test('a teammate who comes in on this browser leaves nothing of the other comput
   const here = await openWith(page, [laptop], {
     access: MEMBER, projectsStatus: 403, organizations: { organizations: [{ id: ORG, name: 'Acme', workspace: { id: `ws_${'a'.repeat(32)}`, name: 'Acme' }, workspace_member: true }] },
     orgProjects: { [ORG]: [{ project_id: WEB, name: 'web-app', default_branch: null }] },
-    storage: { ...remembered(), [`nabla.workspace.room.usr_owner.own:dev_laptop/${NIGHT}`]: LAB, 'nabla.workspace.agent.own:dev_laptop': '{"id":"claude"}', 'nabla.workspace.seen.usr_owner': JSON.stringify({ _since: ago(9), [`${LAB}.own:dev_laptop`]: ago(1) }) },
+    storage: { ...remembered(), 'nabla.workspace.chatOrgs': JSON.stringify({ type: 'nabla:orgs', version: 1, organizations: [{ id: 'org_private', name: 'Private plan' }], threads: [], sessions: [] }),
+      [`nabla.workspace.room.usr_owner.own:dev_laptop/${NIGHT}`]: LAB, 'nabla.workspace.agent.own:dev_laptop': '{"id":"claude"}', 'nabla.workspace.seen.usr_owner': JSON.stringify({ _since: ago(9), [`${LAB}.own:dev_laptop`]: ago(1) }) },
   })
   await expect(page.getByTestId('shared-project-view')).toBeVisible()
   await expect.poll(() => kept(page)).toEqual([])
+  await expect.poll(() => stored(page, 'nabla.workspace.chatOrgs')).toBeNull()                          // Chat 이 첫 그림에 쓰는 이 PC 의 조직 목록도 잊는다
   await expect(page.locator('body')).not.toContainText('Night Shift')
   expect(here.calls.log.filter((key) => key.includes('/api/connect/'))).toEqual([])
   expect(laptop.asked).toEqual([])

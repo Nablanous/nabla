@@ -83,6 +83,8 @@ export interface ComputerUseCaller extends CallingTurn {
 export interface ComputerUseReply {
   readonly text: string;
   readonly picture: WindowPicture | undefined;
+  /** Whether the text has words that an app wrote. */
+  readonly quotes?: boolean;
 }
 
 export class ComputerUse extends Context.Service<
@@ -165,6 +167,15 @@ const fail = (detail: string) => Effect.fail(new ComputerUseError({ detail }));
 const quoted = (names: ReadonlyArray<string>) => names.map((name) => `"${name}"`).join(", ");
 const frontFirst = (windows: ReadonlyArray<DriverWindow>) =>
   windows.toSorted((left, right) => (right.z_index ?? 0) - (left.z_index ?? 0));
+
+/**
+ * The answer when no window can be shown. What it still says of one, such as the title of a dialog
+ * that closed or the options of a box, stands in quotation marks.
+ */
+const unseen = (lines: ReadonlyArray<string>): ComputerUseReply => {
+  const text = lines.join("\n");
+  return { text, picture: undefined, quotes: text.includes('"') };
+};
 
 /** Why agents never open an installed app. */
 const installedRefusal = (app: DriverApp) => {
@@ -464,11 +475,16 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
     const lines = [...names.values()].map(({ name, titles }) =>
       titles.length === 0 ? `- ${name}` : `- ${name}: ${quoted(titles)}`,
     );
-    return [
-      lines.length === 0 ? "No app has a window open." : "Open apps, front first:",
-      ...lines,
-      "Pass `app` to use one of them or to open another installed app.",
-    ].join("\n");
+    return {
+      text: [
+        lines.length === 0 ? "No app has a window open." : "Open apps, front first:",
+        ...lines,
+        "Pass `app` to use one of them or to open another installed app.",
+      ].join("\n"),
+      picture: undefined,
+      // A Store app that Windows does not list is named by its window's title.
+      quotes: lines.length > 0,
+    } satisfies ComputerUseReply;
   });
 
   /** The open window of the program at a path. */
@@ -541,7 +557,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
       if (open !== undefined) return open.window;
       return yield* fail(
         app === undefined
-          ? `${nothingCalled(query)}\n${yield* openApps(thread)}`
+          ? `${nothingCalled(query)}\n${(yield* openApps(thread)).text}`
           : `Several apps fit "${query}": ${quoted(found.slice(0, 8).map(({ name }) => name))}. Name one.`,
       );
     }
@@ -635,7 +651,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
 
     if (input.app === undefined && actions.length === 0) {
       if (input.find === undefined && !wantsPicture) {
-        return { text: yield* openApps(thread), picture: undefined } satisfies ComputerUseReply;
+        return yield* openApps(thread);
       }
     }
     let start = windows.current();
@@ -696,6 +712,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
           ...(wantsPicture && (picture === undefined || dialogs.length > 0) ? [pictured] : []),
         ].join("\n"),
         picture,
+        quotes: true,
       } satisfies ComputerUseReply;
     }
 
@@ -719,17 +736,24 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
       windows.use(performed.view);
       if (performed.problem === undefined) lines.push("The actions ran.");
       lines.push(settled);
-      return { text: lines.join("\n"), picture: undefined } satisfies ComputerUseReply;
+      return unseen(lines);
     }
     windows.use(settled.view);
     if (settled.closed !== undefined && performed.problem?.includes("closed") !== true) {
       lines.push(`"${settled.closed}" closed.`);
     }
     const { view } = settled;
-    if (view === undefined || settled.refusal !== undefined) {
-      if (view === undefined) lines.push(`${app.name} has no window open any more.`);
-      else if (performed.problem?.endsWith(settled.refusal!) !== true) lines.push(settled.refusal!);
-      return { text: lines.join("\n"), picture: undefined } satisfies ComputerUseReply;
+    if (view === undefined) {
+      lines.push(`${app.name} has no window open any more.`);
+      return {
+        text: lines.join("\n"),
+        picture: undefined,
+        quotes: true,
+      } satisfies ComputerUseReply;
+    }
+    if (settled.refusal !== undefined) {
+      if (performed.problem?.endsWith(settled.refusal) !== true) lines.push(settled.refusal);
+      return unseen(lines);
     }
     const picture = settled.picture ?? (yield* pictureOf(thread, view));
     // An agent that asks for a row nothing has gets the whole list, to go on without another call.
@@ -758,7 +782,7 @@ export const makeComputerUse = Effect.fn("ComputerUse.make")(function* (
       lines.push(`What changed behind it, in ${behind.title}:`, there);
       behind.told = behind.rows;
     }
-    return { text: lines.join("\n"), picture } satisfies ComputerUseReply;
+    return { text: lines.join("\n"), picture, quotes: true } satisfies ComputerUseReply;
   });
 
   const closeLeft = Effect.fn("ComputerUse.closeLeft")(function* (thread: ThreadControl) {

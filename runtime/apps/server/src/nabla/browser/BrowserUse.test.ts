@@ -802,3 +802,38 @@ it.effect("runs nothing when a step does not read, or there are too many", () =>
     assert.deepStrictEqual(browser.did.slice(2), []);
   }),
 );
+
+it.effect("says whether an answer has words that the page wrote", () =>
+  Effect.gen(function* () {
+    const { call } = yield* openShop();
+    const quotes = (input: BrowserUseInput) =>
+      call(input).pipe(Effect.map((reply) => reply.quotes));
+    assert.isTrue(yield* quotes({}));
+    assert.isTrue(yield* quotes({ find: "oolong" }));
+    assert.isTrue(yield* quotes({ find: "coffee" }));
+    assert.isTrue(yield* quotes({ actions: [{ click: "Add to cart" }] }));
+    assert.isTrue(yield* quotes({ actions: [{ click: "Share" }] }));
+
+    // Neither of these two shows a page.
+    const browser = makeFakeBrowser({
+      [SHOP]: () => {
+        browser.tabs[0]!.dialog = { type: "alert", message: "Call us", defaultValue: "" };
+        return { title: "Tea shop", elements: [heading("Teas")] };
+      },
+    });
+    const asking = yield* (yield* setUp(browser)).call({ url: SHOP });
+    assert.strictEqual(
+      asking.text,
+      'The page waits for an answer to its alert dialog "Call us": {"dialog":"accept"}.',
+    );
+    assert.isTrue(asking.quotes);
+    const other = makeFakeBrowser();
+    other.failNext(
+      "navigate",
+      `${SHOP}all.zip is a file this browser cannot show, so it was downloaded instead.`,
+    );
+    const file = yield* (yield* setUp(other)).call({ url: `${SHOP}all.zip` });
+    assert.strictEqual(file.text, "This address is a file, so it was saved and not shown.");
+    assert.isFalse(file.quotes);
+  }),
+);

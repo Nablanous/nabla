@@ -22,6 +22,7 @@ import type { ProjectionRuntimeRecoveryState } from "../orchestration-v2/Project
 import * as ProviderRuntimeRecovery from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { goesOnAfterRestart } from "./restartOutcome.ts";
+import { runsSinceStop, stillStopped } from "./stoppedChat.ts";
 
 const now = DateTime.makeUnsafe("2026-12-31T03:00:00.000Z");
 
@@ -470,6 +471,7 @@ it.effect("a queued agent message still holds an update when the person stopped 
         type: "run_interrupt_request",
         status: "completed",
         message: reason,
+        completedAt: now,
       }) as unknown as OrchestrationV2ThreadProjection["turnItems"][number];
 
     // The recovery projection drops the earlier interrupted run; stopsOf supplies full stop history.
@@ -507,8 +509,67 @@ it.effect("a queued agent message still holds an update when the person stopped 
     // A routine releases even in a stopped chat, and a person's turn ends the stop.
     expect(yield* check("Stopped by user", routine, routine)).toBe(true);
     expect(yield* check("Stopped by user", person, agent)).toBe(true);
+    // What they had queued before a Force stop starts by itself and ends nothing.
+    expect(yield* check("Force stopped by user", person, agent)).toBe(false);
     // Another agent's stop does not hold other agents' messages.
     expect(yield* check("Stopped by an agent", routine, agent)).toBe(true);
+
+    // What joined the turn unread says the same before the restart and once it is back in line.
+    for (const [joined, continued] of [
+      [{ ...person, inputIntent: "steer" }, true],
+      [{ ...agent, inputIntent: "promoted_queued_to_steer" }, true],
+      [{ ...agent, inputIntent: "promoted_queued_to_steer", promotedByAgent: true }, false],
+    ] as const) {
+      const words = {
+        type: "user_message",
+        messageId: "words",
+        runId: "run-1",
+        text: "",
+        ...joined,
+      };
+      const history = (runs: ReadonlyArray<unknown>, item: unknown) =>
+        ({
+          runs: [stoppedRun, ...runs],
+          turnItems: [interrupt("Force stopped by user"), item],
+        }) as unknown as Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">;
+      const projection = working({ runs: [activeRun, queuedRun] });
+      expect(
+        yield* goesOn(projection, {
+          messages: { first: person, active: person, queued: agent },
+          stops: history([activeRun, queuedRun], words),
+        }),
+      ).toBe(continued);
+      const wentOn = run({
+        id: "run-3",
+        ordinal: 4,
+        userMessageId: "continue",
+        status: "completed",
+        requestedAt: DateTime.addDuration(now, "1 second"),
+        startedAt: DateTime.addDuration(now, "1 second"),
+        restartContinuationOfRunId: "run-1",
+      });
+      const back = run({
+        id: "run-4",
+        ordinal: 5,
+        userMessageId: "words",
+        status: "queued",
+        queueHeld: true,
+        startedAt: null,
+        restartUnreadOfRunId: "run-1",
+        ...("promotedByAgent" in joined ? { promotedByAgent: true } : {}),
+      });
+      const moved = history(
+        [{ ...activeRun, status: "cancelled" }, { ...queuedRun, queueHeld: true }, wentOn, back],
+        { ...words, runId: "run-4", inputIntent: "queued_turn" },
+      );
+      const messages = [
+        { id: "active", ...person },
+        { id: "continue", createdBy: "agent", creationSource: "server" },
+      ] as unknown as ReadonlyArray<OrchestrationV2ConversationMessage>;
+      expect(stillStopped(runsSinceStop({ thread: projection.thread, ...moved }), messages)).toBe(
+        !continued,
+      );
+    }
   }),
 );
 

@@ -187,6 +187,21 @@ export const make = <WriteError, SendError, StartError, ReadError>(engine: {
     }
   });
 
+  const stoppedByPerson = Effect.fn("RestartUnread.stoppedByPerson")(function* (
+    threadId: ThreadId,
+  ) {
+    const later = StoppedChat.runsSinceStop(
+      yield* chats.getThreadRecords(threadId, ["runs", "turnItems"], {
+        turnItemTypes: ["run_interrupt_request", "user_message"],
+      }),
+    );
+    if (later === undefined) return false;
+    const { messages } = yield* chats.getThreadRecords(threadId, ["messages"], {
+      messageIds: later.map((run) => run.userMessageId),
+    });
+    return StoppedChat.stillStopped(later, messages);
+  });
+
   /** Words join the turn that goes on, as they had joined the cut one. Notices follow that turn. */
   const letGo = Effect.fn("RestartUnread.letGo")(function* (threadId: ThreadId) {
     const joining = yield* withLock(
@@ -219,9 +234,17 @@ export const make = <WriteError, SendError, StartError, ReadError>(engine: {
         const words = new Set(
           isActiveRun(turn) ? messages.filter(isWords).map((message) => message.id) : [],
         );
+        // A message that only an agent sent in joins the turn, but must not start one in a chat that
+        // the person stopped.
+        const staysHeld =
+          waiting.some((run) => run.promotedByAgent) && (yield* stoppedByPerson(threadId));
+        const released = waiting.filter(
+          (run) => !(staysHeld && run.promotedByAgent) || words.has(run.userMessageId),
+        );
         const now = yield* DateTime.now;
+        if (released.length === 0) return;
         yield* write(
-          waiting.map((run) => ({
+          released.map((run) => ({
             type: "run.updated" as const,
             threadId,
             runId: run.id,
@@ -229,7 +252,7 @@ export const make = <WriteError, SendError, StartError, ReadError>(engine: {
             occurredAt: now,
             payload: {
               ...run,
-              queueHeld: false,
+              queueHeld: staysHeld && run.promotedByAgent === true,
               ...(words.has(run.userMessageId) ? { steerWhenReadyRunId: turn.id } : {}),
             },
           })),
@@ -253,6 +276,7 @@ export const make = <WriteError, SendError, StartError, ReadError>(engine: {
           threadId,
           queuedRunId: run.id,
           targetRunId: joining.turn.id,
+          ...(run.promotedByAgent ? { promotedByAgent: true as const } : {}),
         },
         run,
       );

@@ -14,7 +14,7 @@ import { fileContentRevision } from "@nabla-engine/shared/fileContentRevision";
 import { fileBasename } from "@nabla-engine/shared/path";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import { useGT } from "gt-react";
+import { useGT } from "../../nabla/lazyGt";
 import { createElement, useEffect } from "react";
 
 import { toastManager } from "~/components/ui/toast";

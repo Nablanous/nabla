@@ -1,9 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { canWithdraw, contactFact, needsPaste, workFact, workGroups } from '../../src/lib/assistantWork.js'
+import { canWithdraw, contactFact, needsPaste, openAssistantThreads, workFact, workGroups } from '../../src/lib/assistantWork.js'
 
 const item = { id: 'question', name: 'Research', service: 'grok-bot', assistant: 'bot', thread_id: 'chat',
   state: 'waiting', paste_text: 'Ask me', needs_paste: true }
+test('only conversations with waiting or read work stay in Chat, once each', () => {
+  const done = [{ ...item, state: 'answered' }, { ...item, state: 'withdrawn' }]
+  assert.deepEqual(openAssistantThreads(done), [])
+  assert.deepEqual(openAssistantThreads([
+    ...done, item, { ...item, state: 'read' },
+    { ...item, thread_id: 'reading', state: 'read' },
+    { ...item, thread_id: 'waiting', needs_paste: false },
+    ...done.map((row) => ({ ...row, thread_id: 'finished' })),
+  ]), ['chat', 'reading', 'waiting'])
+})
+
 test('one group for each assistant in this conversation, with the paste request first', () => {
   const done = { ...item, id: 'done', state: 'answered' }
   const next = { ...item, id: 'next', assistant: 'another' }

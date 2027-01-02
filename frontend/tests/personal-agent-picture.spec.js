@@ -4,6 +4,7 @@
 import { test, expect } from './nablaTest.js'
 import { openAgents, stubAgentsTab } from './agentsTab.js'
 import { caller } from './managerFixture.js'
+import { ago } from './roomFixture.js'
 
 const CHARACTER = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#c33"/></svg>').toString('base64')}`
 const HOME = { id: 'pc-home', exists: true, limits: null, workspace_roots: [], max_permission: 'plan' }
@@ -43,13 +44,20 @@ test('each bot stands with its own picture and name in the place of its app, and
   await page.goto('about:blank')
   const face = await photo(page, '#2b7')
   await open(page, [
-    caller('usr-dot', 'Mina', 'dot'),
-    caller('usr-grok', 'Grok Bot', 'grok-bot', { bots: [bot('pm', 'Nablanous PM', face), bot('class', '수업 PM', CHARACTER), bot('new', 'New bot')] }),
+    caller('usr-dot', 'Mina', 'dot', { last_seen_at: ago(60) }),
+    caller('usr-grok', 'Grok Bot', 'grok-bot', { bots: [
+      bot('pm', 'Nablanous PM', face, { last_seen_at: ago(120) }),
+      bot('class', '수업 PM', CHARACTER, { last_seen_at: ago(180) }),
+      bot('new', 'New bot', null, { last_seen_at: ago(240) }),
+    ] }),
   ])
   const section = page.getByTestId('personal-agents')
   await expect(section.locator('.hub-card-label')).toHaveText(['Nablanous PM', '수업 PM', 'New bot', 'Mina', 'Muse', 'Duet', 'Gemini'])
-  await expect(section.getByTestId('hub-card-subtitle')).toHaveText(['Grok Bot', 'Grok Bot', 'Grok Bot', 'Dots'])
-  await expect(section.getByTestId('personal-agent-state')).toHaveText(['Connect', 'Connect', 'Connect'])
+  await expect(section.getByTestId('personal-agent-state')).toHaveText([
+    'Last contact 2h ago', 'Last contact 3h ago', 'Last contact 4h ago', 'Last contact 1h ago',
+    'Connect', 'Connect', 'Connect',
+  ])
+  await expect(section.getByTestId('hub-card-subtitle')).toHaveCount(0)
   expect(await section.getByTestId('personal-agent-card').evaluateAll((cards) => cards.map((el) => el.dataset.quiet === 'true'))).toEqual([false, false, false, false, true, true, true])
 
   const own = (name, kind) => cardOf(page, name).locator(`[data-picture="${kind}"] img`)

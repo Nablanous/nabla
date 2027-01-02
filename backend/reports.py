@@ -767,13 +767,30 @@ def report_path(report_id: Any) -> Optional[Path]:
         return None
     for month in _month_dirs():
         path = safepath.child(month, report_id, ".json")
-        if path is not None and path.is_file():
-            return path
+        try:
+            if path is not None and stat.S_ISREG(path.stat().st_mode):
+                return path
+        except FileNotFoundError:
+            continue
     return None
 
 
+_READ_DELAYS = (0.005, 0.02, 0.05)
+
+
 def get_report(report_id: Any) -> Optional[dict[str, Any]]:
-    return _read_obj(report_path(report_id))
+    for delay in (0, *_READ_DELAYS):
+        if delay:
+            time.sleep(delay)
+        try:
+            doc, failed = tasks._read_obj_checked(report_path(report_id))
+        except FileNotFoundError:
+            return None
+        except OSError:
+            continue
+        if not failed:
+            return doc
+    return None
 
 
 #: (보고 폴더, 달 → (그대로면 다시 열지 않을 파일, 하나씩 잰 때, 읽기 실패 때만 쓸 파일)). 사이드바가 몇 초마다 안 읽은 보고를 세므로 바뀌지 않은 파일은 다시 열지 않는다(D827)
@@ -790,7 +807,7 @@ def _retry_report(month: Path, stem: str, deadline: float, previous: Optional[ta
     path = safepath.child(month, stem, ".json")
     if path is None:
         return None
-    for delay in (0.005, 0.02, 0.05):
+    for delay in _READ_DELAYS:
         remaining = deadline - time.monotonic()
         if remaining > 0:
             time.sleep(min(delay, remaining))

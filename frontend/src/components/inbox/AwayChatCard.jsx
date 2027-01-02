@@ -4,13 +4,10 @@ import { engineKindWord } from '../../lib/agentsWaiting.js'
 import { fmtWhen } from '../../lib/format.js'
 import { fullWhen } from '../../lib/fullWhen.js'
 import { cardSender, openCardTitle } from '../../lib/needsYou.js'
-import AgentAvatar, { OtherPictures } from '../AgentAvatar.jsx'
-import TeamIcon from '../cards/TeamIcon.jsx'
 import { Button } from '../ui/index.js'
+import { AwayFace } from './SenderFace.jsx'
 
-const EMPTY_PICTURES = new Map()
-
-export default function AwayChatCard({ row }) {
+export default function AwayChatCard({ row, active = true }) {
   if (!row || (row.kind !== 'awayCard' && row.kind !== 'awayRequest')) return null
   const { item } = row
   const isCard = row.kind === 'awayCard'
@@ -32,9 +29,14 @@ export default function AwayChatCard({ row }) {
       data-kind={row.kind}
     >
       <header className="flex items-start gap-3 min-w-0">
-        <OtherPictures.Provider value={EMPTY_PICTURES}>
-          {sender.face?.team_id ? <TeamIcon members={[]} size={32} /> : <AgentAvatar agentRef={sender.face?.agent_id || null} size={32} />}
-        </OtherPictures.Provider>
+        <AwayFace
+          deviceId={item.deviceId}
+          teamId={sender.face?.team_id || null}
+          teamName={sender.face?.team_id || !sender.face?.agent_id ? sender.name : ''}
+          agentId={sender.face?.agent_id || null}
+          size={32}
+          active={active}
+        />
         <div className="min-w-0 flex-1 space-y-0.5">
           <h3 className="text-base font-medium text-ink break-words" data-testid="away-chat-title">{title}</h3>
           <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-mut">

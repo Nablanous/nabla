@@ -1347,3 +1347,72 @@ it.effect("a turn that ended before the words were back in line starts them", ()
     assert.deepEqual(written, [{ ...chat.runs[2], queueHeld: false }, `next in ${threadId}`]);
   }),
 );
+
+it.effect("a peer's message that an agent sent in stays held after the cut in a stopped chat", () =>
+  Effect.gen(function* () {
+    const written: Array<unknown> = [];
+    const run = (id: string, ordinal: number, fields: object) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal,
+      requestedAt: DateTime.makeUnsafe(ordinal),
+      startedAt: DateTime.makeUnsafe(ordinal),
+      userMessageId: MessageId.make(id),
+      providerThreadId: null,
+      activeAttemptId: null,
+      ...fields,
+    });
+    const back = {
+      status: "queued",
+      startedAt: null,
+      queueHeld: true,
+      restartUnreadOfRunId: "cut",
+    };
+    const chat = (stoppedBy: string) => ({
+      thread: {
+        id: threadId,
+        archivedAt: null,
+        deletedAt: null,
+        lineage: { relationshipToParent: null },
+      },
+      runs: [
+        run("stopped", 1, { status: "interrupted" }),
+        run("cut", 2, { status: "cancelled" }),
+        run("goes-on", 3, { status: "completed", restartContinuationOfRunId: "cut" }),
+        run("words", 4, { ...back, promotedByAgent: true }),
+      ],
+      messages: [
+        { id: "cut", createdBy: "user", creationSource: "server", scheduledTaskId: "routine" },
+        { id: "goes-on", createdBy: "agent", creationSource: "server" },
+        { id: "words", text: "", ...fromAgent },
+      ],
+      turnItems: [
+        {
+          type: "run_interrupt_request",
+          runId: "stopped",
+          message: stoppedBy,
+          completedAt: DateTime.makeUnsafe(1),
+        },
+      ],
+      providerTurns: [],
+      providerThreads: [],
+    });
+    const settle = (stoppedBy: string) =>
+      RestartUnread.make({
+        chats: {
+          getThreadRecords: () => Effect.succeed(chat(stoppedBy)),
+          hasRunInterruptRequest: () => Effect.succeed(false),
+        } as never,
+        derive: {} as never,
+        withLock: (_, effect) => effect,
+        write: (events) => Effect.sync(() => written.push(...events.map(({ payload }) => payload))),
+        send: () => Effect.die("nothing to send"),
+        startNext: () => Effect.void,
+        awaitsContinuation: () => Effect.succeed(false),
+      }).afterContinuation(threadId, RunId.make("cut"));
+    yield* settle("Stopped by user");
+    assert.deepEqual(written, []);
+    yield* settle("Stopped by an agent");
+    assert.deepEqual(written, [{ ...chat("").runs[3], queueHeld: false }]);
+  }),
+);

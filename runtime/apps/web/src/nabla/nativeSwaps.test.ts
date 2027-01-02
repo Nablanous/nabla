@@ -10,8 +10,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { CORE_BRAND_ICONS, NATIVE_SWAPS, type NativeSwap } from "../../vite/nablaSwaps";
 import * as originalMenu from "../components/chat/ComposerCommandMenu";
 import * as originalPicker from "../components/chat/ModelPickerContent";
+import * as originalPalette from "../themePalette";
 import * as menu from "./composerCommandMenuSwap";
 import * as picker from "./modelPickerContentSwap";
+import * as palette from "./nativeThemePaletteStub";
 
 const SRC = NodePath.resolve(import.meta.dirname, "..");
 const read = (path: string) => NodeFS.readFileSync(NodePath.join(SRC, path), "utf8");
@@ -82,6 +84,19 @@ describe("the modules Nabla's native build replaces", () => {
       const shape = (markup: string) => markup.replaceAll(/_[Rr]_[0-9a-z]*_/gu, "id");
       expect(shape(draw(after)), name).toBe(shape(draw(before)));
     }
+  });
+
+  it("reads a color as the app's palette does", () => {
+    const written = ["#d97757", "#0a0", "rgb(217, 119, 87)", "rgba(217, 119, 87, 0.5)"];
+    for (const end of ["", " / 0.5", "/0.5", "/50%", "deg/0.5"]) {
+      written.push(`oklch(0.488 0.217 264${end})`);
+    }
+    for (const color of [...written, "oklch(0.5 0.1: 30)", "no color"]) {
+      expect(palette.contextChipAccentWithHueOf("model", color), color).toBe(
+        originalPalette.contextChipAccentWithHueOf("model", color),
+      );
+    }
+    expect(palette.contextChipAccentWithHueOf("model", written[0]!)).not.toBeNull();
   });
 
   it("finds a suggestion's element by the same id", () => {

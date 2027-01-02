@@ -151,38 +151,39 @@ export const NEEDS = {
   },
   awayRequest: {
     id: ({ deviceId, request }) => `${deviceId}:${request.threadId}:${request.requestId}`,
-    row: ({ computer, request }) => {
+    row: ({ deviceId, computer, request }) => {
       const who = [request.agent?.name, computer].filter(Boolean).join(' · ')
+      const agentId = request.agent?.rosterAgent || null
       return {
         title: request.title || engineKindWord(request.kind),
         who,
         act: 'Open',
-        face: { remote: true, agent_id: request.agent?.rosterAgent || null, name: request.agent?.name || computer },
+        face: { remote: true, deviceId, agent_id: agentId, ...(!agentId && request.agent?.name ? { team_name: request.agent.name } : {}), name: request.agent?.name || computer },
       }
     },
   },
   awayRoutine: {
     id: ({ deviceId, doc }) => `${deviceId}:${doc.id}`,
-    row: ({ computer, doc }) => {
+    row: ({ deviceId, computer, doc }) => {
       const who = [setupRequesterName(doc, {}), computer].filter(Boolean).join(' · ')
       return {
         title: routineNeedTitle(doc),
         who,
         act: 'Review',
-        face: { remote: true, ...(doc.after?.owner || {}), name: computer },
+        face: { remote: true, deviceId, ...(doc.after?.owner || {}), name: computer },
       }
     },
   },
   awayCard: {
     id: ({ deviceId, card }) => `${deviceId}:${card.itemId}`,
-    row: ({ computer, card }) => {
+    row: ({ deviceId, computer, card }) => {
       const { name, face } = cardSender(card)
       const who = [name, computer].filter(Boolean).join(' · ')
       return {
         title: openCardTitle(card),
         who,
         act: 'Open',
-        face: { remote: true, ...face, name: name || computer },
+        face: { remote: true, deviceId, ...face, ...(face.team_id && name ? { team_name: name } : {}), name: name || computer },
       }
     },
   },

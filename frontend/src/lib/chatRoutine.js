@@ -52,6 +52,8 @@ export function chatRoutine(row, names) {
     ['Project', [project, chat?.worktree && 'New worktree'].filter(Boolean).join(' · ')],
     ['Thread', said.thread],
     ['Time limit', timeLimitText(definition.limits?.runtime_seconds ?? TIME_LIMIT)],
+    ['Runs per day', definition.limits?.daily_runs?.toString()],
+    ['Calls per run', definition.limits?.max_calls?.toString()],
     ['Report', said.report],
   ]
   return {

@@ -5,6 +5,7 @@ import { computerApi } from '../../api.js'
 import { modelChoicesFor } from '../../features/agent-hub/engineAgent.js'
 import { awayDoorStatus, isOlderAway } from '../../features/chat/awayDoor.js'
 import { openEnvironmentInChat } from '../../features/engine-chat/engineStatus.js'
+import { rememberRemoteTeamNames, useFacesThere } from '../../features/workspace/facesThere.js'
 import { connectSiblingHost } from '../../lib/connectHosts.js'
 import { effortName } from '../../lib/chatStatus.js'
 import { errorText } from '../../lib/errorText.js'
@@ -15,6 +16,7 @@ import { restingOf, routineOutcome, routineTitle, runNotice, targetOf, turnedOff
 import { TEAM_MODES, agentRoutineRows, routineFacts, whenInside } from '../../lib/routinesCopy.js'
 import { pageHidden } from '../../lib/visiblePoll.js'
 import { OtherPictures } from '../AgentAvatar.jsx'
+import { OtherTeams } from '../cards/SavedTeamIcon.jsx'
 import ClampedText from '../ClampedText.jsx'
 import EmptyState from '../EmptyState.jsx'
 import ErrorLine from '../ErrorLine.jsx'
@@ -26,7 +28,6 @@ import { Button, ErrorState, Notice } from '../ui/index.js'
 import RoutineList, { RoutineNotice, RoutineOwnerFace } from './RoutineList.jsx'
 
 const NONE = Object.freeze([])
-const EMPTY_PICTURES = new Map()
 const REFRESH_MS = 60_000
 const byName = (a, b) => routineTitle(a).localeCompare(routineTitle(b))
 const nextTime = (row) => Date.parse(row.next_run) || Infinity
@@ -169,6 +170,11 @@ export function useOtherRoutines(host, active, { search = '', setPane }) {
   const teams = currentData?.teams || NONE
   const projects = currentData?.projects || NONE
   const models = currentData?.models || NONE
+  const faces = useFacesThere(deviceId, active && (!currentError || Boolean(currentData)))
+
+  useEffect(() => {
+    if (deviceId && teams.length) rememberRemoteTeamNames(deviceId, teams)
+  }, [deviceId, teams])
 
   const rows = useMemo(() => {
     const base = currentData ? agentRoutineRows(currentData.routines) : NONE
@@ -293,6 +299,7 @@ export function useOtherRoutines(host, active, { search = '', setPane }) {
     loading,
     hasData: Boolean(currentData),
     trouble,
+    faces,
     roster,
     teams,
     projects,
@@ -320,25 +327,27 @@ export function OtherRoutineNav({ remote }) {
     )
   }
   return (
-    <OtherPictures.Provider value={EMPTY_PICTURES}>
-      {remote.trouble && !remote.hasData && (
-        <div className="p-2 space-y-2" data-testid="other-routines-nav-error">
-          <ErrorLine text={remote.trouble.line} />
-          {remote.trouble.action && (
-            <Button variant="secondary" size="sm" onClick={remote.trouble.action.onClick}>{remote.trouble.action.label}</Button>
-          )}
-        </div>
-      )}
-      <RoutineList
-        groups={[['On', remote.on], ['Off', remote.off]]}
-        roster={remote.roster}
-        teams={remote.teams}
-        selected={remote.current?.id}
-        onSelect={remote.select}
-        actions={remote.actions}
-        busy={remote.rowBusy}
-        menuFor={awayRoutineActions}
-      />
+    <OtherPictures.Provider value={remote.faces.pictures}>
+      <OtherTeams.Provider value={remote.faces}>
+        {remote.trouble && !remote.hasData && (
+          <div className="p-2 space-y-2" data-testid="other-routines-nav-error">
+            <ErrorLine text={remote.trouble.line} />
+            {remote.trouble.action && (
+              <Button variant="secondary" size="sm" onClick={remote.trouble.action.onClick}>{remote.trouble.action.label}</Button>
+            )}
+          </div>
+        )}
+        <RoutineList
+          groups={[['On', remote.on], ['Off', remote.off]]}
+          roster={remote.roster}
+          teams={remote.teams}
+          selected={remote.current?.id}
+          onSelect={remote.select}
+          actions={remote.actions}
+          busy={remote.rowBusy}
+          menuFor={awayRoutineActions}
+        />
+      </OtherTeams.Provider>
     </OtherPictures.Provider>
   )
 }
@@ -400,8 +409,9 @@ export function OtherRoutineDetail({ host, remote, filtered, onClearSearch }) {
   const runWhy = row.activeRun ? "It's running now" : ''
 
   return (
-    <OtherPictures.Provider value={EMPTY_PICTURES}>
-      <div className="pane-header gap-3" data-testid="other-routine-header">
+    <OtherPictures.Provider value={remote.faces.pictures}>
+      <OtherTeams.Provider value={remote.faces}>
+        <div className="pane-header gap-3" data-testid="other-routine-header">
         <h1 className="pane-title min-w-0 flex-1 truncate">{routineTitle(row)}</h1>
         {!row.imported && (
           <>
@@ -521,6 +531,7 @@ export function OtherRoutineDetail({ host, remote, filtered, onClearSearch }) {
           </dl>
         </div>
       </div>
+      </OtherTeams.Provider>
     </OtherPictures.Provider>
   )
 }

@@ -6,18 +6,14 @@ import TeamIcon from '../../components/cards/TeamIcon.jsx'
 import { IconSearch } from '../../components/icons.jsx'
 import { Button, EmptyState, ErrorState, Modal, ModalActions, ModalHeader } from '../../components/ui/index.js'
 import { friendlyModelLabel } from '../../lib/format.js'
-import { hubFaces, membersOf } from '../../lib/hubFaces.js'
+import { hubFaces, membersOf, normalizeRemoteHub } from '../../lib/hubFaces.js'
 import { activityOf } from '../../lib/useAgentActivity.js'
 import { onThisAccount } from '../../lib/ownComputer.js'
 import { useAskComputer, useAskTrouble } from './connect/askComputer.js'
 import { HUB_FACE, HubCard, HubCardSkeletons, HubGrid, cardState } from './HubCards.jsx'
-import { cardStatus, forgetDeviceDetails } from './otherAgent.js'
+import { forgetDeviceDetails } from './otherAgent.js'
 
-export const readRemoteHub = async (computer) => {
-  const hub = await computer.agentHub()
-  if (!Array.isArray(hub?.agents) || !Array.isArray(hub.teams)) throw new Error('Update Nabla there')
-  return { ...hub, agents: hub.agents.map((agent) => ({ ...agent, status: cardStatus(agent.status) })) }
-}
+export const readRemoteHub = async (computer) => normalizeRemoteHub(await computer.agentHub())
 const modelOf = (agent) => agent.model ? friendlyModelLabel(null, agent.model) : ''
 
 function Group({ id, title, cards, whole }) {

@@ -735,6 +735,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
   steerWhenReadyRunId: Schema.optional(RunId),
+  /** An agent, not the person, last sent this waiting message into a turn. */
+  promotedByAgent: Schema.optional(Schema.Literal(true)),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1732,6 +1734,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     inputIntent: OrchestrationV2UserMessageInputIntent,
     /** The provider confirmed this steer was still unread when interrupted. */
     unreadAtStop: Schema.optional(Schema.Literal(true)),
+    promotedByAgent: Schema.optional(Schema.Literal(true)),
     text: Schema.String,
     /** Same as the text of message `messageId`. */
     textOmitted: DedupedBodyMarker,
@@ -2622,6 +2625,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     freshContext: OrchestrationV2Run.fields.freshContext,
     inputIntent: OrchestrationV2UserMessageInputIntent,
     unreadAtStop: Schema.optional(Schema.Literal(true)),
+    promotedByAgent: Schema.optional(Schema.Literal(true)),
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
@@ -3465,6 +3469,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),
+    promotedByAgent: Schema.optional(Schema.Literal(true)),
     commandId: CommandId,
     threadId: ThreadId,
     queuedRunId: RunId,

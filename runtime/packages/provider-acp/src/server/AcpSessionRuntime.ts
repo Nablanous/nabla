@@ -39,6 +39,7 @@ import {
 import * as HostProcess from "@nabla-engine/shared/HostProcess";
 
 import { signalProcessGroup } from "@nabla-engine/provider-core/server/processGroup";
+import { projectWriteRoot } from "./nablaAllowedWrites.ts";
 import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
 import {
   collectSessionConfigOptionValues,
@@ -1095,6 +1096,7 @@ function isAcpAuthenticationRequired(error: EffectAcpErrors.AcpError): boolean {
 
 export interface AcpSessionRuntimeStartResult {
   readonly sessionId: string;
+  readonly writeRoot?: string | undefined;
   readonly initializeResult: EffectAcpSchema.InitializeResponse;
   readonly sessionSetupResult:
     | EffectAcpSchema.ForkSessionResponse
@@ -2008,6 +2010,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     }
     const nextState = {
       sessionId,
+      writeRoot: current.writeRoot,
       initializeResult: current.initializeResult,
       sessionSetupResult,
       modelConfigId: nextModelConfigId,
@@ -2232,9 +2235,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     return activationOptions?.mcpServers ?? options.mcpServers ?? [];
   };
 
-  const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
+  const sessionSetupFields = ({
+    initializeResult,
+    writeRoot,
+  }: Pick<AcpSessionRuntimeStartResult, "initializeResult" | "writeRoot">) => {
     const meta = options.sessionMeta?.(initializeResult);
     return {
+      cwd: writeRoot ?? options.cwd,
       ...(options.additionalDirectories?.length
         ? { additionalDirectories: options.additionalDirectories }
         : {}),
@@ -2244,6 +2251,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
   const startOnce = Effect.gen(function* () {
     const initializeResult = yield* initialize;
+    const writeRoot = initializeClientCapabilities.fs.writeTextFile
+      ? yield* projectWriteRoot(options.cwd)
+      : undefined;
 
     const authenticateAfterRequired = Effect.fn("AcpSessionRuntime.authenticateAfterRequired")(
       function* (
@@ -2297,7 +2307,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         | EffectAcpSchema.LoadSessionResponse
         | EffectAcpSchema.NewSessionResponse
         | EffectAcpSchema.ResumeSessionResponse;
-      const additionalDirectories = sessionSetupFields(initializeResult);
+      const fields = sessionSetupFields({ initializeResult, writeRoot });
       if (options.resumeSessionId) {
         sessionId = options.resumeSessionId;
         if (
@@ -2306,16 +2316,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ) {
           const loadPayload = {
             sessionId,
-            cwd: options.cwd,
-            ...additionalDirectories,
+            ...fields,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.LoadSessionRequest;
           sessionSetupResult = yield* runLoadSessionWithReplayIdle(loadPayload, initializeResult);
         } else if (initializeResult.agentCapabilities?.sessionCapabilities?.resume != null) {
           const resumePayload = {
             sessionId,
-            cwd: options.cwd,
-            ...additionalDirectories,
+            ...fields,
             mcpServers: sessionMcpServers(initializeResult),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
           sessionSetupResult = yield* runLoggedRequest(
@@ -2332,9 +2340,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         }
       } else {
         const createPayload = {
-          cwd: options.cwd,
+          ...fields,
           mcpServers: sessionMcpServers(initializeResult),
-          ...additionalDirectories,
         } satisfies EffectAcpSchema.NewSessionRequest;
         const created = yield* runLoggedRequest(
           "session/new",
@@ -2373,6 +2380,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
     const nextState = {
       sessionId,
+      writeRoot,
       initializeResult,
       sessionSetupResult,
       modelConfigId: extractModelConfigId(sessionSetupResult),
@@ -2553,8 +2561,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.flatMap((started) => {
           const requestPayload = {
             sessionId,
-            cwd: options.cwd,
-            ...sessionSetupFields(started.initializeResult),
+            ...sessionSetupFields(started),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
           return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult);
@@ -2566,8 +2573,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.flatMap((started) => {
           const requestPayload = {
             sessionId,
-            cwd: options.cwd,
-            ...sessionSetupFields(started.initializeResult),
+            ...sessionSetupFields(started),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.ResumeSessionRequest;
           return runLoggedRequest(
@@ -2583,8 +2589,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Effect.flatMap((started) => {
           const requestPayload = {
             sessionId,
-            cwd: options.cwd,
-            ...sessionSetupFields(started.initializeResult),
+            ...sessionSetupFields(started),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
             ...(meta === undefined ? {} : { _meta: meta }),
           } satisfies EffectAcpSchema.ForkSessionRequest;

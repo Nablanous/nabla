@@ -9,6 +9,7 @@ import {
   createAwayWaitingStore,
 } from '../../src/lib/awayWaitingCore.js'
 import { NEEDS, needRows } from '../../src/lib/needsYou.js'
+import { computerHubKey, hubFaces, normalizeRemoteHub, resolveRemoteTeam } from '../../src/lib/hubFaces.js'
 import { agentRoutineRows, routineFacts, routineWhen } from '../../src/lib/routinesCopy.js'
 import { routineOutcome, turnedOffBy } from '../../src/lib/routineRows.js'
 
@@ -412,4 +413,32 @@ test('agentRoutineRows keeps imported remote routines, pending_requests, and tur
   assert.equal(routineWhen(rows[1]), 'Every day at 07:00')
   assert.equal(routineFacts(rows[1], { definition: rows[1].definition }).find((f) => f.key === 'task').value, 'Check Hermes status.')
   assert.deepEqual(turnedOffBy(rows[2]), { by: 'Codex', reason: 'Waiting on key' })
+})
+
+test('hubFaces, normalizeRemoteHub and resolveRemoteTeam match teams by id or name and drop ambiguous names', () => {
+  assert.equal(computerHubKey('dev_b'), 'computer:dev_b:agent-hub')
+  assert.equal(computerHubKey(''), '')
+  assert.throws(() => normalizeRemoteHub({ agents: [] }), (err) => err?.code === 'update_needed')
+
+  const normalized = normalizeRemoteHub({
+    agents: [
+      { id: 'lead', name: 'Lead', harness_id: 'codex', picture: { icon: 'compass', color: 'blue', head: 'helmet' }, status: { installed: true, secret: 'drop' } },
+      { id: 'bad_img', name: 'Bad', picture: { image: 'https://evil.example/x.png' } },
+    ],
+    teams: [
+      { id: 'ops', name: 'Ops Team', members: [{ agent: 'lead' }, { name: 'Claude Code', harness_id: 'claude' }] },
+      { name: 'Dup Team', members: [{ agent: 'lead' }] },
+      { name: 'Dup Team', members: [{ name: 'Claude Code', harness_id: 'claude' }] },
+    ],
+  })
+  assert.deepEqual(normalized.agents[0].status, { installed: true })
+
+  const faces = { ...hubFaces(normalized), teamNames: new Map([['ops-alias', 'Ops Team']]) }
+  assert.equal(faces.pictures.has('lead'), true)
+  assert.equal(faces.pictures.has('bad_img'), false)
+  assert.equal(resolveRemoteTeam(faces, { teamId: 'ops' })?.length, 2)
+  assert.equal(resolveRemoteTeam(faces, { teamId: 'ops-alias' })?.[0]?.id, 'lead')
+  assert.equal(resolveRemoteTeam(faces, { teamName: 'Ops Team' })?.[0]?.id, 'lead')
+  assert.equal(resolveRemoteTeam(faces, { teamName: 'Dup Team' }), null)
+  assert.equal(resolveRemoteTeam(faces, { teamId: 'unknown', teamName: 'Unknown' }), null)
 })

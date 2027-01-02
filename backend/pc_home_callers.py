@@ -198,6 +198,43 @@ def face_of(caller: Mapping[str, Any], said: Mapping[str, Any]) -> Optional[Mapp
     return caller
 
 
+def seen_by_scope() -> dict[str, set[str]]:
+    """목록을 묻기 전에 이미 있던 자리만 모은다. 답을 기다리는 사이에 온 새 앱은 그 답에 없을 수 있다."""
+    seen: dict[str, set[str]] = {}
+    try:
+        for cid, entry in _read_store().items():
+            scope = entry.get("work_scope")
+            if isinstance(scope, str) and scope and not entry.get("removed_at"):
+                seen.setdefault(scope, set()).add(cid)
+    except pc_home.HomeUnavailable:
+        return {}
+    return seen
+
+
+def mark_removed(grant: Mapping[str, Any], ids: set[str]) -> None:
+    """D928. 지금 짝의 앱만 숨긴다. 본 연결은 앱 목록에 처음부터 없고, 구역 없는 옛 줄은 어느 짝의 것인지 모른다."""
+    from backend import assistant_work
+
+    scope = assistant_work.scope(grant)
+    ids = ids - {grant["person"]}
+    if not ids:
+        return
+    try:
+        with filelock.exclusive(_lock_path(), timeout=2):
+            store = _read_store()
+            changed = False
+            for cid in ids:
+                entry = store.get(cid)
+                if entry and entry.get("work_scope") == scope and not entry.get("removed_at"):
+                    entry["removed_at"] = _now_iso()
+                    changed = True
+            if changed:
+                _write_store(store)
+    except (pc_home.HomeUnavailable, OSError, TimeoutError):
+        # 게이트웨이의 철회는 끝났다. 다음에 목록을 받으면 다시 맞춘다.
+        return
+
+
 def record_seen(caller: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """게이트웨이의 서명된 `caller` 메타데이터를 기록한다(로컬 덮어쓰기는 보존)."""
     cid = caller.get("id")
@@ -220,6 +257,7 @@ def record_seen(caller: Mapping[str, Any]) -> Optional[dict[str, Any]]:
             store = _numbered(_read_store())        # 이 호출이 본 때를 바꾸기 전에 - 화면에 이미 선 번호가 굳는다
             entry = dict(store.get(cid) or {"id": cid})
             entry["id"] = cid
+            entry.pop("removed_at", None)
             if caller.get("_work_scope"):
                 if entry.get("work_scope") not in (None, caller["_work_scope"]):
                     entry = {"id": cid}                # 같은 id 로 다시 짝지은 다른 구역에 앞선 허락을 넘기지 않는다
@@ -437,7 +475,7 @@ def _in_access_scope(entry: Mapping[str, Any], scope: str, approved_at: int) -> 
 
 
 def access_candidates(scope: str, approved_at: int = 0) -> list[str]:
-    return [cid for cid, entry in _read_store().items() if _in_access_scope(entry, scope, approved_at)
+    return [cid for cid, entry in _read_store().items() if not entry.get("removed_at") and _in_access_scope(entry, scope, approved_at)
             and not entry.get("override_access") and not entry.get("gateway_access")]
 
 
@@ -476,7 +514,7 @@ def work_callers(scope: str, approved_at: int) -> list[dict[str, Any]]:
     if not any(entry.get("work_scope") == scope for entry in entries.values()):
         return []
     for entry in _numbered(entries).values():
-        if entry.get("work_scope", scope) != scope:
+        if entry.get("removed_at") or entry.get("work_scope", scope) != scope:
             continue
         row = _resolve_entry(entry)
         if str(row.get("last_seen_at") or "") < since:
@@ -508,10 +546,10 @@ def set_strengths(caller_id: str, bot: Optional[str], text: str) -> None:
         _write_store(store)
 
 
-def list_callers() -> list[dict[str, Any]]:
+def list_callers(*, include_removed: bool = False) -> list[dict[str, Any]]:
     store = _numbered(_read_store())
     checks = connection_contact.check_stats(store.keys())
-    rows = [_resolve_entry(entry, checks_map=checks) for entry in store.values()]
+    rows = [_resolve_entry(entry, checks_map=checks) for entry in store.values() if include_removed or not entry.get("removed_at")]
     rows.sort(key=lambda r: str(r.get("last_seen_at") or ""), reverse=True)
     return rows
 

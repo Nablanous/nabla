@@ -25,6 +25,9 @@ LangString uninstallFailed ${LANG_ENGLISH} "not used here"
 !macroend
 !macro IS_POWERSHELL_AVAILABLE
 !macroend
+; 상류의 이 매크로도 customCheckAppRunning 이 우리 것으로 바꾼다 - 여기서는 부르지 않으므로 바꿀 자리만 둔다
+!macro FIND_PROCESS _FILE _RETURN
+!macroend
 !macro _CHECK_APP_RUNNING
   ${GetProcessInfo} 0 $pid $1 $2 $3 $4
 !macroend

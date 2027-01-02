@@ -66,6 +66,78 @@ async function choose(page, name, windowId) {
 const openInfo = (page) => choose(page, 'Connection details…', 'personal-connection-info')
 const chooseRemove = (page) => choose(page, 'Remove personal agent…', 'personal-agent-remove-confirm')
 
+test('a named bot shows its app and keeps the Nabla sign-in separate from the account label', async ({ page }) => {
+  const email = 'owner@example.com'
+  const shots = process.env.NABLA_ASSISTANT_FACE_SHOTS
+  const callers = [
+    caller('shared', 'Grok Bot', 'grok-bot', {
+      account_label: 'Work', account_email: email,
+      bots: [{ id: 'pm', name: 'Nablanous PM', last_seen_at: agoMs(5 * MINUTE) }],
+    }),
+    caller('grok', 'Grok Bot', 'grok-bot'), caller('usr-muse', 'Meta Muse 1', 'muse'),
+    caller('duet', 'Claude Duet 1', 'claude-duet'), caller('dots', 'ChatGPT dot 1', 'dot'),
+    caller('gpt', 'ChatGPT 1', 'chatgpt'), caller('usr-gemini', 'Gemini 1', 'gemini'),
+    caller('cursor', 'Cursor', 'cursor'), caller('claude', 'Claude 1', 'claude'),
+  ]
+  const spark = { id: 'spark', name: 'Gemini Spark', service: 'spark', connection: 'usr-spark', status: 'active', last_contact_at: agoMs(20 * MINUTE) }
+  await openHub(page, { personal: [spark], connections: { connections: [] } })
+  await stubManagers(page, { projects: [], callers })
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+  const card = cardOf(page, 'shared:pm')
+  await expect(card).toContainText('Nablanous PM')
+  expect(await card.evaluate((el) => el.outerHTML)).not.toContain(email)
+  async function capture(name) {
+    if (!shots) return
+    await page.evaluate(() => document.fonts.ready)
+    for (const width of [390, 1360]) {
+      await page.setViewportSize({ width, height: name === 'hub' && width === 390 ? 1280 : 900 })
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate((value) => { document.documentElement.dataset.theme = value }, theme)
+        await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`), animations: 'disabled' })
+      }
+    }
+  }
+  await capture('hub')
+  const detail = await openDetail(page, 'shared:pm')
+  const status = detail.locator('.detail-status')
+  await expect(status.getByText('Grok Bot', { exact: true })).toBeVisible()
+  await expect(status.getByTestId('personal-agent-account-label')).toHaveText('Work')
+  await expect(status).toContainText('Nabla account')
+  const eye = status.getByRole('button', { name: 'Show email' })
+  await expect(eye).toHaveAttribute('aria-pressed', 'false')
+  expect(await detail.evaluate((el) => el.outerHTML)).not.toContain(email)
+  await capture('detail')
+  await eye.press('Enter')
+  await expect(status.getByText(email, { exact: true })).toBeVisible()
+  if (shots) await page.screenshot({ path: join(shots, 'detail-revealed-1360-light.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await status.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await eye.press('Space')
+  await expect(status).not.toContainText(email)
+  const info = await openInfo(page)
+  await expect(info.getByTestId('personal-agent-account')).toHaveText('AccountWork')
+  await expect(info.getByTestId('personal-agent-nabla-account')).toContainText('Nabla account')
+  expect(await info.evaluate((el) => el.outerHTML)).not.toContain(email)
+  await info.getByRole('button', { name: 'Show email' }).click()
+  await expect(info.getByTestId('personal-agent-nabla-account')).toContainText(email)
+})
+
+test('an email typed as the account label stays hidden in the connection details', async ({ page }) => {
+  const label = 'kim@example.com'
+  await openHub(page, { connections: { connections: [] } })
+  await stubManagers(page, { projects: [], callers: [caller('grok', 'Grok Bot', 'grok-bot', { account_label: label })] })
+  await page.reload()
+  await page.getByRole('button', { name: 'Agent Hub', exact: true }).click()
+  const detail = await openDetail(page, 'grok')
+  expect(await detail.evaluate((el) => el.outerHTML)).not.toContain(label)
+  const info = await openInfo(page)
+  const row = info.getByTestId('personal-agent-account')
+  expect(await info.evaluate((el) => el.outerHTML)).not.toContain(label)
+  await row.getByRole('button', { name: 'Show email' }).click()
+  await expect(row).toContainText(label)
+})
+
 test('the page is a face, one state word and one group of settings, and says nothing about what is not there', async ({ page }) => {
   await openHub(page, { connections: { connections: [jason()] } })
   const detail = await openDetail(page)
@@ -76,6 +148,8 @@ test('the page is a face, one state word and one group of settings, and says not
   await expect(detail.locator('[data-logo="hermes"]')).toHaveCount(1)
   await expect(detail.getByTestId('personal-agent-detail-status')).toHaveText('Connected')
   await expect(detail.getByTestId('personal-agent-contact')).toHaveText('Last contact 3h ago')
+  await expect(head).not.toContainText('Nabla account')
+  await expect(head.getByRole('button', { name: 'Show email' })).toHaveCount(0)
   await expect(detail.locator('.settings-row-title')).toHaveText(['Access'])
   for (const id of ['personal-agent-tools', 'personal-can-edit', 'personal-allow-all']) await expect(detail.getByTestId(id)).toHaveCount(0)
   await snapPair(page, 'access-setting')

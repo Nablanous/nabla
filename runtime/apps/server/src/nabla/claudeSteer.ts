@@ -14,9 +14,9 @@ const typedByPerson = (message: SteerWriter): boolean =>
   message.senderThreadId === undefined;
 
 /**
- * When Claude reads a message that joins a running turn. "now" stops the work in hand, which also
- * takes away an open approval or question and cuts a running MCP call, so only the person's own
- * words get it. Every other message is "next": Claude reads it after the step it is on.
+ * Only the person's own words get "now". It dismisses open approvals and questions and cuts
+ * running MCP calls. Commands keep running, so after sending the message the adapter tries to
+ * background a command if no later call in its batch is waiting. Claude reads "next" after the step.
  */
 export const claudeSteerPriority = (message: SteerWriter): "now" | "next" =>
   typedByPerson(message) ? "now" : "next";

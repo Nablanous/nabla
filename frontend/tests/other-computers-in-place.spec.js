@@ -3,7 +3,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from './nablaTest.js'
-import { routinesTab } from './agentHub.js'
+import { agentHubTab, routinesTab } from './agentHub.js'
+import { stubPictures, stubTeams } from './agentHubFixtures.js'
 import { stubAdoptAll } from './adoptAll.js'
 import { engineSurface, engineViewsReady, hostValue, runtimeCalls, stubEngineChat, stubEngineRequests } from './engineFixture.js'
 import { needRows, openNeed, pickTab, quietInbox } from './frame.js'
@@ -413,3 +414,394 @@ for (const theme of ['light', 'dark']) {
     }
   })
 }
+
+test('remote Routines show team member faces and agent pictures matching Agent Hub once per computer, without leaking local faces', async ({ page }) => {
+  await stubAdoptAll(page)
+  await quietInbox(page)
+  await twoComputers(page, { devices: [LAPTOP, OLD_PC] })
+  await stubEngineChat(page)
+  // 이 PC 에 같은 id 의 에이전트와 팀이 있지만 얼굴과 구성원이 다르다
+  await stubPictures(page, {
+    ops_lead: { icon: 'review', color: 'pink', head: 'twin' },
+    solo_agent: { icon: 'chat', color: 'violet', head: 'phones' },
+  })
+  await stubTeams(page, [{
+    meta: { id: 'ops-team', name: 'Ops Team', version: 1, status: 'draft' },
+    graph: { nodes: [{ id: 'n1', kind: 'agent', agent_ref: 'codex', role: { title: 'Local Codex' } }], edges: [], parallel_groups: [], final_output: 'n1' },
+    policy: { max_parallel: 1, retry_per_node: 0 },
+  }])
+  const localTeamRoutine = {
+    ...LOCAL_ROUTINE,
+    id: 'local-ops',
+    name: 'Local Ops',
+    runner: 'team',
+    owner: { team_id: 'ops-team' },
+  }
+  await page.route((url) => url.pathname === '/api/automations/routines', (route) =>
+    route.fulfill({ json: { routines: [localTeamRoutine, LOCAL_ROUTINE] } }))
+  await page.route('**/api/hermes-import/status', (route) => route.fulfill({ json: { routines: [] } }))
+
+  const remoteHub = {
+    agents: [
+      { id: 'ops_lead', name: 'Ops Lead', description: '', model: 'gpt-5.4', effort: 'high', enabled: true, inChat: true, harness_id: 'codex', picture: { icon: 'compass', color: 'blue', head: 'helmet' } },
+      { id: 'writer', name: 'Writer', description: '', model: 'claude-opus-5-6', effort: 'high', enabled: true, inChat: true, harness_id: 'claude', picture: { icon: 'pen', color: 'teal', head: 'antenna' } },
+      { id: 'solo_agent', name: 'Solo Agent', description: '', model: 'claude-opus-5-6', effort: 'medium', enabled: true, inChat: true, harness_id: 'claude', picture: { icon: 'globe', color: 'amber', head: 'cat' } },
+    ],
+    teams: [
+      { name: 'Ops Team', members: [{ agent: 'ops_lead' }, { agent: 'writer' }, { name: 'Claude Code', harness_id: 'claude' }] },
+      { name: 'Design Crew', members: [{ agent: 'writer' }, { agent: 'ops_lead' }] },
+    ],
+  }
+  const remoteRoutines = awayRoutinesPayload({
+    routines: [
+      awayRoutinesPayload().routines[0],
+      {
+        ...awayRoutinesPayload().routines[0],
+        id: 'team-ops-2',
+        name: 'Ops release check',
+        owner: { team_id: 'ops-team' },
+      },
+      {
+        ...awayRoutinesPayload().routines[0],
+        id: 'team-design',
+        name: 'Design sweep',
+        owner: { team_id: 'design-crew' },
+      },
+      {
+        ...awayRoutinesPayload().routines[1],
+        id: 'solo-check',
+        name: 'Solo check',
+        enabled: true,
+        owner: { agent_id: 'solo_agent' },
+        status: { active: false, next_run: '2099-01-03T10:00:00Z' },
+      },
+      awayRoutinesPayload().routines[1],
+    ],
+    agents: [
+      { id: 'claude', name: 'Claude Code', harness_id: 'claude', engine: { model_id: 'claude-code' } },
+      { id: 'solo_agent', name: 'Solo Agent', harness_id: 'claude', engine: { model_id: 'claude-code' } },
+    ],
+    teams: [
+      { meta: { id: 'ops-team', name: 'Ops Team' } },
+      { meta: { id: 'design-crew', name: 'Design Crew' } },
+    ],
+  })
+
+  let laptopHubReads = 0
+  let oldHubReads = 0
+  await page.route('**/api/computers/dev_laptop/api/agent-hub', (route) => {
+    laptopHubReads += 1
+    return route.fulfill({ json: remoteHub })
+  })
+  await page.route('**/api/computers/dev_laptop/api/chat-cards/**', (route) => {
+    const path = new URL(route.request().url()).pathname.split('/api/chat-cards/').at(-1)
+    if (path === 'routines') return route.fulfill({ json: remoteRoutines })
+    if (path === 'waiting') return route.fulfill({ json: { cards: [], requests: [], routines: [], others: {} } })
+    return route.fallback()
+  })
+  await page.route('**/api/computers/dev_old/api/agent-hub', (route) => {
+    oldHubReads += 1
+    return route.fulfill({ status: 403, json: { detail: 'Not open' } })
+  })
+  await page.route('**/api/computers/dev_old/api/chat-cards/**', (route) => {
+    const path = new URL(route.request().url()).pathname.split('/api/chat-cards/').at(-1)
+    if (path === 'routines') return route.fulfill({ json: awayRoutinesPayload() })
+    if (path === 'waiting') return route.fulfill({ json: { cards: [], requests: [], routines: [], others: {} } })
+    return route.fallback()
+  })
+
+  await page.goto('/')
+  await routinesTab(page).click()
+  const tab = page.getByTestId('automations-tab')
+
+  // 이 PC 의 팀 루틴은 로컬 팀의 멤버 얼굴을 보이고 다른 컴퓨터의 얼굴이 섞이지 않는다
+  const localRow = tab.getByTestId('automation-row').filter({ hasText: 'Local Ops' })
+  await expect(localRow.locator('.team-seat:not([data-empty])')).toHaveCount(1)
+  await expect(localRow.locator('.bot-face')).toHaveCount(0)
+
+  // Laptop 선택: 팀 줄과 상세에 멤버 얼굴이 Agent Hub 와 같은 차례로 선다
+  const trigger = page.getByTestId('routines-host-selector-trigger')
+  await trigger.click()
+  await page.getByTestId('routines-host-selector-option-dev_laptop').getByRole('option').click()
+
+  const opsRow = tab.getByTestId('automation-row').filter({ hasText: 'Ops check' })
+  await expect(opsRow.locator('.team-seat:not([data-empty])')).toHaveCount(3)
+  await expect(opsRow.locator('.team-seat .bot-face')).toHaveCount(2)
+  await expect(opsRow.locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+  await expect(opsRow.locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'pen teal')
+
+  const designRow = tab.getByTestId('automation-row').filter({ hasText: 'Design sweep' })
+  await expect(designRow.locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'pen teal')
+  await expect(designRow.locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'compass blue')
+
+  // 특화 에이전트 줄과 상세는 그 컴퓨터의 그림이고, 이 PC 의 같은 id 그림이 아니다
+  const soloRow = tab.getByTestId('automation-row').filter({ hasText: 'Solo check' })
+  await expect(soloRow.locator('.bot-face')).toHaveAttribute('data-face', 'globe amber')
+  const baseRow = tab.getByTestId('automation-row').filter({ hasText: 'Manual review' })
+  await expect(baseRow.locator('.agent-face')).toHaveCount(1)
+  await expect(baseRow.locator('.bot-face')).toHaveCount(0)
+
+  // 상세의 Agent team 줄에도 같은 멤버 얼굴이 선다
+  await opsRow.getByTestId('routine-open').click()
+  const detailAgent = tab.getByTestId('routine-facts-agent')
+  await expect(detailAgent.locator('.team-seat:not([data-empty])')).toHaveCount(2)
+  await expect(detailAgent.locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+  await expect(detailAgent.locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'pen teal')
+
+  await soloRow.getByTestId('routine-open').click()
+  await expect(detailAgent.locator('.bot-face')).toHaveAttribute('data-face', 'globe amber')
+
+  // 줄이 다섯이고 상세를 오가도 얼굴은 컴퓨터마다 한 번만 읽는다(D927)
+  expect(laptopHubReads).toBe(1)
+
+  // 키보드 포커스 링은 안쪽 단추가 아니라 바깥 줄에 서고, 오른쪽 ⋯ 덮개가 둘째 줄 아래까지 가린다
+  const firstRow = tab.getByTestId('automation-row').nth(0)
+  const firstTrigger = firstRow.getByTestId('routine-open')
+  await firstTrigger.focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowUp')
+  await expect(firstTrigger).toBeFocused()
+  const focusGeometry = await firstRow.evaluate((row) => {
+    const trigger = row.querySelector('[data-list-row-trigger]')
+    const actions = row.querySelector('.list-row-actions')
+    const meta = row.querySelector('.list-row-meta')
+    const rowStyle = getComputedStyle(row)
+    const triggerStyle = getComputedStyle(trigger)
+    const aRect = actions.getBoundingClientRect()
+    const mRect = meta.getBoundingClientRect()
+    return {
+      rowOutlineStyle: rowStyle.outlineStyle,
+      rowOutlineOffset: rowStyle.outlineOffset,
+      triggerOutlineStyle: triggerStyle.outlineStyle,
+      actionsCoversMetaTop: aRect.top <= mRect.top,
+      actionsCoversMetaBottom: aRect.bottom >= mRect.bottom,
+    }
+  })
+  expect(focusGeometry).toEqual({
+    rowOutlineStyle: 'solid',
+    rowOutlineOffset: '-2px',
+    triggerOutlineStyle: 'none',
+    actionsCoversMetaTop: true,
+    actionsCoversMetaBottom: true,
+  })
+
+  // Agent Hub 의 같은 팀 카드와 그림 · 차례가 같다
+  await agentHubTab(page).click()
+  await page.getByTestId('agent-hub-host-selector-trigger').click()
+  await page.getByTestId('agent-hub-host-selector-option-dev_laptop').getByRole('option').click()
+  const hubTeam = page.getByTestId('team-row').filter({ hasText: 'Ops Team' })
+  await expect(hubTeam.locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+  await expect(hubTeam.locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'pen teal')
+
+  // 옛 판 컴퓨터(agent-hub 403)는 조용한 표지로 서고 오류나 깜빡임이 없다
+  await routinesTab(page).click()
+  await trigger.click()
+  await page.getByTestId('routines-host-selector-option-dev_old').getByRole('option').click()
+  const oldOpsRow = tab.getByTestId('automation-row').filter({ hasText: 'Ops check' })
+  await expect(oldOpsRow.locator('.team-seat[data-empty]')).toHaveCount(1)
+  await expect(tab.getByTestId('other-routines-error')).toHaveCount(0)
+  await expect(tab.getByTestId('other-routines-nav-error')).toHaveCount(0)
+  expect(oldHubReads).toBe(1)
+})
+
+test('remote Inbox list, routine setup card and question/plan cards show remote faces once per computer and degrade quietly', async ({ page }) => {
+  await stubAdoptAll(page)
+  await quietInbox(page)
+  await twoComputers(page, { devices: [LAPTOP, OLD_PC] })
+  await stubEngineChat(page)
+  await stubEngineRequests(page, { requests: [] })
+  await stubPictures(page, { editor: { icon: 'review', color: 'pink', head: 'twin' } })
+  await stubTeams(page, [{
+    meta: { id: 'ops-team', name: 'Ops Team', version: 1, status: 'draft' },
+    graph: { nodes: [{ id: 'n1', kind: 'agent', agent_ref: 'codex', role: { title: 'Local' } }], edges: [], parallel_groups: [], final_output: 'n1' },
+    policy: { max_parallel: 1, retry_per_node: 0 },
+  }])
+
+  const remoteHub = {
+    agents: [
+      { id: 'editor', name: 'Editor', description: '', model: 'gpt-5.4', effort: 'high', enabled: true, inChat: true, harness_id: 'codex', picture: { icon: 'compass', color: 'blue', head: 'helmet' } },
+      { id: 'writer', name: 'Writer', description: '', model: 'claude-opus-5-6', effort: 'high', enabled: true, inChat: true, harness_id: 'claude', picture: { icon: 'pen', color: 'teal', head: 'antenna' } },
+    ],
+    teams: [
+      { name: 'Ops Team', members: [{ agent: 'editor' }, { agent: 'writer' }] },
+    ],
+  }
+  const TEAM_REQ_ID = 'sur_' + 'b'.repeat(32)
+  const AGENT_REQ_ID = 'sur_' + 'c'.repeat(32)
+  const waiting = {
+    cards: [
+      {
+        itemId: 'card:team',
+        threadId: 'thread:team:1',
+        tool: 'nabla_build_agent',
+        threadTitle: 'Team plan',
+        names: ['QA Bot'],
+        count: 1,
+        question: null,
+        sender: { name: 'Ops Team', team_id: 'ops-team' },
+        shownAt: '2027-01-01T09:00:00Z',
+      },
+      {
+        itemId: 'card:ask',
+        threadId: 'thread:ask:1',
+        tool: 'nabla_build_ask',
+        threadTitle: 'Need a choice',
+        names: [],
+        count: 0,
+        question: 'Which branch should I check?',
+        sender: { name: 'Editor', agent_id: 'editor' },
+        shownAt: '2027-01-01T09:05:00Z',
+      },
+    ],
+    requests: [
+      {
+        threadId: 'thread:req:1',
+        requestId: 'req:1',
+        kind: 'command',
+        title: 'Run this?',
+        agent: { name: 'Editor', rosterAgent: 'editor' },
+        createdAt: '2027-01-01T09:10:00Z',
+      },
+    ],
+    routines: [
+      {
+        id: TEAM_REQ_ID,
+        kind: 'routine',
+        state: 'pending',
+        change: 'create',
+        turns_on: true,
+        name: 'Team nightly',
+        by: 'editor',
+        by_name: 'Editor',
+        created_at: '2027-01-01T09:15:00Z',
+        after: { id: 'team-nightly', name: 'Team nightly', enabled: true, owner: { team_id: 'ops-team' } },
+      },
+      {
+        id: AGENT_REQ_ID,
+        kind: 'routine',
+        state: 'pending',
+        change: 'create',
+        turns_on: true,
+        name: 'Editor nightly',
+        by: 'editor',
+        by_name: 'Editor',
+        created_at: '2027-01-01T09:16:00Z',
+        after: { id: 'editor-nightly', name: 'Editor nightly', enabled: true, owner: { agent_id: 'editor' } },
+      },
+    ],
+    others: {},
+  }
+  const oldWaiting = {
+    cards: [
+      {
+        itemId: 'card:old',
+        threadId: 'thread:old:1',
+        tool: 'nabla_build_ask',
+        threadTitle: 'Old PC question',
+        names: [],
+        count: 0,
+        question: 'Proceed on Old PC?',
+        sender: { name: 'Ops Team', team_id: 'ops-team' },
+        shownAt: '2027-01-01T09:20:00Z',
+      },
+    ],
+    requests: [],
+    routines: [],
+    others: {},
+  }
+  const teamSetupDetail = {
+    ...awaySetupDetail(),
+    request: {
+      ...awaySetupDetail().request,
+      id: TEAM_REQ_ID,
+      after: {
+        ...awaySetupDetail().request.after,
+        id: 'team-nightly',
+        name: 'Team nightly',
+        runner: 'team',
+        owner: { team_id: 'ops-team' },
+      },
+    },
+    teams: [{ meta: { id: 'ops-team', name: 'Ops Team' } }],
+  }
+  const agentSetupDetail = {
+    ...awaySetupDetail(),
+    request: {
+      ...awaySetupDetail().request,
+      id: AGENT_REQ_ID,
+      after: {
+        ...awaySetupDetail().request.after,
+        id: 'editor-nightly',
+        name: 'Editor nightly',
+        runner: 'agent',
+        owner: { agent_id: 'editor' },
+      },
+    },
+    agents: [{ id: 'editor', name: 'Editor', harness_id: 'codex', engine: { model_id: 'codex' } }],
+  }
+
+  let laptopHubReads = 0
+  let oldHubReads = 0
+  await page.route('**/api/computers/dev_laptop/api/agent-hub', (route) => {
+    laptopHubReads += 1
+    return route.fulfill({ json: remoteHub })
+  })
+  await page.route('**/api/computers/dev_laptop/api/chat-cards/**', (route) => {
+    const path = new URL(route.request().url()).pathname.split('/api/chat-cards/').at(-1)
+    if (path === 'waiting') return route.fulfill({ json: waiting })
+    if (path === `setup-requests/${TEAM_REQ_ID}`) return route.fulfill({ json: teamSetupDetail })
+    if (path === `setup-requests/${AGENT_REQ_ID}`) return route.fulfill({ json: agentSetupDetail })
+    return route.fallback()
+  })
+  await page.route('**/api/computers/dev_old/api/agent-hub', (route) => {
+    oldHubReads += 1
+    return route.fulfill({ status: 503, json: { code: 'computer_offline', detail: 'Offline' } })
+  })
+  await page.route('**/api/computers/dev_old/api/chat-cards/waiting', (route) => route.fulfill({ json: oldWaiting }))
+
+  await page.goto('/')
+  await engineViewsReady(page)
+  await pickTab(page, 'Inbox')
+  const inbox = engineSurface(page, 'inbox')
+  await expect(inbox.getByTestId('inbox-tab')).toBeVisible()
+
+  const row = (key) => inbox.locator(`[data-testid="need-row"][data-key="${key}"]`)
+  // 목록의 팀 카드 · 질문 카드 · 엔진 요청 · 에이전트 루틴 요청이 그 컴퓨터의 얼굴로 선다
+  await expect(row('awayCard:dev_laptop:card:team').locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+  await expect(row('awayCard:dev_laptop:card:team').locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'pen teal')
+  await expect(row('awayCard:dev_laptop:card:ask').locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(row('awayRequest:dev_laptop:thread:req:1:req:1').locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(row(`awayRoutine:dev_laptop:${AGENT_REQ_ID}`).locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+
+  // 팀 루틴 설정 요청 카드를 열면 카드와 목록 줄 모두 팀 멤버 얼굴이 선다
+  await openNeed(page, `awayRoutine:dev_laptop:${TEAM_REQ_ID}`)
+  const routineCard = inbox.getByTestId('routine-request-card')
+  await expect(routineCard.locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+  await expect(routineCard.locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'pen teal')
+  await expect(row(`awayRoutine:dev_laptop:${TEAM_REQ_ID}`).locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+
+  // 에이전트 루틴 설정 요청 카드에는 32px 얼굴과 하네스 로고가 함께 선다
+  await openNeed(page, `awayRoutine:dev_laptop:${AGENT_REQ_ID}`)
+  await expect(routineCard.locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(routineCard.locator('.agent-harness')).toHaveCount(1)
+
+  // 팀 카드 · 질문 카드의 상세(`AwayChatCard`)에도 같은 얼굴이 선다
+  await openNeed(page, 'awayCard:dev_laptop:card:team')
+  await pickTab(page, 'Inbox')
+  const chatCard = inbox.getByTestId('away-chat-card')
+  await expect(chatCard.locator('.team-seat .bot-face').nth(0)).toHaveAttribute('data-face', 'compass blue')
+  await expect(chatCard.locator('.team-seat .bot-face').nth(1)).toHaveAttribute('data-face', 'pen teal')
+
+  await openNeed(page, 'awayCard:dev_laptop:card:ask')
+  await pickTab(page, 'Inbox')
+  await expect(chatCard.locator('.bot-face')).toHaveAttribute('data-face', 'compass blue')
+  await expect(chatCard.locator('.agent-harness')).toHaveCount(1)
+
+  // 꺼진/옛 판 컴퓨터의 팀 줄은 조용한 표지다
+  await expect(row('awayCard:dev_old:card:old').locator('.team-seat[data-empty]')).toHaveCount(1)
+  await expect(inbox.getByTestId('inbox-error')).toHaveCount(0)
+
+  // 여러 줄과 카드를 열어도 얼굴은 컴퓨터마다 한 번만 읽는다
+  expect(laptopHubReads).toBe(1)
+  expect(oldHubReads).toBe(1)
+})

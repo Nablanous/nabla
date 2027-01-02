@@ -45,10 +45,10 @@ _PAIR_FIELDS = frozenset({"computer", "device_id", "sync_memory"})
 _NOT_COPIED_ALLOW = ("message_peers", "memory_contexts")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
 
-NOT_ENABLED = "Agent tools are not turned on for this connection. Ask your owner to turn them on"
+NOT_ENABLED = "Agent tools are turned off for this connection. Ask the owner to turn on Agents for this connection in Nabla (Settings › Agent access)"
 NOT_A_PERSON = "This connection does not belong to a person with a workspace on this host"
-MESSAGES_OFF = "Giving a connected app work goes through messages. Ask your owner to turn on messages for this connection first"
-CHATS_OFF = "Invoking an execution agent opens a chat with it. Ask your owner to turn on chats (chat_operate) for this connection first"
+MESSAGES_OFF = "Giving a connected app work uses messages, which are turned off. Ask the owner to turn on Messages for this connection in Nabla (Settings › Agent access)"
+CHATS_OFF = "Running an execution agent opens a chat, which is turned off. Ask the owner to turn on Chats for this connection in Nabla (Settings › Agent access)"
 OWNERS_APP = ("That app already uses your owner's own connection in Nabla, so it cannot be registered as another agent. "
               "It gets an agent of its own when it signs in again")
 UNREADABLE = "Nabla could not read its sign-in records. Try again in a moment"
@@ -869,16 +869,16 @@ async def invoke_async(
         if route is not None:
             opts_data = (await route.call("chat_agents", {})).get("data")
             names = pa_questions.names_in(opts_data)
-            if confirmation_id in (None, ""):               # 사람에게 묻기 전에만 - 답을 받은 다시 부르기는 PC 가 잰다
-                chat_operate.check_listed(opts_data, target_aid, start_payload.get("model"), start_payload.get("effort"))
             gate_me = pa_confirmation.apply_pc_caller_policy(me, opts_data)
+            if confirmation_id in (None, ""):               # 사람에게 묻기 전에만 - 답을 받은 다시 부르기는 PC 가 잰다
+                chat_operate.check_listed(opts_data, target_aid, start_payload.get("model"), start_payload.get("effort"), conn=gate_me, remote=True)
             resolved_exec = pa_confirmation.resolve_execution_from_agents_list(
                 opts_data, target_aid, model=start_payload.get("model"), effort=start_payload.get("effort"),
             )
         else:
             if confirmation_id in (None, ""):
                 if not target_exec["can_invoke"]:
-                    raise tasks.Forbidden(chat_operate.AGENT_NOT_ALLOWED)
+                    raise tasks.Forbidden(chat_operate.agent_not_allowed(me, agent_id=target_aid))
                 await asyncio.to_thread(_check_pick, target_aid, start_payload.get("model"), start_payload.get("effort"))
             resolved_exec = await asyncio.to_thread(
                 pa_confirmation.resolve_agent_execution,

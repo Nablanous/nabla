@@ -106,6 +106,7 @@ import {
   makeAcpClientPolicyGrants,
   unknownRecord,
 } from "./clientPolicy.ts";
+import { AllowedWrites, denyWrite } from "./nablaAllowedWrites.ts";
 import { parseElicitationForm } from "./elicitationForm.ts";
 import {
   makeAcpClientTerminals,
@@ -497,14 +498,11 @@ export interface AcpAdapterV2Flavor {
    */
   readonly asksInDefaultModeOnly?: boolean;
   readonly clientFileSystem?: {
-    readonly readTextFile: (
+    readonly readTextFile?: (
       request: EffectAcpSchema.ReadTextFileRequest,
       cwd: string | null,
     ) => Effect.Effect<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError>;
-    readonly writeTextFile?: (
-      request: EffectAcpSchema.WriteTextFileRequest,
-      cwd: string | null,
-    ) => Effect.Effect<EffectAcpSchema.WriteTextFileResponse, EffectAcpErrors.AcpError>;
+    readonly writeTextFile?: (policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) => boolean;
   };
   readonly extractPermissionQuestion?: (request: EffectAcpSchema.RequestPermissionRequest) =>
     | {
@@ -1543,6 +1541,7 @@ interface AcpNativeBuildConfiguration {
 }
 
 interface ActiveAcpTurn {
+  allowedWrites?: AllowedWrites | undefined;
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly nativeThreadId: string;
@@ -2158,6 +2157,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           input.runtimePolicy;
         // The policy the agent process was built from; see `runtimeKeyForPolicy`.
         let runtimeBuildPolicy = input.runtimePolicy;
+        const offersWrites = () =>
+          flavor.clientFileSystem?.writeTextFile?.(runtimeBuildPolicy) ?? false;
         // A restart for a new runtime key reopens a session that holds the notes it was sent.
         let restartKeepsNotes = false;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
@@ -2469,6 +2470,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         const closeNativeTransport = runtimeCallbackPermit.withPermit(
           Effect.gen(function* () {
+            const turn = yield* Ref.get(activeTurn);
+            if (turn) turn.allowedWrites = undefined;
             yield* advanceRuntimeCallbackGeneration;
             const acknowledgements = yield* Ref.getAndSet(
               nativeResponseAcknowledgements,
@@ -2732,8 +2735,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
               fs: {
-                readTextFile: flavor.clientFileSystem !== undefined,
-                writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
+                readTextFile: flavor.clientFileSystem?.readTextFile !== undefined,
+                writeTextFile: offersWrites(),
               },
               terminal: clientTerminals !== undefined,
               elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
@@ -7216,21 +7219,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.succeed(request),
               requestContext.requestId,
             );
-          const clientFileSystem = flavor.clientFileSystem;
-          if (clientFileSystem !== undefined) {
+          const readTextFile = flavor.clientFileSystem?.readTextFile;
+          if (readTextFile !== undefined) {
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
-                Effect.flatMap(({ policy }) => clientFileSystem.readTextFile(request, policy.cwd)),
+                Effect.flatMap(({ policy }) => readTextFile(request, policy.cwd)),
               ),
             );
-            const writeTextFile = clientFileSystem.writeTextFile;
-            if (writeTextFile !== undefined) {
-              yield* targetRuntime.handleWriteTextFile((request) =>
-                clientPolicyContext.pipe(
-                  Effect.flatMap(({ policy }) => writeTextFile(request, policy.cwd)),
+          }
+          if (offersWrites()) {
+            yield* targetRuntime.handleWriteTextFile((request) =>
+              runRuntimeCallbackAtGeneration(
+                handlerGeneration,
+                Ref.get(activeTurn).pipe(
+                  Effect.flatMap((turn) => turn?.allowedWrites?.write(request) ?? denyWrite()),
                 ),
-              );
-            }
+              ).pipe(Effect.flatMap(Option.match({ onNone: denyWrite, onSome: Effect.succeed }))),
+            );
           }
           if (handlerOptions.mcp !== false) {
             yield* wireAcpRuntimeMcpHandlers(targetRuntime, runtimeMcpBridge);
@@ -7319,6 +7324,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   if (disposition === "allow") {
                     const optionId = selectAutoApprovedPermissionOption(answerableParams);
+                    if (optionId !== undefined) context?.allowedWrites?.approve(nativeParams);
                     return {
                       _tag: "Immediate" as const,
                       response:
@@ -7425,7 +7431,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               })();
               const checked = yield* runRuntimeCallbackAtGeneration(
                 handlerGeneration,
-                Effect.succeed(response),
+                Effect.sync(() => {
+                  if (
+                    response.outcome.outcome === "selected" &&
+                    (decision === "accept" || decision === "acceptForSession")
+                  ) {
+                    context.allowedWrites?.approve(nativeParams);
+                  }
+                  return response;
+                }),
               );
               if (Option.isNone(checked)) return yield* Effect.never;
               yield* acknowledgeNativeResponse(handlerGeneration, pendingTransportRequestId);
@@ -8505,6 +8519,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const settledStatus = context.interrupted ? "interrupted" : status;
           context.finalizedStatus = settledStatus;
           context.finalized = true;
+          context.allowedWrites = undefined;
           const watchdog = context.inactivityWatchdog;
           context.inactivityWatchdog = undefined;
           if (watchdog !== undefined) {
@@ -9144,15 +9159,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
             }
             // Checked after activation: a loaded session advertises its own commands.
-            const compactionSetup = yield* Ref.get(activeSessionSetup);
+            const sessionSetup = yield* Ref.get(activeSessionSetup);
             if (
               isCompactionMessage(turnInput.message) &&
               ((flavor.compactViaAdvertisedCommand === true &&
                 (yield* Ref.get(advertisedCommandNames)).get(requestedSessionId)?.has("compact") !==
                   true) ||
                 (flavor.compactSession !== undefined &&
-                  (compactionSetup === null ||
-                    !flavor.compactSession.supported(compactionSetup.initializeResult))))
+                  (sessionSetup === null ||
+                    !flavor.compactSession.supported(sessionSetup.initializeResult))))
             ) {
               return yield* new ProviderAdapter.ProviderCompactionUnsupportedError({
                 driver,
@@ -9221,6 +9236,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               );
             }
             const context: ActiveAcpTurn = {
+              allowedWrites:
+                offersWrites() && sessionSetup?.writeRoot && turnInput.runtimePolicy.cwd
+                  ? new AllowedWrites(requestedSessionId, {
+                      ...turnInput.runtimePolicy,
+                      cwd: sessionSetup.writeRoot,
+                    })
+                  : undefined,
               input: turnInput,
               providerTurnId,
               nativeThreadId: requestedSessionId,
@@ -9229,7 +9251,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               completed,
               itemOrdinals: new Map(),
               outgoingPrompt:
-                (yield* Ref.get(activeSessionSetup))?.initializeResult.protocolVersion === 2
+                sessionSetup?.initializeResult.protocolVersion === 2
                   ? promptParts?.prompt
                   : undefined,
               user: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
@@ -9971,6 +9993,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const transitionFiber = yield* Effect.gen(function* () {
                     const transition = yield* Effect.gen(function* () {
                       const interruptContext = yield* Ref.get(activeTurn);
+                      if (interruptContext?.providerTurnId === turnInput.providerTurnId) {
+                        interruptContext.allowedWrites = undefined;
+                      }
                       if (
                         followsAgentWorkState &&
                         turnInput.requestRuntimeRestart === true &&

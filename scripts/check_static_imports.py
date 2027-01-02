@@ -65,7 +65,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ProcessPoolExecutor
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -306,12 +308,20 @@ def _blocks(node: ast.stmt) -> list[list[ast.stmt]]:
     return []
 
 
+_COMPOUND_STMTS = (
+    ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar,
+    ast.With, ast.AsyncWith, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Match,
+)
+
+
 def statements(tree: ast.Module) -> Iterator[tuple[ast.stmt, bool]]:
     """모든 문(함수 · 클래스 몸 안까지)과 그 문이 `if TYPE_CHECKING:` 안인지. import 는 문이므로 식 안으로는 들어가지 않는다(빠르다)."""
     stack: list[tuple[ast.stmt, bool]] = [(stmt, False) for stmt in reversed(tree.body)]
     while stack:
         node, typing = stack.pop()
         yield node, typing
+        if not isinstance(node, _COMPOUND_STMTS):
+            continue
         blocks = _blocks(node)
         checked = isinstance(node, ast.If) and _is_type_checking(node.test)
         for index in range(len(blocks) - 1, -1, -1):
@@ -387,9 +397,10 @@ def collect_names(tree: ast.Module, source: str) -> Names:
         elif isinstance(stmt, ast.Match):
             for case in stmt.cases:
                 stack.extend((s, typing) for s in reversed(case.body))
-    for stmt, _ in statements(tree):
-        if isinstance(stmt, ast.Global):  # 함수 안의 `global x` 는 부르면 모듈 이름을 묶는다
-            names.runtime.update(stmt.names)
+    if "global" in source:
+        for stmt, _ in statements(tree):
+            if isinstance(stmt, ast.Global):  # 함수 안의 `global x` 는 부르면 모듈 이름을 묶는다
+                names.runtime.update(stmt.names)
     if "globals(" not in source and "sys.modules" not in source:
         names.typing_only = typing_names - names.runtime
         return names
@@ -409,6 +420,85 @@ def collect_names(tree: ast.Module, source: str) -> Names:
                     names.dynamic = True
     names.typing_only = typing_names - names.runtime
     return names
+
+
+def _find_string_targets(tree: ast.Module, source: str) -> list[tuple[int, str]]:
+    if not re.search(_STRING_HINT, source):
+        return []
+    out: list[tuple[int, str]] = []
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        kind = type(node)
+        if kind is ast.JoinedStr:
+            stack.extend(v for v in node.values if type(v) is not ast.Constant)
+            continue
+        if kind is ast.Constant:
+            if type(node.value) is str and re.fullmatch(_STRING_TARGET, node.value):
+                out.append((node.lineno, node.value))
+            continue
+        if kind is ast.Name:
+            continue
+        for val in node.__dict__.values():
+            if type(val) is list:
+                stack.extend(item for item in val if isinstance(item, ast.AST))
+            elif isinstance(val, ast.AST):
+                stack.append(val)
+    return out
+
+
+def _find_duplicate_tests(tree: ast.Module, path: str) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    bodies: list[tuple[list[ast.stmt], str]] = [(tree.body, "")]
+    while bodies:
+        body, owner = bodies.pop()
+        seen: dict[str, int] = {}
+        for stmt in body:
+            name = stmt.name if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test") else None
+            if isinstance(stmt, ast.ClassDef):
+                bodies.append((stmt.body, f"{owner}{stmt.name}."))
+                name = stmt.name if stmt.name.startswith("Test") else None
+            if name is None:
+                continue
+            if name in seen:
+                out.append((stmt.lineno, f"{owner}{name} is defined again (first at line {seen[name]}); the later definition hides the earlier test"))
+            else:
+                seen[name] = stmt.lineno
+    return out
+
+
+def _parse_py_batch(args: tuple[Path, list[str]]) -> list[tuple]:
+    root, paths = args
+    out = []
+    for path in paths:
+        try:
+            source = (root / path).read_bytes().decode("utf-8-sig")
+        except FileNotFoundError:
+            out.append((path, ("missing_on_disk", 1, "the file is tracked but missing from the work tree (stage the move or deletion with git add / git rm)"), None, None, None, None))
+            continue
+        except (OSError, UnicodeDecodeError) as exc:
+            msg = f"not UTF-8: {exc}" if isinstance(exc, UnicodeDecodeError) else f"cannot read the file: {exc}"
+            out.append((path, ("unreadable", 1, msg), None, None, None, None))
+            continue
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                tree = ast.parse(source, filename=path)
+        except SyntaxError as exc:
+            out.append((path, ("syntax_error", exc.lineno or 1, f"cannot parse: {exc.msg}"), None, None, None, None))
+            continue
+        except (ValueError, RecursionError, MemoryError) as exc:
+            out.append((path, ("syntax_error", 1, f"cannot parse: {type(exc).__name__}: {exc}"), None, None, None, None))
+            continue
+        base = posixpath.basename(path)
+        is_test = path.startswith("tests/") and (base.startswith("test_") or base.endswith("_test.py"))
+        names = None if is_test else collect_names(tree, source)
+        imports = [(0, n.lineno, [a.name for a in n.names]) if isinstance(n, ast.Import) else (1, n.lineno, n.module, n.level, [a.name for a in n.names], t)
+                   for n, t in statements(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+        strings = _find_string_targets(tree, source) if path != SELF else []
+        dups = _find_duplicate_tests(tree, path) if is_test else []
+        out.append((path, None, names, imports, strings, dups))
+    return out
 
 
 class Checker:
@@ -519,7 +609,7 @@ class Checker:
         """`search` 폴더들(sys.path 자리, 또는 꾸러미의 `__path__`)에서 `name`. Python 의 PathFinder 차례를 따른다: 자리마다 꾸러미 →
         모듈 파일 → 이름 공간 조각이고, 처음 나온 꾸러미 · 모듈이 이긴다. 꾸러미 · 모듈이 어디에도 없을 때만 모든 자리의 조각을 합쳐
         이름 공간 꾸러미 하나가 된다(그래서 앞 자리의 자료 폴더가 뒤 자리의 진짜 꾸러미를 가리지 않는다)."""
-        if not re.fullmatch(_IDENTIFIER, name):
+        if not (name.isascii() and name.isidentifier()):
             return None
         portions: list[str] = []
         for base in search:
@@ -595,7 +685,7 @@ class Checker:
         package = parts[-1] == "__init__"
         if package:
             parts = parts[:-1]
-        if not parts or not all(re.fullmatch(_IDENTIFIER, p) for p in parts):
+        if not parts or not all(p.isascii() and p.isidentifier() for p in parts):
             return None
         return ".".join(parts), package
 
@@ -707,83 +797,77 @@ class Checker:
                          f"{top} is a repository module imported by its bare name but is not in BARE_REPO_MODULES (add it to "
                          f"scripts/check_static_imports.py so that a later rename or removal of the module is caught)")
 
+    def _check_imports(self, path: str, imports: list[tuple]) -> None:
+        self.report.counts[f"python_files_{path.split('/', 1)[0]}"] += 1
+        for item in imports:
+            if item[0] == 0:
+                _, lineno, alias_names = item
+                for alias_name in alias_names:
+                    self._bare_name(path, lineno, alias_name)
+                    mod = self.find(alias_name, self.bases(path))
+                    bucket = self._bucket(mod, alias_name, 0)
+                    if bucket:
+                        self.report.counts[f"imports_{bucket}"] += 1
+                    if mod is None and self._must_resolve(alias_name, 0):
+                        self.problem("missing_module", path, lineno, f"import {alias_name}: no such module")
+                continue
+            _, lineno, module, level, alias_names, typing = item
+            dotted, why = self.absolute(path, module, level)
+            if dotted is None:
+                self.problem("missing_module", path, lineno, f"from {'.' * level}{module or ''} import ...: {why}")
+                continue
+            if not level:
+                self._bare_name(path, lineno, dotted)
+            mod = self.find(dotted, ("",) if level else self.bases(path))
+            bucket = self._bucket(mod, dotted, level)
+            if bucket:
+                self.report.counts[f"imports_{bucket}"] += 1
+            if level:
+                self.report.counts["imports_relative"] += 1
+            written = f"{'.' * level}{module or ''}"
+            if mod is None:
+                if self._must_resolve(dotted, level):
+                    self.problem("missing_module", path, lineno, f"from {written} import ...: no such module ({dotted})")
+                continue
+            for alias_name in alias_names:
+                if alias_name == "*":
+                    continue
+                found = self.has_name(mod, alias_name, typing_ok=typing)
+                if found is False:
+                    typed = self.names(mod.file).typing_only if mod.file else set()
+                    hint = " (it is bound only under TYPE_CHECKING)" if alias_name in typed else ""
+                    self.problem("missing_name", path, lineno,
+                                 f"from {written} import {alias_name}: {dotted} has no top-level name or submodule "
+                                 f"{alias_name!r}{hint}")
+                elif found is None:
+                    self.report.counts["names_unverifiable"] += 1
+
     def check_python_file(self, path: str) -> None:
         tree, _ = self.parsed(path)
         if tree is None:
             return
-        self.report.counts[f"python_files_{path.split('/', 1)[0]}"] += 1
-        for node, typing in statements(tree):
-            if not isinstance(node, (ast.Import, ast.ImportFrom)):
-                continue
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    self._bare_name(path, node.lineno, alias.name)
-                    mod = self.find(alias.name, self.bases(path))
-                    bucket = self._bucket(mod, alias.name, 0)
-                    if bucket:
-                        self.report.counts[f"imports_{bucket}"] += 1
-                    if mod is None and self._must_resolve(alias.name, 0):
-                        self.problem("missing_module", path, node.lineno, f"import {alias.name}: no such module")
-                continue
-            dotted, why = self.absolute(path, node.module, node.level)
-            if dotted is None:
-                self.problem("missing_module", path, node.lineno, f"from {'.' * node.level}{node.module or ''} import ...: {why}")
-                continue
-            if not node.level:
-                self._bare_name(path, node.lineno, dotted)
-            mod = self.find(dotted, ("",) if node.level else self.bases(path))
-            bucket = self._bucket(mod, dotted, node.level)
-            if bucket:
-                self.report.counts[f"imports_{bucket}"] += 1
-            if node.level:
-                self.report.counts["imports_relative"] += 1
-            written = f"{'.' * node.level}{node.module or ''}"
-            if mod is None:
-                if self._must_resolve(dotted, node.level):
-                    self.problem("missing_module", path, node.lineno, f"from {written} import ...: no such module ({dotted})")
-                continue
-            for alias in node.names:
-                if alias.name == "*":
-                    continue
-                found = self.has_name(mod, alias.name, typing_ok=typing)
-                if found is False:
-                    typed = self.names(mod.file).typing_only if mod.file else set()
-                    hint = " (it is bound only under TYPE_CHECKING)" if alias.name in typed else ""
-                    self.problem("missing_name", path, node.lineno,
-                                 f"from {written} import {alias.name}: {dotted} has no top-level name or submodule "
-                                 f"{alias.name!r}{hint}")
-                elif found is None:
-                    self.report.counts["names_unverifiable"] += 1
+        imports = [(0, n.lineno, [a.name for a in n.names]) if isinstance(n, ast.Import) else (1, n.lineno, n.module, n.level, [a.name for a in n.names], t)
+                   for n, t in statements(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+        self._check_imports(path, imports)
 
     # --- 3: 문자열 표적 -------------------------------------------------------------------------------------------------------
-    def check_string_targets(self, path: str) -> set[tuple[str, str]]:
-        tree, source = self.parsed(path)
+    def _check_strings(self, path: str, items: list[tuple[int, str]]) -> set[tuple[str, str]]:
         used: set[tuple[str, str]] = set()
-        if tree is None or path == SELF or not re.search(_STRING_HINT, source):
-            return used
-        stack: list[ast.AST] = [tree]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, ast.JoinedStr):  # f-string 의 글자 조각은 표적이 아니다
-                stack.extend(v for v in node.values if not isinstance(v, ast.Constant))
-                continue
-            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-                stack.extend(ast.iter_child_nodes(node))
-                continue
-            text = node.value
-            if not re.fullmatch(_STRING_TARGET, text):
-                continue
+        for lineno, text in items:
             self.report.counts["string_targets"] += 1
             outcome = self.string_target(text)
-            if outcome is None:
-                continue
-            key = (path, text)
-            if key in INTENDED_FAKES:
-                used.add(key)
-                self.report.counts["string_targets_intended_fakes"] += 1
-                continue
-            self.problem("missing_string_target", path, node.lineno, f"{text!r}: {outcome}")
+            if outcome is not None:
+                key = (path, text)
+                if key in INTENDED_FAKES:
+                    used.add(key)
+                    self.report.counts["string_targets_intended_fakes"] += 1
+                else:
+                    self.problem("missing_string_target", path, lineno, f"{text!r}: {outcome}")
         return used
+
+    def check_string_targets(self, path: str) -> set[tuple[str, str]]:
+        tree, source = self.parsed(path)
+        return set() if tree is None or path == SELF else self._check_strings(path, _find_string_targets(tree, source))
 
     def string_target(self, text: str) -> Optional[str]:
         """풀리면 None, 아니면 까닭."""
@@ -871,39 +955,50 @@ class Checker:
         if tree is None:
             return
         self.report.counts["test_modules"] += 1
-        bodies: list[tuple[list[ast.stmt], str]] = [(tree.body, "")]
-        while bodies:
-            body, owner = bodies.pop()
-            seen: dict[str, int] = {}
-            for stmt in body:
-                name = None
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test"):
-                    name = stmt.name
-                elif isinstance(stmt, ast.ClassDef):
-                    bodies.append((stmt.body, f"{owner}{stmt.name}."))
-                    if stmt.name.startswith("Test"):
-                        name = stmt.name
-                if name is None:
-                    continue
-                if name in seen:
-                    self.problem("duplicate_test", path, stmt.lineno,
-                                 f"{owner}{name} is defined again (first at line {seen[name]}); the later definition hides the earlier test")
-                else:
-                    seen[name] = stmt.lineno
+        for lineno, detail in _find_duplicate_tests(tree, path):
+            self.problem("duplicate_test", path, lineno, detail)
 
     # --- 전체 --------------------------------------------------------------------------------------------------------------
     def run(self) -> Report:
         started = time.perf_counter()
         py_files = sorted(p for p in self.files if p.endswith(".py") and p.split("/", 1)[0] in PY_ROOTS)
         used_fakes: set[tuple[str, str]] = set()
-        for path in py_files:
-            self.check_python_file(path)
-            used_fakes |= self.check_string_targets(path)
-            name = posixpath.basename(path)
-            if path.startswith("tests/") and (name.startswith("test_") or name.endswith("_test.py")):
-                self.check_duplicate_tests(path)
-            self._done.add(path)
-            self._trees.pop(path, None)  # 뒤에 이 모듈의 이름 표가 필요하면 한 번 더 푼다
+        workers = min(4, os.cpu_count() or 1)
+        if __name__ in ("__main__", "scripts.check_static_imports") and len(py_files) >= 128 and workers > 1:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                scanned = {rec[0]: rec for batch in pool.map(_parse_py_batch, [(self.root, py_files[i::workers]) for i in range(workers)]) for rec in batch}
+            for path in py_files:
+                _, err, names, _, _, _ = scanned[path]
+                if err is not None:
+                    self.problem(err[0], path, err[1], err[2])
+                    self._failed.add(path)
+                    self._names[path] = Names(dynamic=True)
+                elif names is not None:
+                    self._names[path] = names
+                self._done.add(path)
+            for path in py_files:
+                _, err, _, imports, strings, dups = scanned[path]
+                if err is not None:
+                    continue
+                self._check_imports(path, imports)
+                used_fakes |= self._check_strings(path, strings)
+                base = posixpath.basename(path)
+                if path.startswith("tests/") and (base.startswith("test_") or base.endswith("_test.py")):
+                    self.report.counts["test_modules"] += 1
+                    for lineno, detail in dups:
+                        self.problem("duplicate_test", path, lineno, detail)
+        else:
+            for path in py_files:
+                self.check_python_file(path)
+                used_fakes |= self.check_string_targets(path)
+                name = posixpath.basename(path)
+                is_test = path.startswith("tests/") and (name.startswith("test_") or name.endswith("_test.py"))
+                if is_test:
+                    self.check_duplicate_tests(path)
+                elif path not in self._names:
+                    self.names(path)  # 트리가 살아 있을 때 이름 표를 한 번만 뽑아 둔다
+                self._done.add(path)
+                self._trees.pop(path, None)
         for key in sorted(set(INTENDED_FAKES) - used_fakes):
             self.report.notes.append(f"no unresolved string target matches this INTENDED_FAKES entry any more, remove it: {key[0]} "
                                      f"{key[1]!r}")

@@ -10,6 +10,27 @@
 ; 같은 커밋의 packages/app-builder-lib/templates/nsis/installSection.nsh 에서 옮겨 기다리는 동안의 글만 `Waiting for ${PRODUCT_NAME} to finish...` 로 바꾸고 끝나면
 ; `$(installing)` 으로 되돌렸다. 라이선스 전문과 출처는 THIRD_PARTY_LICENSES.md, 고지는 NOTICE 에 있다.
 ;
+; 같은 allowOnlyOneInstallerInstance.nsh 의 FIND_PROCESS 에서 PowerShell 의 결과만 @() 로 감쌌다. Windows PowerShell 5.1 은
+; CIM 객체 하나의 .Count 를 비워 두므로 처음 찾을 때도 종료 뒤에 다시 찾을 때도 하나 남은 프로세스를 놓친다.
+; NSIS 는 매크로 안에서 매크로를 정의할 수 없다. customCheckAppRunning 이 이 파일을 다시 읽을 때는 FIND_PROCESS 만 정의한다.
+!ifdef NABLA_REPLACE_FIND_PROCESS
+!macro FIND_PROCESS _FILE _RETURN
+  ${if} $IsPowerShellAvailable == 0
+    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if (@(Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')}).Count -gt 0) { exit 0 } else { exit 1 }"`
+    Pop ${_RETURN}
+  ${else}
+    !ifdef INSTALL_MODE_PER_ALL_USERS
+      # exact match via findstr anchored to the start of each CSV line
+      nsExec::Exec `"$CmdPath" /C tasklist /FI "IMAGENAME eq ${_FILE}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${_FILE}\""`
+      Pop ${_RETURN}
+    !else
+      # find process owned by current user — anchored exact match
+      nsExec::Exec `"$CmdPath" /C tasklist /FI "USERNAME eq %USERNAME%" /FI "IMAGENAME eq ${_FILE}" /FO CSV /NH | "$SYSDIR\findstr.exe" /B /I /C:"\"${_FILE}\""`
+      Pop ${_RETURN}
+    !endif
+  ${endIf}
+!macroend
+!else
 ; 갱신 · 다시 설치는 옛 판의 제거기로 설치 폴더를 비운 뒤 새 판을 푼다(electron-builder 의 uninstallOldVersion). 그런데 제거 항목에 제거기가
 ; 적혀 있지 않거나 제거기를 띄우지 못하면 electron-builder 는 설치를 멈추지 않고 옛 판 위에 새 판을 덮어 푼다 - 옛 판에만 있던 파일이 그대로
 ; 남는다. 엔진 층(resources\engine)은 판마다 이름이 바뀌는 번들 조각을 싣고, 백엔드는 층의 파일이 매니페스트와 꼭 같아야 엔진을 띄우므로
@@ -183,6 +204,11 @@ Var pid
 !endif
 
 !macro customCheckAppRunning
+  !ifndef NABLA_REPLACE_FIND_PROCESS
+    !define NABLA_REPLACE_FIND_PROCESS
+    !macroundef FIND_PROCESS
+    !include "${NABLA_SCRIPTS}\installer.nsh"
+  !endif
   !ifmacrodef extractUsing7za
     !macroundef extractUsing7za
     !include "${NABLA_SCRIPTS}\unpack.nsh"
@@ -205,3 +231,4 @@ Var pid
   ${endif}
   ClearErrors
 !macroend
+!endif

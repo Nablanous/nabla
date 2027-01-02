@@ -17,6 +17,7 @@ from backend import model_catalog
 from _models import load_models
 from _paths import REPO_ROOT
 from _optional import needs_seed_roster
+from _repo_cache import read_text
 
 CATALOG = model_catalog.load(use_user=False)
 #: 모델이 아니라 선택 낱말인 것 — 카탈로그에도 이름으로 있어서(`auto` = Cursor 라우터, `agent-default` = 에이전트가 고른다) 리터럴로 쓰는 것이 맞다
@@ -35,31 +36,29 @@ ALLOWED = {
 }
 
 
-def _is_docstring(node, parents) -> bool:
-    parent = parents.get(id(node))
-    return isinstance(parent, ast.Expr) and isinstance(parents.get(id(parent)), (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+_MODEL_IDS = frozenset(c["model"] for c in CATALOG.combos) - NOT_A_MODEL
+
+
+def _model_literals_from_source(source: str) -> list[tuple[int, str]]:
+    tree = ast.parse(source)
+    hits = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and len(n.value) <= 80 and n.value not in NOT_A_MODEL and (n.value in _MODEL_IDS or FAMILY.match(n.value))]
+    if not hits:
+        return []
+    docs = {id(s.value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            for s in n.body if isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str)}
+    return [(n.lineno, n.value) for n in hits if id(n) not in docs]
 
 
 def _model_literals(path) -> list[tuple[int, str]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    parents = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
-    ids = {c["model"] for c in CATALOG.combos} - NOT_A_MODEL
-    out = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) <= 80 and not _is_docstring(node, parents):
-            v = node.value
-            if v in NOT_A_MODEL:
-                continue
-            if v in ids or FAMILY.match(v):
-                out.append((node.lineno, v))
-    return out
+    return _model_literals_from_source(path.read_text(encoding="utf-8"))
 
 
 def test_the_backend_holds_no_model_name_literals_outside_the_catalog():
     found: dict[tuple[str, str], list[int]] = {}
     for path in sorted((REPO_ROOT / "backend").rglob("*.py")):
         rel = path.relative_to(REPO_ROOT).as_posix()
-        for line, value in _model_literals(path):
+        for line, value in _model_literals_from_source(read_text(rel)):
             found.setdefault((rel, value), []).append(line)
     stray = {k: v for k, v in found.items() if k not in ALLOWED}
     assert not stray, ("모델 이름이 코드에 박혀 있다 — 카탈로그(registry/model-catalog.json)에 쓰고 코드는 그것을 읽게 하라: "
@@ -71,16 +70,29 @@ JS_LITERAL = re.compile(r"""['"`](claude-(?:opus|sonnet|haiku|fable)-\d[\w.\-\[\
                         r"""|deepseek-(?:flash|v4[\w\-]*|chat|reasoner)|kimi-code/[\w\-]+|opencode/[\w.\-]+)['"`]""")
 
 
+_JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_JS_LINE_COMMENT = re.compile(r"(?<!:)//.*$")
+
+
 def _strip_js_comments(src: str) -> str:
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return "\n".join(re.sub(r"(?<!:)//.*$", "", line) for line in src.splitlines())
+    src = _JS_BLOCK_COMMENT.sub("", src)
+    return "\n".join(_JS_LINE_COMMENT.sub("", line) for line in src.splitlines())
+
+
+def _js_model_hits(src: str) -> list[str]:
+    # 블록 주석(`/*...*/`) 제거는 양쪽 문자열을 이어 붙일 수 있으므로 `/*` 가 있으면 먼저 걷고, 줄 끝 `//` 는 새 리터럴을 만들지 못한다.
+    candidate = _JS_BLOCK_COMMENT.sub("", src) if "/*" in src else src
+    if not JS_LITERAL.search(candidate):
+        return []
+    cleaned = "\n".join(_JS_LINE_COMMENT.sub("", line) for line in candidate.splitlines()) if "//" in candidate else candidate
+    return sorted({m.group(1) for m in JS_LITERAL.finditer(cleaned)})
 
 
 def test_the_frontend_holds_no_model_name_literals():
     stray = {}
     for path in sorted((REPO_ROOT / "frontend" / "src").rglob("*")):
         if path.suffix in (".js", ".jsx"):
-            hits = sorted({m.group(1) for m in JS_LITERAL.finditer(_strip_js_comments(path.read_text(encoding="utf-8")))})
+            hits = _js_model_hits(path.read_text(encoding="utf-8"))
             if hits:
                 stray[path.relative_to(REPO_ROOT).as_posix()] = hits
     assert not stray, f"화면 코드에 모델 이름이 박혀 있다 — 서버가 준 카탈로그 행을 그려라: {stray}"

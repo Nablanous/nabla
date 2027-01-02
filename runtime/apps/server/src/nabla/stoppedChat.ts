@@ -12,7 +12,9 @@ import {
 } from "@nabla-engine/contracts";
 import { latestExecutedRun, runRanAfter } from "@nabla-engine/shared/orchestrationV2ThreadError";
 import type { IdAllocatorV2Derive } from "@nabla-engine/provider-core/server/IdAllocator";
+import * as DateTime from "effect/DateTime";
 import { unreadSteerNotice } from "./claudeSteer.ts";
+import { isActiveRun } from "../orchestration-v2/CommandPolicy.ts";
 import { FORCE_STOP_REASON, USER_STOP_REASON } from "../orchestration-v2/RunExecutionService.ts";
 
 type Message = Pick<OrchestrationV2ConversationMessage, "createdBy" | "creationSource" | "text">;
@@ -275,31 +277,107 @@ const runsByItself = (
   message.creationSource === "provider" ||
   (message.createdBy !== "user" && message.creationSource === "server");
 
+type StopHistory = Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "turnItems">;
+
 /**
  * What ran or waits to run since the person stopped the chat; undefined if nobody did. A delegated
  * chat stops with its parent and goes on when that one says so.
  */
-export function runsSinceStop({
-  thread,
-  runs,
-  turnItems,
-}: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "turnItems">) {
+function ranSinceStop({ thread, runs, turnItems }: StopHistory) {
   if (isDelegatedAppThread(thread)) return;
   // A single Stop can also mark older runs waiting for a restart continuation.
   const requests = new Map(
     turnItems
       .filter((item) => item.type === "run_interrupt_request")
-      .map((item) => [item.runId, item.message]),
+      .map((item) => [item.runId, item]),
   );
   if (requests.size === 0) return;
   const stopped = latestExecutedRun(runs.filter((run) => requests.has(run.id)));
-  if (stopped === null || !personStop(requests.get(stopped.id))) return;
-  return runs.filter((run) =>
-    run.status === "queued"
-      ? run.queueHeld !== true
-      : !(run.status === "cancelled" && run.startedAt === null) && runRanAfter(run, stopped),
-  );
+  const request = stopped === null ? undefined : requests.get(stopped.id);
+  if (stopped === null || request === undefined || !personStop(request.message)) return;
+  return {
+    request,
+    runs: runs.filter((run) =>
+      run.status === "queued"
+        ? run.queueHeld !== true
+        : !(run.status === "cancelled" && run.startedAt === null) && runRanAfter(run, stopped),
+    ),
+  };
 }
+
+/**
+ * `ranSinceStop` without what the person had queued before the stop and that started without them:
+ * after a Force stop, or because an agent sent it in. Undefined too once they have gone on inside a
+ * turn, whoever wrote the message it began with: with their own words, or by sending a waiting
+ * message in. What a restart took out of such a turn unread still says so.
+ */
+export function runsSinceStop(history: StopHistory) {
+  const since = ranSinceStop(history);
+  if (since === undefined) return;
+  const stoppedAt = DateTime.toEpochMillis(since.request.completedAt ?? since.request.updatedAt);
+  const queuedBefore = (run: OrchestrationV2Run) =>
+    DateTime.toEpochMillis(run.requestedAt) <= stoppedAt;
+  const ran = new Set(since.runs.map((run) => run.id));
+  const rows = new Map(history.runs.map((run) => [run.id, run]));
+  // A message keeps its first row in the queue after it joined a turn, and that says when it came.
+  const earlier = new Set(history.runs.filter(queuedBefore).map((run) => run.userMessageId));
+  const latest = new Map(history.runs.map((run) => [run.userMessageId, run]));
+  const saysGoOn = (item: OrchestrationV2TurnItem) => {
+    if (item.type !== "user_message" || item.runId === null || runsByItself(item)) return false;
+    const cut = rows.get(item.runId)?.restartUnreadOfRunId;
+    const back = cut !== undefined && ran.has(cut);
+    const sentFromQueue = item.inputIntent === "promoted_queued_to_steer";
+    const joined = ran.has(item.runId) && (sentFromQueue || item.inputIntent === "steer");
+    if (!back && !joined) return false;
+    if (item.promotedByAgent)
+      return (
+        latest.get(item.messageId)?.queueHeld === false ||
+        !(fromAnotherAgent(item) || earlier.has(item.messageId))
+      );
+    // A steer that came before the turn was ready is recorded as sent from the queue too, and one
+    // back in line lost how it came. Another agent's own steer waits while the chat is stopped.
+    return back || sentFromQueue || !fromAnotherAgent(item);
+  };
+  if (history.turnItems.some(saysGoOn)) return;
+  const startsByItself = (run: OrchestrationV2Run) =>
+    run.promotedByAgent
+      ? earlier.has(run.userMessageId)
+      : since.request.message === FORCE_STOP_REASON && queuedBefore(run);
+  return since.runs.filter((run) => run.queueHeld === false || !startsByItself(run));
+}
+
+/**
+ * The row of a waiting message that is sent into a turn. **Send now** is the person's word to go
+ * on; an agent's is not. One that Stop holds stays held until its turn can take it.
+ */
+export const sentIn = (
+  { promotedByAgent: _, ...run }: OrchestrationV2Run,
+  by: { readonly promotedByAgent?: true | undefined },
+): OrchestrationV2Run =>
+  by.promotedByAgent
+    ? { ...run, promotedByAgent: true }
+    : run.queueHeld === true
+      ? run
+      : { ...run, queueHeld: false };
+
+/** A steer that its turn never read goes back in line still marked as an agent's. */
+export const followsAgentsSteer = (
+  { turnItems }: Pick<OrchestrationV2ThreadProjection, "turnItems">,
+  command: MessageDispatch,
+) =>
+  command.steerFollowUpOfRunId !== undefined &&
+  turnItems.some(
+    (item) =>
+      item.type === "user_message" &&
+      item.messageId === command.messageId &&
+      item.promotedByAgent === true,
+  );
+
+/** The turn now running began with the person's own words, so a plain send of theirs joins it. */
+export const runsPersonsWords = (
+  history: StopHistory,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+) => history.runs.some(isActiveRun) && !stillStopped(ranSinceStop(history)?.runs, messages);
 
 export function stillStopped(
   later: ReadonlyArray<OrchestrationV2Run> | undefined,

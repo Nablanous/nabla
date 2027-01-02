@@ -5,6 +5,7 @@ import { computerApi } from '../../../api.js'
 import { connectSiblingHost } from '../../../lib/connectHosts.js'
 import { lastSeen, onForgetLastSeen } from '../../../lib/lastSeen.js'
 import { needsConnecting } from '../../../lib/ownComputer.js'
+import { intervalWhileVisible } from '../../../lib/visiblePoll.js'
 
 const EVERY_MS = 60_000
 const NOTHING = { id: null, data: null, error: null, reading: false }
@@ -74,8 +75,8 @@ export function useAskComputer(deviceId, visible, ask, kind) {
     void load(true, { force: false })
     const again = () => { void load(false, { force: true }) }
     window.addEventListener('focus', again)
-    const timer = setInterval(again, EVERY_MS)
-    return () => { window.removeEventListener('focus', again); clearInterval(timer) }
+    const stop = intervalWhileVisible(again, EVERY_MS)
+    return () => { window.removeEventListener('focus', again); stop() }
   }, [deviceId, visible, load])
 
   const current = state.id === deviceId ? state : initialFor(deviceId, kind)

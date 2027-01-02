@@ -3,9 +3,12 @@
 // npm ci) 그 훅이 아직 옛 제거기와 새 판 풀기 사이에서 불리는지, 앱이 있는지 재는 $appExe 가 그 앞에서 정해지는지, 이 스크립트가 갈음하는 기본 판정과
 // 이름으로 부르는 알림 글이 그대로인지 잰다.
 import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -179,6 +182,63 @@ const macro = (text, name) => text.replace(/\r\n/g, '\n').match(new RegExp(`^!ma
 const trimmed = (text) => text.split('\n').map((line) => line.trim()).filter(Boolean)
 const digest = (text) => crypto.createHash('sha256').update(trimmed(text).join('\n')).digest('hex')
 
+test('FIND_PROCESS follows electron-builder except for counting a single CIM result',
+  { skip: !TEMPLATES && 'app-builder-lib is not installed (npm ci in desktop)' }, () => {
+    const upstream = fs.readFileSync(path.join(TEMPLATES, 'include', 'allowOnlyOneInstallerInstance.nsh'), 'utf8')
+    const find = macro(upstream, 'FIND_PROCESS')
+    assert.equal(digest(find), 'd66e949e529295fe2776bfdb0b377b11145efa9a9d0ec49868f82439b60632ba',
+      'electron-builder changed FIND_PROCESS, which installer.nsh replaces')
+    assert.deepEqual(trimmed(macro(code, 'FIND_PROCESS')), trimmed(find.replace('((Get-CimInstance', '(@(Get-CimInstance')))
+    const hook = trimmed(macro(code, 'customCheckAppRunning'))
+    const replace = hook.indexOf('!macroundef FIND_PROCESS')
+    assert.ok(replace >= 0 && replace < hook.indexOf('!insertmacro _CHECK_APP_RUNNING'))
+    assert.equal(hook[replace + 1], '!include "${NABLA_SCRIPTS}\\installer.nsh"')
+  })
+
+test('Windows PowerShell 5.1 detects zero, one and two processes under the install folder',
+  { skip: process.platform !== 'win32' }, async () => {
+    const command = macro(code, 'FIND_PROCESS').match(/-C "([^"]+)"/)?.[1]
+    assert.ok(command?.includes('$INSTDIR'))
+    const env = { SystemRoot: process.env.SystemRoot }
+    const system = path.join(env.SystemRoot, 'System32')
+    const powershell = path.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'installer process-'))
+    const exe = path.join(dir, 'holder.exe')
+    const children = []
+    try {
+      fs.copyFileSync(path.join(system, 'cmd.exe'), exe)
+      // NSIS 가 넘기는 대로 달러 기호와 설치 경로만 풀고, 조회 오류는 '없음'(1)과 구별한다.
+      const probe = command.replaceAll('$$', '$').replace('$INSTDIR', () => dir.replaceAll("'", "''"))
+      const script = `if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { exit 2 }
+        $ErrorActionPreference = 'Stop'
+        try { ${probe} } catch { Write-Output $_; exit 3 }`
+      const results = []
+      for (let count = 0; count <= 2; count++) {
+        if (count) {
+          // /D 로 AutoRun 을 끄고 표준 입력을 기다린다. 자식 프로세스를 더 띄우지 않는다.
+          const child = spawn(exe, ['/D', '/Q', '/K'], { env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] })
+          await once(child, 'spawn')
+          children.push(child)
+        }
+        const run = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-C', script],
+          { env, windowsHide: true, encoding: 'utf8', timeout: 30000 })
+        if (run.error) throw run.error
+        assert.ok([0, 1].includes(run.status) && !run.stderr, `PowerShell exited ${run.status}: ${run.stdout}${run.stderr}`)
+        assert.ok(children.every((child) => child.exitCode === null && child.signalCode === null))
+        results.push(run.status)
+      }
+      assert.deepEqual(results, [1, 0, 0], 'FIND_PROCESS exit codes for 0, 1, 2 processes')
+    } finally {
+      await Promise.all(children.map(async (child) => {
+        if (child.exitCode !== null || child.signalCode !== null) return
+        const exited = once(child, 'exit')
+        child.kill()
+        await exited
+      }))
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
+
 test('the app package is unpacked by our macro, and the installation is finished before the app starts',
   { skip: !TEMPLATES && 'app-builder-lib is not installed (npm ci in desktop)' }, () => {
     const section = fs.readFileSync(path.join(TEMPLATES, 'installSection.nsh'), 'utf8')
@@ -194,6 +254,18 @@ test('the app package is unpacked by our macro, and the installation is finished
     const usual = trimmed(running.slice(running.indexOf('!else'), running.indexOf('!endif'))).slice(1)
     assert.deepEqual(trimmed(macro(code, 'customCheckAppRunning')).slice(-usual.length), usual)
   })
+
+// 다 구운 설치 파일을 다시 열어 보는 스크립트는 상류의 매크로를 싣지 않고 빈 것을 세워 둔다(unpack-check.nsi). 훅이 새로 바꾸거나 부르는 매크로가 거기 없으면 굽기가 다 된
+// 설치 파일을 지우고 멈춘다 - 그 굽기는 출시 때만 돌므로 여기서 먼저 잰다
+test('the script that reopens a built installer has every macro the running-app hook replaces or calls', () => {
+  const script = fs.readFileSync(path.join(DESKTOP, 'scripts', 'unpack-check.nsi'), 'utf8').replace(/\r\n/g, '\n')
+  const hookAt = script.indexOf('!insertmacro customCheckAppRunning')
+  assert.ok(hookAt > 0, 'unpack-check.nsi calls the hook')
+  const needed = [...new Set([...macro(code, 'customCheckAppRunning').matchAll(/^\s*!(?:macroundef|insertmacro) (\w+)/gm)].map((found) => found[1]))]
+  assert.ok(needed.includes('FIND_PROCESS') && needed.includes('extractUsing7za') && needed.includes('_CHECK_APP_RUNNING'), `read the hook: ${needed}`)
+  const defined = new Set([...script.slice(0, hookAt).matchAll(/^!macro (\w+)/gm)].map((found) => found[1]))
+  assert.deepEqual(needed.filter((name) => !defined.has(name)), [], 'macros unpack-check.nsi does not define before it calls the hook')
+})
 
 test('an unpacked app counts as whole only with the file that is packed last', () => {
   const { ORDER } = require('../src/finish.js')

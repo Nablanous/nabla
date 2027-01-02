@@ -7,7 +7,7 @@ import { DEFAULT_RELAY_URL } from '../../lib/connectAccountState.js'
 import { desktopSignIn, focusAfterSignIn } from '../../lib/desktopBridge.js'
 import { extensionSlot } from '../../lib/extensions.js'
 import { useDirtyGuard } from '../../lib/useDirtyGuard.js'
-import { pollWhileVisible } from '../../lib/visiblePoll.js'
+import { intervalWhileVisible, pollWhileVisible } from '../../lib/visiblePoll.js'
 import ActivityIndicator from '../ActivityIndicator.jsx'
 import CollapsibleGroup from '../CollapsibleGroup.jsx'
 import InfoTip from '../InfoTip.jsx'
@@ -497,11 +497,7 @@ export default function ConnectSection({
   // Gentle polling for incoming approvals while the Computers section is open
   useEffect(() => {
     if (!status || unavailable || approvalPollMs <= 0) return undefined
-    const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      loadApprovals()
-    }, approvalPollMs)
-    return () => clearInterval(timer)
+    return intervalWhileVisible(loadApprovals, approvalPollMs)
   }, [loadApprovals, status, unavailable, approvalPollMs])
 
   // 잇는 동안은 상태만 읽고, 이어지거나 붙지 못하는 까닭이 달라지면 화면을 한 번 새로 읽는다

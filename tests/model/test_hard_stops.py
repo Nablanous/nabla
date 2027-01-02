@@ -5,6 +5,7 @@ D610: 기본 판정은 필수 경우(비밀 · 인증/권한 · 결제/과금/�
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import textwrap
 from functools import lru_cache
@@ -14,6 +15,7 @@ import pytest
 
 from _git_template import copy_empty_repo
 from _paths import REPO_ROOT
+from _repo_cache import nfkc, read_text, tracked_py_files
 from backend import guardrails
 from backend import hard_stops as stops
 from backend import hard_stop_surface as surface
@@ -21,24 +23,21 @@ from backend import hard_stop_surface as surface
 STRICT_COST = guardrails.Policy(extras=frozenset({"strict_cost_door"}))
 NEW_USES = guardrails.Policy(extras=frozenset({"new_guard_uses"}))
 ROUTES = guardrails.Policy(extras=frozenset({"route_changes"}))
-_REPO_SOURCES: dict[str, str] = {}
 
 
 def _real(path: str) -> str:
     """보호 경로 시험이 재는 실제 파일의 글. 내보낸 트리(공개판 - 매니페스트가 없다)에서 빠진 파일(MCP · Del · 팀 · dev 전용)이면 그 줄은 지킬 것이 없어
     이유를 단 skip 이다(D663). dev 체크아웃에서는 없는 파일이 그대로 실패라 낡은 줄을 숨기지 않는다."""
-    if path not in _REPO_SOURCES:
-        target = REPO_ROOT / path
-        if not target.is_file() and not (REPO_ROOT / "scripts" / "oss_manifest.json").is_file():
+    try:
+        return read_text(path)
+    except FileNotFoundError:
+        if not (REPO_ROOT / "scripts" / "oss_manifest.json").is_file():
             pytest.skip(f"{path} is not in this tree (open-source build, D663)")
-        _REPO_SOURCES[path] = target.read_text(encoding="utf-8")
-    return _REPO_SOURCES[path]
+        raise
 
 
-@lru_cache(maxsize=1)
 def _backend_paths() -> tuple[str, ...]:
-    return tuple(subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "backend/*.py"],
-                                capture_output=True, text=True, check=True).stdout.split())
+    return tracked_py_files("backend/")
 
 
 @lru_cache(maxsize=None)
@@ -496,7 +495,7 @@ def test_every_function_that_takes_a_factory_is_a_start_sink():
     # 새 함수가 공장을 매개변수로 받으면 그 이름을 부르는 자리도 공장 자리가 되도록 판정기 표에 넣는다. 생성자는 보호 경로의 클래스만이다
     takers = set()
     for path in _backend_paths():
-        if "adapter_factory" not in _real(path):
+        if "adapter_factory" not in nfkc(_real(path)):
             continue
         for node in ast.walk(_real_tree(path)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "adapter_factory" in {
@@ -547,7 +546,16 @@ def test_start_arguments_built_in_other_modules_come_from_protected_files():
     # 시작 함수의 `**` 가 다른 모듈의 함수 값이면 그 함수가 공장 키를 끼울 수 있다. 그 파일은 보호 경로여야 한다(지금은 `chat_permissions.carried`)
     producers = set()
     for path in _backend_paths():
-        if "**" not in _real(path):
+        source = _real(path)
+        if "**" not in source or "backend" not in nfkc(source):
+            continue
+        raw = _real_tree(path)
+        calls = [call for node in ast.walk(raw) if isinstance(node, ast.keyword) and node.arg is None
+                 for call in ast.walk(node.value) if isinstance(call, ast.Call)]
+        if not calls:
+            continue
+        raw_aliases = surface._aliases(raw)
+        if not any(surface._resolved(call.func, raw_aliases).rpartition(".")[0].startswith("backend.") for call in calls):
             continue
         tree = _real_tree(path, normalized=True)
         scopes, aliases = surface._scopes(tree), surface._aliases(tree)
@@ -835,6 +843,9 @@ def test_builtin_exceptions_need_the_unbound_builtin_name():
         assert native(source, "isinstance") == set(), source
 
 
+_GATE_OWNER_RE = re.compile(r"\b(?:" + "|".join(re.escape(s) for s in sorted(surface._GATE_SLOTS | {"getattr"})) + r")\b")
+
+
 def test_the_gate_tables_follow_the_cost_entrances_and_the_class_that_reads_them():
     from backend import spend_gate
 
@@ -846,7 +857,8 @@ def test_the_gate_tables_follow_the_cost_entrances_and_the_class_that_reads_them
     # `self.app` 에서 칸을 읽는 클래스는 문 없는 앱으로 지으면 문이 빠진다 - 주인 표에 있어야 한다
     owners, paths = set(), _backend_paths()
     for path in paths:
-        if "app" not in _real(path):
+        norm = nfkc(_real(path))
+        if "app" not in norm or "self" not in norm or "class" not in norm or not _GATE_OWNER_RE.search(norm):
             continue
         for cls in (node for node in ast.walk(_real_tree(path)) if isinstance(node, ast.ClassDef)):
             for node in ast.walk(cls):

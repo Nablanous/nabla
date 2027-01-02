@@ -171,7 +171,7 @@ export function RequestCard({ requests, current, active, agents, onOpenRun, onOp
       <RoutineRequests rows={only('routine')} error={setupRequests.error} active={active} />
       <AwayRoutineRequests rows={only('awayRoutine')} active={active} />
       <OpenCards rows={only('card')} error={openCards.error} active={active} onOpenChat={onOpenChat} />
-      <AwayChatCard row={current} />
+      <AwayChatCard row={current} active={active} />
       <BotChats rows={only('chat')} avatars={avatars} error={chats.error} onChanged={chats.reload} />
       <WakeCards alerts={only('wake')} error={wake.error} onChanged={wake.reload} />
       <AgentQuestions cards={only('question')} />

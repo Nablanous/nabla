@@ -38,6 +38,16 @@ describe('what the card says', () => {
     ])
   })
 
+  test('a report routine lists run and call limits between the time limit and report', () => {
+    const { facts } = fold({ ...MONDAY, chat: undefined, limits: { daily_runs: 3, max_calls: 12 } })
+    assert.deepEqual(facts.slice(-4), [
+      { title: 'Time limit', text: '1 hour' },
+      { title: 'Runs per day', text: '3' },
+      { title: 'Calls per run', text: '12' },
+      { title: 'Report', text: 'When the result changes' },
+    ])
+  })
+
   test('an agent turning it off is named separately from the owner, until it is on again', () => {
     const off = { by: 'basic:claudeAgent', reason: 'Runs would stop at the first command', at: '2026-12-29T09:00:00Z' }
     assert.deepEqual(fold({ ...MONDAY, turned_off: off }).turnedOff, { by: 'Claude', reason: off.reason })

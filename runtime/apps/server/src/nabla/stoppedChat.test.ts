@@ -4,6 +4,7 @@ import {
   MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   RunId,
   ScheduledTaskId,
@@ -15,7 +16,9 @@ import {
   followUpGuest,
   releasesOnItsOwn,
   retryUnreadSteer,
+  runsSinceStop,
   steerFollowUpQueuePosition,
+  stillStopped,
   stopRequestReason,
 } from "./stoppedChat.ts";
 
@@ -187,4 +190,277 @@ it("releases agent, routine and server holds on their own, keeping agent holds i
   assert.equal(releasesOnItsOwn(server, true), true);
   assert.equal(releasesOnItsOwn(person, false), false);
   assert.equal(releasesOnItsOwn(person, true), false);
+});
+
+const person = { createdBy: "user", creationSource: "web" } as const;
+const force = "Force stopped by user";
+it.each<
+  [
+    string,
+    {
+      reason: string;
+      askedAt: number;
+      run?: Partial<OrchestrationV2Run>;
+      joined?: Partial<Extract<OrchestrationV2TurnItem, { type: "user_message" }>>;
+    },
+    boolean,
+  ]
+>([
+  ["a message queued before Force stop", { reason: force, askedAt: 1 }, true],
+  ["a message written after Force stop", { reason: force, askedAt: 3 }, false],
+  [
+    "an earlier message the person let go after Force stop",
+    { reason: force, askedAt: 1, run: { queueHeld: false } },
+    false,
+  ],
+  [
+    "words of the person in the earlier message's turn",
+    { reason: force, askedAt: 1, joined: { ...person, inputIntent: "steer" } },
+    false,
+  ],
+  [
+    "a peer's message the person sent into that turn",
+    {
+      reason: force,
+      askedAt: 1,
+      joined: {
+        createdBy: "agent",
+        creationSource: "mcp",
+        inputIntent: "promoted_queued_to_steer",
+      },
+    },
+    false,
+  ],
+  [
+    "a Routine's words in that turn",
+    {
+      reason: force,
+      askedAt: 1,
+      joined: {
+        createdBy: "user",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("task:1"),
+        inputIntent: "steer",
+      },
+    },
+    true,
+  ],
+  [
+    "a Routine's words that waited for that turn to be ready",
+    {
+      reason: force,
+      askedAt: 1,
+      joined: {
+        createdBy: "user",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("task:1"),
+        inputIntent: "promoted_queued_to_steer",
+      },
+    },
+    true,
+  ],
+  [
+    "the earlier message's own prompt",
+    { reason: force, askedAt: 1, joined: { ...person, inputIntent: "queued_turn" } },
+    true,
+  ],
+  // Stop held it, so it ran because the person let it go.
+  ["a message queued before an ordinary Stop", { reason: "Stopped by user", askedAt: 1 }, false],
+])("the chat stays stopped past %s", (_, { reason, askedAt, run, joined }, expected) => {
+  const at = (ms: number) => DateTime.makeUnsafe(ms);
+  const ran = {
+    ...queued("words", 2, 1),
+    id: RunId.make("run:words"),
+    status: "completed",
+    requestedAt: at(askedAt),
+    startedAt: at(4),
+    completedAt: at(5),
+    ...run,
+  } as OrchestrationV2Run;
+  const history = {
+    thread: {
+      id: source.threadId,
+      lineage: { relationshipToParent: null },
+    } as OrchestrationV2ThreadProjection["thread"],
+    runs: [{ ...source, requestedAt: at(0), startedAt: at(0), completedAt: at(2) }, ran],
+    turnItems: [
+      { type: "run_interrupt_request", runId: source.id, message: reason, completedAt: at(2) },
+      ...(joined === undefined
+        ? []
+        : [{ type: "user_message", runId: ran.id, messageId: id("joined"), text: "", ...joined }]),
+    ] as ReadonlyArray<OrchestrationV2TurnItem>,
+  };
+  const messages = [{ ...agent("words"), ...person }];
+  assert.equal(stillStopped(runsSinceStop(history), messages), expected);
+});
+
+const peer = { createdBy: "agent", creationSource: "mcp" } as const;
+const nabla = { createdBy: "agent", creationSource: "server" } as const;
+const routine = {
+  createdBy: "user",
+  creationSource: "server",
+  scheduledTaskId: ScheduledTaskId.make("task:1"),
+} as const;
+const sentIn = { inputIntent: "promoted_queued_to_steer" } as const;
+const sentInByAgent = { ...sentIn, promotedByAgent: true } as const;
+/** The words' own place in the queue: one they left for the turn, or one a restart gave them. */
+const left = (requestedAt: number) =>
+  ({ requestedAt, status: "cancelled", startedAt: null }) as const;
+const backFrom = (run: string) =>
+  ({
+    requestedAt: 6,
+    status: "queued",
+    queueHeld: true,
+    restartUnreadOfRunId: RunId.make(run),
+  }) as const;
+it.each<
+  [
+    string,
+    {
+      reason?: string;
+      /** Who wrote the message that began the turn after the stop. */
+      began: typeof person | typeof nabla | typeof routine;
+      askedAt?: number;
+      joined: Partial<Extract<OrchestrationV2TurnItem, { type: "user_message" }>>;
+      row?: Partial<Omit<OrchestrationV2Run, "requestedAt">> & { requestedAt: number };
+    },
+    boolean,
+  ]
+>([
+  [
+    "a peer's message an agent sent into the turn",
+    { began: person, joined: { ...peer, ...sentInByAgent }, row: left(1) },
+    true,
+  ],
+  [
+    "a peer's message an agent sent into a Routine's turn after an ordinary Stop",
+    {
+      reason: "Stopped by user",
+      began: routine,
+      joined: { ...peer, ...sentInByAgent },
+      row: left(1),
+    },
+    true,
+  ],
+  [
+    "the person's earlier message that an agent sent in",
+    { began: person, joined: { ...person, ...sentInByAgent }, row: left(1) },
+    true,
+  ],
+  [
+    "the person's later message that an agent sent in",
+    { began: person, joined: { ...person, ...sentInByAgent }, row: left(3) },
+    false,
+  ],
+  [
+    "a peer's message that the person let go before an agent sent it in",
+    {
+      began: person,
+      joined: { ...peer, ...sentInByAgent },
+      row: { ...left(1), queueHeld: false },
+    },
+    false,
+  ],
+  [
+    "the person's words in a turn that Nabla went on with",
+    { began: nabla, askedAt: 4, joined: { ...person, inputIntent: "steer" } },
+    false,
+  ],
+  [
+    "the person's words in a Routine's turn after an ordinary Stop",
+    {
+      reason: "Stopped by user",
+      began: routine,
+      askedAt: 4,
+      joined: { ...person, inputIntent: "steer" },
+    },
+    false,
+  ],
+  [
+    "a Routine's words in a turn that Nabla went on with",
+    { began: nabla, askedAt: 4, joined: { ...routine, inputIntent: "steer" } },
+    true,
+  ],
+  [
+    "the person's words that a restart took out of the turn",
+    { began: person, joined: person, row: backFrom("run:words") },
+    false,
+  ],
+  [
+    "a peer's message the person sent in and a restart took out",
+    { began: person, joined: peer, row: backFrom("run:words") },
+    false,
+  ],
+  [
+    "a peer's message an agent sent in and a restart took out",
+    {
+      began: person,
+      joined: { ...peer, promotedByAgent: true },
+      row: { ...backFrom("run:words"), promotedByAgent: true },
+    },
+    true,
+  ],
+  [
+    "a Routine's words that a restart took out of the turn",
+    { began: person, joined: routine, row: backFrom("run:words") },
+    true,
+  ],
+  [
+    "words that a restart took out of the turn the person stopped",
+    { began: person, joined: person, row: backFrom("run:original") },
+    true,
+  ],
+])("the chat stays stopped past %s (who sent it)", (_, scene, expected) => {
+  const at = (ms: number) => DateTime.makeUnsafe(ms);
+  const ran = {
+    ...queued("words", 2, 1),
+    id: RunId.make("run:words"),
+    status: "completed",
+    requestedAt: at(scene.askedAt ?? 1),
+    startedAt: at(4),
+    completedAt: at(5),
+  } as OrchestrationV2Run;
+  const row =
+    scene.row === undefined
+      ? undefined
+      : ({
+          ...queued("joined", 3, 1),
+          id: RunId.make("run:joined"),
+          startedAt: null,
+          ...scene.row,
+          requestedAt: at(scene.row.requestedAt),
+        } as OrchestrationV2Run);
+  const waits = row?.status === "queued";
+  const history = {
+    thread: {
+      id: source.threadId,
+      lineage: { relationshipToParent: null },
+    } as OrchestrationV2ThreadProjection["thread"],
+    runs: [
+      { ...source, requestedAt: at(0), startedAt: at(0), completedAt: at(2) },
+      ran,
+      ...(row === undefined ? [] : [row]),
+    ],
+    turnItems: [
+      {
+        type: "run_interrupt_request",
+        runId: source.id,
+        message: scene.reason ?? force,
+        completedAt: at(2),
+      },
+      {
+        type: "user_message",
+        runId: waits ? row.id : ran.id,
+        messageId: id("joined"),
+        text: "",
+        ...(waits ? { inputIntent: "queued_turn" } : {}),
+        ...scene.joined,
+      },
+    ] as unknown as ReadonlyArray<OrchestrationV2TurnItem>,
+  };
+  const messages = [
+    { ...agent("words"), ...scene.began },
+    { ...agent("joined"), ...scene.joined },
+  ] as unknown as ReadonlyArray<OrchestrationV2ConversationMessage>;
+  assert.equal(stillStopped(runsSinceStop(history), messages), expected);
 });

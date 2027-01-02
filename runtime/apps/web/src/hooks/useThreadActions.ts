@@ -40,6 +40,7 @@ import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsStat
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
 import { announce } from "../lib/announce";
 import { readLocalApi } from "../localApi";
+import { deletedThreadNote } from "../nabla/threadDeleteWords";
 import {
   readDelegatedUnderParent,
   readEnvironmentServerConfigLoaded,
@@ -1002,13 +1003,9 @@ export function useThreadActions() {
     if (confirmThreadDelete && localApi) {
       const title = resolved?.thread.title ?? knownTitle ?? "this thread";
       const confirmationResult = await settlePromise(() =>
-        localApi.dialogs.confirm(
-          [
-            `Delete thread "${title}"?`,
-            "This permanently clears conversation history for this thread.",
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
+        localApi.dialogs.confirm([`Delete thread "${title}"?`, deletedThreadNote()].join("\n"), {
+          variant: "destructive",
+        }),
       );
       if (confirmationResult._tag === "Failure") {
         return confirmationResult;

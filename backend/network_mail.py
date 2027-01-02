@@ -100,7 +100,6 @@ NO_CONNECTION = "Connection not found. Create it in Nabla first (nabla connectio
 REQUEST_REUSED = "This request_id was already used for a different message. Use a new request_id"
 TO_HINT = "to is one address from list_team, such as chat:<id> or pa:<id>"
 # 이름으로 적은 받는 이(D741) - 보낸 연결이 닿는 연결 가운데에서만 찾는다. 못 찾거나 둘 이상이면 그 받는 이만 거절이다(다른 받는 이는 간다)
-UNKNOWN_NAME = "No one you can message goes by that name. Pick a recipient from list_team"
 AMBIGUOUS_NAME = "More than one recipient you can message goes by that name. Use its pa:<id> address from list_team"
 AMBIGUOUS_TITLE = "More than one recipient you can message goes by that name. Use its thread:<id> or pa:<id> address from the list of recipients"
 REPLY_HINT = "reply_to must be the id of a message you received"
@@ -151,7 +150,7 @@ ENGINE_INBOX_NOTE = (
 #: 이름 꼴(D741) - 글자 · 숫자로 시작하고 공백 · 점 · 밑줄 · 하이픈을 섞은 64자까지, 앞의 `@` 는 걷는다. 주소 꼴(`pa:` · `chat:`)과 예약어는 이름이 아니다
 _NAME = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 _NAME_GAPS = re.compile(r"[\s._-]+")
-#: 서비스마다 사람이 부르는 별명(D741) - 연결의 `service` 로 찾는다(dot 의 서비스는 `chatgpt`). 표시 이름 · 연결 id 도 이름으로 맞는다
+#: 제품 이름은 그 제품만 쓴다(D935). 같은 이름의 스레드와 로컬 Provider 에는 주소로 보낸다.
 SERVICE_ALIASES = assistants.ALIASES
 _B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -819,10 +818,31 @@ def has_reachable_peer(sender: dict[str, Any]) -> bool:
     return any(_can_reach(sender, c) for c in tasks.list_connections())
 
 
+def _product(key: str) -> Optional[str]:
+    stem, _, suffix = key.rpartition(" ")
+    return assistants.PRODUCTS.get(stem if suffix.isdecimal() else key)
+
+
 def _name_keys(conn: dict[str, Any]) -> set[str]:
-    keys = {name_key(conn.get("id")), name_key(display_name(conn)), name_key(conn.get("service"))}
-    keys.update(name_key(alias) for alias in SERVICE_ALIASES.get(str(conn.get("service") or ""), ()))
-    return {k for k in keys if k}
+    service = conn.get("service")
+    if conn.get("kind") == "personal" and conn.get("id") in assistants.IDS:
+        service = conn["id"]  # 고정 Dots 연결도 제품 id 로 부른다. 커넥터는 ChatGPT 다.
+    own = name_key(display_name(conn))
+    product = None
+    if conn.get("_scope") or conn.get("kind") == "personal":
+        product = _product(own) if service in (None, "", "other") else service  # 제품을 모르는 비서는 제가 댄 이름으로 부른다.
+    keys = {own}
+    if not conn.get("_bot"):
+        keys.update((name_key(conn.get("id")), name_key(service)))
+        keys.update(name_key(alias) for alias in SERVICE_ALIASES.get(service, ()))
+    return {k for k in keys if k and (_product(k) is None or _product(k) == product)}
+
+
+def _missing_name(rows: Iterable[dict[str, Any]]) -> Refusal:
+    names = list(dict.fromkeys(display_name(c) for c in rows))
+    available = ", ".join(names[:16]) + (", ..." if len(names) > 16 else "")
+    return Refusal("unknown_recipient", f"No match for that name among available assistants ({available})" if names else
+                   "No assistants are available to message")
 
 
 def by_name(sender: dict[str, Any], key: str, memo: Optional[dict[str, Any]] = None) -> str | Refusal:
@@ -830,13 +850,13 @@ def by_name(sender: dict[str, Any], key: str, memo: Optional[dict[str, Any]] = N
     없으면 `unknown_recipient`, 둘 이상이면 `ambiguous` 거절이다. `memo` 는 한 번의 보내기 안에서 닿는 연결과 이름표를 한 번만 읽게 한다."""
     table = memo.get("names") if memo is not None else None
     if table is None:
-        table = [(c["id"], _name_keys(c)) for c in _reachable(sender)]
+        table = [(c, _name_keys(c)) for c in _reachable(sender)]
         if memo is not None:
             memo["names"] = table
-    hits = [cid for cid, keys in table if key in keys]
+    hits = [c["id"] for c, keys in table if key in keys]
     if len(hits) == 1:
         return hits[0]
-    return Refusal("ambiguous", AMBIGUOUS_NAME) if hits else Refusal("unknown_recipient", UNKNOWN_NAME)
+    return Refusal("ambiguous", AMBIGUOUS_NAME) if hits else _missing_name(c for c, _ in table)
 
 
 def resolve(sender: dict[str, Any], to: Any, memo: Optional[dict[str, Any]] = None) -> Target | Refusal:
@@ -2039,17 +2059,17 @@ def _engine_resolve_name(
 ) -> tuple[str, str] | Refusal:
     hits: list[tuple[str, str]] = []
     for conn in owner_conns:
-        if key in ({name_key(conn["name"])} if conn.get("_bot") else _name_keys(conn)):
+        if key in _name_keys(conn):
             hits.append(("pa", conn["id"]))
     for tid, meta in known_threads.items():
-        if tid == thread_id:
+        if tid == thread_id or _product(key):
             continue
         tkeys = {name_key(tid), name_key(meta.get("title"))}
         if key in {k for k in tkeys if k}:
             hits.append(("thread", tid))
     if len(hits) == 1:
         return hits[0]
-    return Refusal("ambiguous", AMBIGUOUS_TITLE) if hits else Refusal("unknown_recipient", UNKNOWN_NAME)
+    return Refusal("ambiguous", AMBIGUOUS_TITLE) if hits else _missing_name(owner_conns)
 
 
 def _engine_resolve(

@@ -4,17 +4,14 @@ import { newsLine, senderName } from '../../lib/inboxNews.js'
 import { fmtRowTime } from '../../lib/format.js'
 import { fullWhen } from '../../lib/fullWhen.js'
 import AppLogo from '../../features/marketplace/AppLogo.jsx'
-import AgentAvatar, { OtherPictures } from '../AgentAvatar.jsx'
 import { AssistantPicture } from '../../features/agent-hub/PersonalLogo.jsx'
 import BotFace from '../BotFace.jsx'
-import TeamIcon from '../cards/TeamIcon.jsx'
 import { IconClipboardCheck, IconGauge, IconGitBranch, IconHistory } from '../icons.jsx'
 import ListRow, { moveListFocus } from '../layout/ListRow.jsx'
 import { WhoFace } from './HandoffTakeoverCards.jsx'
-import SenderFace, { ReportFace } from './SenderFace.jsx'
+import SenderFace, { AwayFace, ReportFace } from './SenderFace.jsx'
 
 const FACE = 24
-const EMPTY_PICTURES = new Map()
 const ICONS = { cost: IconGauge, guard: IconGitBranch, check: IconClipboardCheck, budgets: IconGauge, changes: IconHistory }
 
 function IconFace({ name }) {
@@ -23,13 +20,18 @@ function IconFace({ name }) {
 }
 
 /** `face` 는 lib/needsYou.js 의 줄이 준다 - 로스터의 에이전트 · 팀이면 `{agent_id}` · `{team_id}` 고, 모르면 중립 얼굴이다 */
-function NeedFace({ face = {} }) {
+function NeedFace({ face = {}, active = true }) {
   const { Face, icon, app, chat, who, name, remote } = face
   if (remote) {
     return (
-      <OtherPictures.Provider value={EMPTY_PICTURES}>
-        {face.team_id ? <TeamIcon members={[]} size={FACE} /> : <AgentAvatar agentRef={face.agent_id || null} size={FACE} />}
-      </OtherPictures.Provider>
+      <AwayFace
+        deviceId={face.deviceId}
+        teamId={face.team_id || null}
+        teamName={face.team_name || ''}
+        agentId={face.agent_id || null}
+        size={FACE}
+        active={active}
+      />
     )
   }
   if (Face) return <Face size={FACE} />
@@ -56,7 +58,7 @@ function Group({ label, count = null, children }) {
 const restOf = ({ read, total }) => (total <= read ? '' : read ? `Showing the latest ${read} of ${total} team runs` : `Refresh to load ${total === 1 ? 'the team run' : 'the team runs'}`)
 
 /** `current` 는 고른 요청이나 `quiet` 줄의 열쇠, `sender` 는 연 소식을 보낸 이다 - 둘 가운데 하나만 있다 */
-export default function InboxList({ requests, news, agents, current, sender, onRequest, onNews, className = '' }) {
+export default function InboxList({ requests, news, agents, current, sender, onRequest, onNews, active = true, className = '' }) {
   const waiting = requests.rows.filter((row) => row.open)
   const rest = restOf(requests.runs)
   const awayNotes = requests.awayNotes || []
@@ -66,7 +68,7 @@ export default function InboxList({ requests, news, agents, current, sender, onR
       {(waiting.length > 0 || rest || awayNotes.length > 0) && (
         <Group label="Needs you" count={waiting.length}>
           {waiting.map((row) => (
-            <ListRow key={row.key} testId="need-row" data-key={row.key} data-kind={row.kind} face={<NeedFace face={row.face} />} title={row.title} meta={row.who} titleAttr={row.title}
+            <ListRow key={row.key} testId="need-row" data-key={row.key} data-kind={row.kind} face={<NeedFace face={row.face} active={active} />} title={row.title} meta={row.who} titleAttr={row.title}
               trail={<span className="font-medium text-ink">{row.act}</span>} current={row.key === current} onClick={() => onRequest(row.key)} />
           ))}
           {rest && <p className="px-2.5 py-1 text-xs text-dim" data-testid="run-requests-truncated">{rest}</p>}

@@ -5,6 +5,7 @@ import { api } from '../api.js'
 import { createAgentStatusClient } from './agentStatusStore.js'
 import { refreshRegistry } from './liveData.js'
 import { onForgetLastSeen } from './lastSeen.js'
+import { intervalWhileVisible } from './visiblePoll.js'
 
 const CHECKING_MS = 2_000
 
@@ -127,8 +128,8 @@ export function useAgentStatuses(ids, enabled = true, pollMs = 0, pollIds = null
     const focus = () => read(list, true, false, true)
     if (refreshOnFocus) window.addEventListener('focus', focus)
     const only = pollKey ? pollKey.split('\u0000').filter((id) => list.includes(id)) : list
-    const timer = pollMs && only.length ? setInterval(() => read(only, true, freshPoll && !!pollKey), pollMs) : null
-    return () => { alive = false; clearInterval(timer); again.forEach(clearTimeout); window.removeEventListener('focus', focus) }
+    const stopPoll = pollMs && only.length ? intervalWhileVisible(() => read(only, true, freshPoll && !!pollKey), pollMs) : null
+    return () => { alive = false; stopPoll?.(); again.forEach(clearTimeout); window.removeEventListener('focus', focus) }
   }, [key, enabled, tick, pollMs, pollKey, freshPoll, refreshOnFocus, cachedOnly, retainLoginResults])
   // 프로브·키 저장 뒤에 다시 읽게 하는 손잡이. `fresh` 는 서버의 공식 로그인 확인 캐시까지 다시 잰다(Rescan, D198 — 서버가 10초 바닥을 지킨다)
   const refresh = (id, { fresh = false } = {}) => {

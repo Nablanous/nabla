@@ -28,6 +28,22 @@ pytestmark = pytest.mark.no_api_auth
 
 ASKS = "confirmation_required"
 DONT_ASK = {"permission_tier": "full_access"}
+PERSONAL_THREADS_OFF = (
+    "Coding threads are turned off for this connection. "
+    "Ask the owner to open this assistant in Nabla (Agent Hub › Access) and choose Full access or Ask first"
+)
+PERSONAL_AGENT = (
+    "This agent is not allowed for this connection. Pick one from thread_agents, or "
+    "ask the owner to open this assistant in Nabla (Agent Hub › Access) and choose Full access or Ask first"
+)
+PERSONAL_PLAN_ONLY = (
+    "This connection allows plan permission only. "
+    "Ask the owner to open this assistant in Nabla (Agent Hub › Access) and choose Full access or Ask first"
+)
+PERSONAL_AGENT_UNUSABLE = (
+    "You can read this thread, but its agent is not allowed or cannot run now. "
+    "Ask the owner to open this assistant in Nabla (Agent Hub › Access) and choose Full access or Ask first"
+)
 
 
 class Bot:
@@ -357,8 +373,8 @@ def test_a_failure_outside_the_allowed_folders_stays_private(world):
 
 
 @pytest.mark.parametrize("body, status, says", [
-    ({"agent_id": "agy"}, 403, assistant_threads.AGENT_NOT_ALLOWED),
-    ({"agent_id": "nobody"}, 403, assistant_threads.AGENT_NOT_ALLOWED),
+    ({"agent_id": "agy"}, 403, PERSONAL_AGENT),
+    ({"agent_id": "nobody"}, 403, PERSONAL_AGENT),
     ({"permission": "full"}, 400, chat_operate.PERMISSION_HINT),
     ({"workspace": "elsewhere"}, 403, None),
     ({"workspace": "work/../private"}, 400, None),
@@ -381,7 +397,7 @@ def test_a_request_outside_the_limits_is_refused_before_any_question(world, body
 
 def test_a_connection_with_plan_only_access_cannot_ask_for_edits(world):
     bot = world.connect(max_permission="plan")
-    assert bot.start(permission="edits", expect=403) == chat_operate.PERMISSION_HINT
+    assert bot.start(permission="edits", expect=403) == PERSONAL_PLAN_ONLY
     opened = bot.yes(bot.start, workspace="work/repo")
     made = world.fake.threads[opened["thread_id"]]
     assert (made["interactionMode"], made["workspaceStrategy"]) == ("plan", "root")
@@ -477,12 +493,12 @@ def test_a_thread_of_an_agent_that_is_not_allowed_is_read_but_never_messaged(wor
     thread = world.thread("Runs on Claude")
     for bot in (world.connect(agents=("codex",)), world.connect("dots", name="Dots", agents=("codex",), **DONT_ASK)):
         assert bot.read(thread)["title"] == "Runs on Claude"
-        assert bot.send(thread, "Go on", expect=403) == assistant_threads.AGENT_NOT_USABLE
+        assert bot.send(thread, "Go on", expect=403) == PERSONAL_AGENT_UNUSABLE
 
     bot = world.connect("muse", name="Muse")
     bot.yes(bot.send, thread, "One")
     allow(bot, agents=["codex"])                                                            # 답을 받은 뒤에 주인이 그 에이전트를 거뒀다
-    assert bot.send(thread, "Two", expect=403) == assistant_threads.AGENT_NOT_USABLE
+    assert bot.send(thread, "Two", expect=403) == PERSONAL_AGENT_UNUSABLE
     allow(bot, agents=["claude", "codex"])
     check = SignInCheck(monkeypatch, lasts=9)                                               # 앱이 막 떠 아직 모른다 - 거절이 아니라 잠시 뒤에 다시다
     assert bot.send(thread, "Two", expect=503) == assistant_threads.SIGN_IN_PENDING
@@ -529,7 +545,7 @@ def test_a_new_worktree_is_never_swapped_for_the_owners_folder(world, monkeypatc
 
 @pytest.mark.parametrize("change, says", [
     ("access", assistant_threads.CHANGED), ("model", assistant_threads.CHANGED), ("effort", assistant_threads.CHANGED), ("limit", assistant_threads.CHANGED),
-    ("agent", assistant_threads.AGENT_NOT_USABLE)])
+    ("agent", PERSONAL_AGENT_UNUSABLE)])
 def test_a_message_that_waited_for_chat_is_not_sent_over_what_the_owner_changed_meanwhile(world, change, says):
     bot, thread = world.connect(), world.thread()
     world.fake.failing = Refused(503, "engine_starting", "Chat is starting.")
@@ -964,7 +980,7 @@ def test_the_tools_are_closed_until_the_owner_turns_them_on(world):
     assert refused.status_code == 403
     with pytest.raises(tasks.Forbidden) as off:                                            # 열쇠의 문을 지나도 처리기가 다시 잰다
         assistant_threads.connection(bot.id)
-    assert str(off.value) == assistant_threads.NOT_ENABLED
+    assert str(off.value) == PERSONAL_THREADS_OFF
     token = {"Authorization": "Bearer " + os.environ["NABLA_API_TOKEN"]}
     turned = world.client.put(f"/api/connections/{bot.id}", headers=token, json={**tasks.get_connection(bot.id), "can": {"threads": True}})
     assert turned.status_code == 403 and turned.json()["detail"] == tasks.THREADS_SESSION_ONLY
@@ -1055,7 +1071,7 @@ def test_only_a_local_owner_can_give_existing_assistants_access_once(world, monk
     world.connect("regular", kind="local")
     pending = world.client.get(ACCESS, headers=world.owner).json()["pending"]
     assert set(pending) == {"local:" + bot.id, "local:" + other.id}
-    assert bot.start(permission="edits", expect=403) == chat_operate.PERMISSION_HINT
+    assert bot.start(permission="edits", expect=403) == PERSONAL_PLAN_ONLY
     choice = {"pending": pending, "access": "full"}
     for headers in ({}, {connection_keys.HEADER: bot.key}, {"Authorization": "Bearer " + os.environ["NABLA_API_TOKEN"]}):
         assert world.client.put(ACCESS, headers=headers, json=choice).status_code in (401, 403)
@@ -1180,3 +1196,51 @@ def test_expired_and_unrecognized_assistant_access_never_starts_unasked(world):
     assert pa_confirmation.assistant_access(legacy) is None
     doc = tasks.put_connection("legacy", {**legacy, "assistant_access": "full"})
     assert "assistant_access" not in doc
+
+
+def test_refusals_point_assistants_to_agent_hub_and_local_apps_to_settings(world):
+    """개인 비서에게는 Agent Hub › Access 를, 이 PC 의 보통 앱에게는 Settings › Agent access 와 스위치 이름을 안내한다."""
+    world.connect("assistant-off", kind="personal", on=False)
+    world.connect("local-off", kind="local", on=False)
+    with pytest.raises(tasks.Forbidden) as off_pa:
+        assistant_threads.connection("assistant-off")
+    with pytest.raises(tasks.Forbidden) as off_local:
+        assistant_threads.connection("local-off")
+    assert "Agent Hub › Access" in str(off_pa.value) and "Full access or Ask first" in str(off_pa.value)
+    assert "Settings › Agent access" not in str(off_pa.value)
+    assert "Coding threads" in str(off_local.value) and "Settings › Agent access" in str(off_local.value)
+    assert "Agent Hub" not in str(off_local.value)
+
+    pa = world.connect("assistant", kind="personal", max_permission="plan", agents=("codex",))
+    app = world.connect("local-app", kind="local", max_permission="plan", agents=("codex",))
+    thread = world.thread("Runs on Claude")
+    pa_messages = [
+        str(off_pa.value),
+        pa.start(agent_id="claude", expect=403),
+        pa.start(agent_id="codex", permission="edits", expect=403),
+        pa.start(agent_id="codex", workspace="elsewhere", expect=403),
+        pa.send(thread, "Go on", expect=403),
+    ]
+    local_messages = [
+        str(off_local.value),
+        app.start(agent_id="claude", expect=403),
+        app.start(agent_id="codex", permission="edits", expect=403),
+        app.start(agent_id="codex", workspace="elsewhere", expect=403),
+        app.send(thread, "Go on", expect=403),
+    ]
+    for msg in pa_messages:
+        assert "Agent Hub › Access" in msg and "Full access or Ask first" in msg and "Settings › Agent access" not in msg
+        assert len(msg) <= 220 and "\u2013" not in msg
+    for msg in local_messages:
+        assert "Settings › Agent access" in msg and "Agent Hub" not in msg
+        assert len(msg) <= 220 and "\u2013" not in msg
+
+    chosen = world.connect("chosen", kind="personal", agents=("codex",))
+    tasks.set_assistant_access(chosen.id, "full")
+    for msg in (chosen.start(agent_id="nobody", expect=403), chosen.start(agent_id="codex", workspace="elsewhere", expect=403)):
+        assert msg.endswith("sk the owner to turn it on or add it in Nabla") and "Access" not in msg        # 이미 고른 것을 다시 고르라고 하지 않는다
+
+    reserved = pa.start(agent_id="del", expect=403)
+    assert "design assistants cannot be used" in reserved and "Agent Hub" not in reserved and "Settings › Agent access" not in reserved
+    full_refused = pa.start(agent_id="codex", permission="full", expect=400)
+    assert "full is never available" in full_refused and "Agent Hub" not in full_refused and "Settings › Agent access" not in full_refused

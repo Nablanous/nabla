@@ -94,12 +94,12 @@ function Group({ items, assistant }) {
 
 export default function ThreadWork({ threadId, inline }) {
   const { items, assistants, error } = useAssistantWork(false)
-  const groups = workGroups(items, threadId)
+  const groups = workGroups(inline ? items.filter(needsPaste) : items, threadId)
   if (!groups.length) return null
   return (
-    <section aria-label="Assistants" data-testid="thread-assistants"
-      className={inline ? 'mx-auto w-full max-w-3xl max-h-[38dvh] overflow-y-auto px-3 pb-2' : 'min-w-0 px-3 py-2'}>
-      <h3 className="text-xs font-medium text-mut">Assistants</h3>
+    <section aria-label={inline ? 'Assistants' : undefined} data-testid="thread-assistants"
+      className={inline ? 'mx-auto w-full max-w-3xl max-h-[38dvh] overflow-y-auto px-3 pb-2' : 'min-w-0 px-1'}>
+      {inline && <h3 className="text-xs font-medium text-mut">Assistants</h3>}
       {groups.map((rows) => <Group key={rows[0].id} items={rows} assistant={assistants.find((a) => a.address === rows[0].assistant)} />)}
       {error && <ErrorState short title="Couldn’t refresh assistants" detail={error} onRetry={refreshAssistantWork} />}
     </section>

@@ -49,6 +49,15 @@ _LOCK = threading.Lock()
 _JOBS: dict[str, _Job] = {}
 #: 받는 스레드 → (이어서 실패한 수, 다시 보낼 `time.monotonic` 시각, 까닭의 낱말)
 _RETRY: dict[str, tuple[int, float, str]] = {}
+_WAKES: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+
+
+def _notify_retry() -> None:
+    with _LOCK:
+        targets = list(_WAKES)
+    for loop, event in targets:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(event.set)
 
 
 def deliver(thread_ids: list[str], *, until: float) -> None:
@@ -98,7 +107,9 @@ def _work(thread_id: str, job: _Job) -> None:
                     fails = _RETRY.get(thread_id, (0, 0.0, ""))[0] + 1
                     _RETRY[thread_id] = (fails, time.monotonic() + min(RETRY_FIRST * 2 ** (fails - 1), RETRY_MAX), why)
                 del _JOBS[thread_id]
-                return
+            if why is not None:
+                _notify_retry()
+            return
     finally:
         job.done.set()
 
@@ -183,10 +194,29 @@ class DeliveryService:
                 await task
 
     async def _loop(self) -> None:
+        event = asyncio.Event()
+        key = (asyncio.get_running_loop(), event)
+        with _LOCK:
+            _WAKES.add(key)
         try:
-            await asyncio.to_thread(resume)
-        except Exception as exc:  # noqa: BLE001 - 훑기 실패가 다시 보내기를 멈추지 않는다
-            _log.warning("Nabla network: could not look for undelivered messages (%s)", type(exc).__name__)
-        while True:
-            await asyncio.sleep(TICK)
-            retry_due()
+            try:
+                await asyncio.to_thread(resume)
+            except Exception as exc:  # noqa: BLE001 - 훑기 실패가 다시 보내기를 멈추지 않는다
+                _log.warning("Nabla network: could not look for undelivered messages (%s)", type(exc).__name__)
+            while True:
+                event.clear()
+                with _LOCK:
+                    due = [at for tid, (_, at, _) in _RETRY.items() if tid not in _JOBS]
+                delay = None if not due else max(0.0, min(due) - time.monotonic())
+                if delay is None:
+                    await event.wait()
+                elif delay > 0:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(event.wait(), timeout=delay)
+                else:
+                    await asyncio.sleep(0)
+                if not retry_due() and delay == 0.0:
+                    await asyncio.sleep(TICK)
+        finally:
+            with _LOCK:
+                _WAKES.discard(key)

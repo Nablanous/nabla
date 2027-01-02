@@ -5,6 +5,10 @@ import { serviceName } from './inboxCopy.js'
 export const needsPaste = (item) => item.state === 'waiting' && item.needs_paste === true && Boolean(item.paste_text)
 export const canWithdraw = (item) => item.state === 'waiting' || item.state === 'read'
 
+export function openAssistantThreads(items) {
+  return [...new Set(items.filter(canWithdraw).map((item) => item.thread_id))]
+}
+
 export function workGroups(items, threadId) {
   const groups = new Map()
   for (const item of items) {

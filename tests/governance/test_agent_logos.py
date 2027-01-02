@@ -27,7 +27,9 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from urllib.parse import urlparse
 
 import pytest
@@ -112,21 +114,26 @@ def _sha256(rel: str) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_LIN = tuple(c / 255 / 12.92 if c / 255 <= 0.03928 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in range(256))
+
+
 def _luminance(hex6: str) -> float:
-    def lin(c: float) -> float:
-        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
-    r, g, b = (int(hex6[i:i + 2], 16) / 255 for i in (1, 3, 5))
-    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    return 0.2126 * _LIN[int(hex6[1:3], 16)] + 0.7152 * _LIN[int(hex6[3:5], 16)] + 0.0722 * _LIN[int(hex6[5:7], 16)]
 
 
 def _contrast(a: str, b: str) -> float:
-    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
-    return (hi + 0.05) / (lo + 0.05)
+    la, lb = _luminance(a), _luminance(b)
+    return (la + 0.05) / (lb + 0.05) if la >= lb else (lb + 0.05) / (la + 0.05)
 
 
+@functools.cache
+def _css_text() -> str: return CSS.read_text(encoding="utf-8")
+
+
+@functools.cache
 def _theme_colour(name: str) -> tuple[str, str]:
     """색 토큰 `--color-<name>` 의 두 판 값 — 밝은 판은 `@theme`, 어두운 판은 `:root[data-theme="dark"]`."""
-    css = CSS.read_text(encoding="utf-8")
+    css = _css_text()
     token = re.compile(rf"--color-{name}\s*:\s*(#[0-9a-fA-F]{{6}})")
     light = token.search(css, css.index("@theme {"))
     dark = token.search(css, css.index(':root[data-theme="dark"] {'))
@@ -154,9 +161,11 @@ SURFACES = ("bg", "panel", "panel2", "sidebar", "sidebar-hover", "sidebar-sel", 
 THEMES = ("light", "dark")
 
 
-def _pages(theme: str) -> dict[str, str]:
+@functools.cache
+def _pages(theme: str) -> MappingProxyType[str, str]:
     """그 판의 면마다 색 - {토큰 이름: #rrggbb}"""
-    return {name: _theme_colour(name)[THEMES.index(theme)] for name in SURFACES}
+    idx = THEMES.index(theme)
+    return MappingProxyType({name: _theme_colour(name)[idx] for name in SURFACES})
 
 
 def _inverted(hex6: str) -> str:
@@ -165,7 +174,8 @@ def _inverted(hex6: str) -> str:
     return _hex((-0.574 * r + 1.430 * g + 0.144 * b, 0.426 * r + 0.430 * g + 0.144 * b, 0.426 * r + 1.430 * g - 0.856 * b))
 
 
-def _declared_colours(rel: str) -> set[str]:
+@functools.cache
+def _declared_colours(rel: str) -> frozenset[str]:
     """그 SVG 가 실제로 칠하는 색 - 적어 둔 hex(3자리는 6자리로 편다)와 `black` · `white`. 칠을 적지 않은 그림 요소는 SVG 의 기본값인 검정이다. 대문자 #RRGGBB 의 집합."""
     assert rel.endswith(".svg"), rel
     text = (LOGOS / rel).read_text(encoding="utf-8")
@@ -177,7 +187,7 @@ def _declared_colours(rel: str) -> set[str]:
     if "fill" not in root.attrib and any(el.tag.endswith("}path") and "fill" not in el.attrib and "fill" not in el.attrib.get("style", "") for el in root.iter()
                                          if isinstance(el.tag, str)) and not re.search(r"<g\b[^>]*\bfill=", text):
         found.add("#000000")
-    return found
+    return frozenset(found)
 
 
 def _png_rows(data: bytes) -> list[list[tuple[int, int, int, int]]]:
@@ -229,14 +239,35 @@ def _png_rows(data: bytes) -> list[list[tuple[int, int, int, int]]]:
 
 
 @functools.cache
-def _png_opaque(rel: str) -> Counter:
+def _png_rows_for(rel: str) -> tuple[tuple[tuple[int, int, int, int], ...], ...]:
+    """로고 PNG 한 장을 워커당 한 번만 풀어 바꿀 수 없는 행 튜플로 공유한다."""
+    return tuple(tuple(row) for row in _png_rows((LOGOS / rel).read_bytes()))
+
+
+class _ColourCounts(Mapping[str, int]):
+    __slots__ = ("_d", "_n")
+
+    def __init__(self, counts: Counter[str]):
+        self._d, self._n = MappingProxyType(dict(counts)), counts.total()
+
+    def __getitem__(self, k: str) -> int: return self._d[k]
+    def __iter__(self): return iter(self._d)
+    def __len__(self) -> int: return len(self._d)
+    def total(self) -> int: return self._n
+
+
+@functools.cache
+def _png_opaque(rel: str) -> _ColourCounts:
     """그 PNG 의 불투명(알파 160 이상) 픽셀의 색마다 개수 — {#RRGGBB: 픽셀 수}"""
-    return Counter("#%02X%02X%02X" % px[:3] for row in _png_rows((LOGOS / rel).read_bytes()) for px in row if px[3] >= 160)
+    return _ColourCounts(Counter("#%02X%02X%02X" % px[:3] for row in _png_rows_for(rel) for px in row if px[3] >= 160))
 
 
 def _clear_sides(path: Path) -> list[str]:
     """정사각 PNG 의 네 변 가운데 비치는 데가 있는 변 - 모서리는 둥글어도 되므로 변마다 한가운데의 절반만 본다"""
-    rows = _png_rows(path.read_bytes())
+    try:
+        rows = _png_rows_for(path.relative_to(LOGOS).as_posix())
+    except ValueError:
+        rows = _png_rows(path.read_bytes())
     side = len(rows)
     assert side == len(rows[0]), f"{path.name}: 앱 아이콘은 정사각이다"
     middle = range(side // 4, side - side // 4)
@@ -262,7 +293,7 @@ def _own_ground(entry: dict) -> str | None:
         return "tile"
     for rel in (entry.get("files") or {}).values():
         if rel.endswith(".png"):
-            rows = _png_rows((LOGOS / rel).read_bytes())
+            rows = _png_rows_for(rel)
             rim = [*rows[0], *rows[-1], *(row[0] for row in rows), *(row[-1] for row in rows)]
             if sum(px[3] >= 160 for px in rim) > len(rim) / 4:
                 return f"{rel}: 둘레가 칠해져 있다"
@@ -451,10 +482,17 @@ BARE = sorted({key for space in ("harness", "provider", "model", "service") for 
 VISIBLE = 2.5
 
 
+@functools.cache
+def _page_lums(theme: str, surfaces: tuple[str, ...] = SURFACES) -> tuple[tuple[float, str], ...]:
+    pages = _pages(theme)
+    return tuple((_luminance(pages[name]), name) for name in surfaces)
+
+
 def _worst(colour: str, theme: str, surfaces: tuple[str, ...] = SURFACES) -> tuple[float, str]:
     """그 색이 그 판에서 가장 흐려지는 면 - (대비, 면의 이름)"""
-    pages = _pages(theme)
-    return min((_contrast(colour, pages[name]), name) for name in surfaces)
+    lc = _luminance(colour)
+    return min((((lc + 0.05) / (lp + 0.05) if lc >= lp else (lp + 0.05) / (lc + 0.05)), name)
+               for lp, name in _page_lums(theme, surfaces))
 
 
 BARE_TINTED = [key for key in BARE if M["logos"][key]["tone"] == "tint"]
@@ -666,7 +704,7 @@ def test_an_app_picture_with_its_own_colours_shows_on_the_plain_ground(app: str)
     if e.get("tile"):
         for theme in THEMES:
             seen = _inverted if e.get("flip") == theme else str
-            assert max(_worst(seen(c), theme)[0] for c in colours) >= VISIBLE, f"{app}: {theme} 판에서 보이는 색이 없다"
+            assert colours and any(_worst(seen(c), theme)[0] >= VISIBLE for c in colours), f"{app}: {theme} 판에서 보이는 색이 없다"
         return
     head, page = _theme_colour("head")[0], _theme_colour("bg")[0]
     plain = _hex(h * 0.06 + p * 0.94 for h, p in zip(_rgb(head), _rgb(page)))
@@ -740,7 +778,7 @@ def _svg_box(rel: str) -> tuple[float, float, float]:
 
 def _png_box(rel: str) -> tuple[float, float, float]:
     """정사각 PNG 의 (눈에 보이는 부분의 너비, 높이, 한 변) - 거의 투명한 가장자리(알파 40 아래)는 세지 않는다"""
-    rows = _png_rows((LOGOS / rel).read_bytes())
+    rows = _png_rows_for(rel)
     assert len(rows) == len(rows[0]), f"{rel}: 캐릭터의 그림은 정사각이다"
     ys = [y for y, row in enumerate(rows) if any(px[3] >= 40 for px in row)]
     xs = [x for x in range(len(rows)) if any(row[x][3] >= 40 for row in rows)]
@@ -771,10 +809,15 @@ def test_the_build_keeps_every_field_the_screen_reads():
     assert set(re.findall(r"\be\.([A-Za-z]+)", build)) == SCREEN_FIELDS, "lib/agentLogos.js 의 build 가 읽는 칸이 SCREEN_FIELDS 와 다르다"
 
 
+def _freeze(obj):
+    return MappingProxyType({k: _freeze(v) for k, v in obj.items()}) if isinstance(obj, dict) else tuple(_freeze(x) for x in obj) if isinstance(obj, list) else obj
+
+
 # ── 6. 지도 ────────────────────────────────────────────────────────────
-def _catalog_rows() -> list[dict]:
+@functools.cache
+def _catalog_rows() -> tuple[Mapping, ...]:
     doc = json.loads(CATALOG.read_text(encoding="utf-8"))
-    return [r for r in doc["harnesses"] if isinstance(r, dict) and r.get("id")]
+    return tuple(_freeze(r) for r in doc["harnesses"] if isinstance(r, dict) and r.get("id"))
 
 
 def _names_of(row: dict) -> list[str]:
@@ -812,11 +855,12 @@ def test_model_providers_and_endpoint_vendors_have_a_logo():
 
 
 # 로스터 편 → 카탈로그 행 조인(백엔드 `harness_row_for` 와 같은 규칙) — 정적 거울이고 아래 시험이 실제와 같은 답을 내는지 잰다
-def _models() -> list[dict]:
+@functools.cache
+def _models() -> tuple[Mapping, ...]:
     if not MODELS.is_file():
-        return []
+        return ()
     doc = json.loads(MODELS.read_text(encoding="utf-8"))
-    return [m for m in (doc.get("models", []) if isinstance(doc, dict) else doc) if isinstance(m, dict)]
+    return tuple(_freeze(m) for m in (doc.get("models", []) if isinstance(doc, dict) else doc) if isinstance(m, dict))
 
 
 def _command_of(doc: dict, models: list[dict]) -> str:

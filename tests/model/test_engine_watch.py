@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import engine_threads
+from backend import engine_threads, engine_watch
 from backend.engine_watch import EngineWatch
 
 from _engine_fake import QUESTION, engine_world, write_record
@@ -439,3 +439,51 @@ def test_a_question_that_cannot_be_picked_as_it_is_waits_for_chat(world, questio
     watch.poll_once()
     [row] = watch.pending()
     assert (row["answer"], row["questions"]) == ("questions", [])
+
+
+def test_loop_idles_when_empty_wakes_on_nudge_and_never_polls_faster_than_interval(world, monkeypatch):
+    real_sleep = asyncio.sleep
+    async def run():
+        clock = Clock(); watch = EngineWatch(clock=clock, interval=2.0, idle=60.0)
+        orig, polls, end = watch.poll_once, [], clock.now + 60.0
+        async def idle_sleep(s): clock.now += float(s); await real_sleep(0)
+        async def idle_wait(aw, timeout=None):
+            if asyncio.iscoroutine(aw): aw.close()
+            step = float(timeout or 0.0)
+            if clock.now + step >= end: watch._stopping = True; clock.now = end
+            else: clock.now += step
+            raise asyncio.TimeoutError()
+        with monkeypatch.context() as mp:
+            mp.setattr(engine_watch.asyncio, "sleep", idle_sleep)
+            mp.setattr(engine_watch.asyncio, "wait_for", idle_wait)
+            mp.setattr(watch, "poll_once", lambda: polls.append(clock.now) or orig())
+            watch._wake = (asyncio.get_running_loop(), asyncio.Event()); await watch._loop()
+        assert len(polls) == 1
+        fclock, hits = Clock(), []
+        flood = EngineWatch(clock=fclock, interval=2.0, idle=60.0)
+        async def flood_sleep(s):
+            fclock.now += float(s)
+            for k in range(5): flood.nudge(f"t-{k}")
+            await real_sleep(0)
+        def flood_poll():
+            hits.append(fclock.now)
+            for k in range(5): flood.nudge(f"t-{k}")
+            if len(hits) >= 6: flood._stopping = True
+            return {"polled": 0, "changed": [], "missing": []}
+        with monkeypatch.context() as mp:
+            mp.setattr(engine_watch.asyncio, "sleep", flood_sleep)
+            mp.setattr(flood, "poll_once", flood_poll)
+            flood._wake = (asyncio.get_running_loop(), asyncio.Event()); await flood._loop()
+        assert len(hits) == 6 and all(b - a >= 2.0 for a, b in zip(hits, hits[1:])), hits
+        async def wait_pred(pred):
+            for _ in range(50):
+                if pred(): return
+                await real_sleep(0.01)
+        live, woke = EngineWatch(interval=0.01, idle=60.0), []
+        monkeypatch.setattr(live, "poll_once", lambda: woke.append(1) or {"polled": 0, "changed": [], "missing": []})
+        await live.start()
+        try:
+            await wait_pred(lambda: woke); before = len(woke); live.nudge("t-new")
+            await wait_pred(lambda: len(woke) > before); assert len(woke) > before
+        finally: await live.close()
+    asyncio.run(run())

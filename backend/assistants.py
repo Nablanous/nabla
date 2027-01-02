@@ -22,7 +22,7 @@ class Assistant(NamedTuple):
 #: Agent Hub 에 늘 서는 클라우드 비서 - 차례가 화면의 차례다(D634)
 ASSISTANTS: tuple[Assistant, ...] = (
     Assistant("grok-bot", "Grok Bot", "grok-bot", ("grok", "grok bot"), "Grok Bot", "News and trends on X", many=True),
-    Assistant("dot", "Dots", "chatgpt", ("chatgpt", "dot", "dots", "chatgpt dot", "chatgpt dots"), "ChatGPT dot", "Scheduled checks and phone alerts"),
+    Assistant("dot", "Dots", "chatgpt", ("dot", "dots", "chatgpt dot", "chatgpt dots"), "ChatGPT dot", "Scheduled checks and phone alerts"),
     Assistant("muse", "Muse", "muse", ("muse", "meta muse"), "Meta Muse", "Reminders and phone updates"),
     Assistant("claude-duet", "Duet", "claude-duet", ("duet", "claude duet"), "Claude Duet", "Follow-ups while this computer is off"),
     Assistant("gemini", "Gemini", "gemini", ("gemini", "google gemini"), "Gemini", "Email and calendar"),
@@ -32,8 +32,12 @@ IDS: tuple[str, ...] = tuple(a.id for a in ASSISTANTS)
 #: 개인 에이전트 문서의 `service` 칸이 받는 값
 SERVICES: tuple[str, ...] = ("claude-duet", "cursor", "claude", "chatgpt", "dot", "grok-bot", "muse", "gemini", "spark", "claude-scheduled", "hermes", "other")
 
-#: 연결의 `service` → 별명
-ALIASES: dict[str, tuple[str, ...]] = {**{a.service: a.aliases for a in ASSISTANTS}, "hermes": ("hermes",)}
+# 제품별 별명(D935). 커넥터가 같아도 받는 이름은 나누고, 고정 연결과 신뢰 구역(IDS)은 늘리지 않는다.
+ALIASES: dict[str, tuple[str, ...]] = {
+    **{a.id: a.aliases for a in ASSISTANTS}, "hermes": ("hermes",),
+    "chatgpt": ("chatgpt",), "claude": ("claude",), "cursor": ("cursor",),
+}
+PRODUCTS = {alias: product for product, aliases in ALIASES.items() if product != "hermes" for alias in aliases}
 
 #: 붙은 비서의 이름(D775) - 서비스 → 어디의 비서인지까지 적은 이름. 여기 없는 앱은 앱이 댄 이름 그대로 선다
 TITLES: dict[str, str] = {**{a.id: a.title for a in ASSISTANTS}, "chatgpt": "ChatGPT", "claude": "Claude"}

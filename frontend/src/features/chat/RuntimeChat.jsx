@@ -19,6 +19,7 @@ import NablaMark from '../../components/brand/NablaMark.jsx'
 import EmptyState from '../../components/EmptyState.jsx'
 import ErrorBoundary from '../../components/ErrorBoundary.jsx'
 import ErrorState from '../../components/ui/ErrorState.jsx'
+import { openAssistantThreads } from '../../lib/assistantWork.js'
 import { titlebarRightOverlap, useDesktopTitlebar } from '../../lib/desktopTitlebar.js'
 import { errorText } from '../../lib/errorText.js'
 import { extensionSlot } from '../../lib/extensions.js'
@@ -29,6 +30,7 @@ import { logoAsset, resolver as logoResolver } from '../../lib/agentLogos.js'
 import { isCharacter } from '../../lib/botPicture.js'
 import { faceOf, listAvatars, operatorIdentity, operatorName } from '../../lib/operatedChat.js'
 import { addSources, clonePath } from '../../lib/projects.js'
+import { intervalWhileVisible } from '../../lib/visiblePoll.js'
 import { useBotChats } from '../bot-chats/useBotChats.js'
 import { openProvider } from '../connect-apps/openStep.js'
 import { syncConnectedHostsToRuntime, useConnectHosts } from '../../lib/connectHosts.js'
@@ -301,13 +303,12 @@ export default function RuntimeChat({ quick = false }) {
     return () => clearTimeout(timer)
   }, [listsEnabled, ready, quick, chatShown])
   const lists = ready && !quick && listsEnabled
-  useRuntimeOrgs({ active: lists, owner, shown: chatShown, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages, setOrgOffers: setRuntimeOrgOffers, setChannels: setRuntimeChannels })
+  useRuntimeOrgs({ active: lists, owner, quick, shown: chatShown, setOrgs: setRuntimeOrgs, setOrgMessages: setRuntimeOrgMessages, setOrgOffers: setRuntimeOrgOffers, setChannels: setRuntimeChannels })
 
   // 엔진에는 이 PC 대화의 식별자만 넘긴다. 안의 글은 세 화면이 같은 저장소에서 읽는다.
   const work = useAssistantWork(ready && owner && chatShown)
   useEffect(() => {
-    const ids = work.items.filter((item) => item.state !== 'withdrawn').map((item) => item.thread_id)
-    setAssistantThreads(ready && owner ? [...new Set(ids)] : [])
+    setAssistantThreads(ready && owner ? openAssistantThreads(work.items) : [])
   }, [work.items, owner, ready])
 
   // 이미 연결된 같은 계정의 원격 컴퓨터를 Chat 런타임에 자동으로 짝지어 별도 Settings 방문 없이 Run on 목록에 띄운다
@@ -445,10 +446,7 @@ export default function RuntimeChat({ quick = false }) {
   const recheck = !polling && (quietRecheck(view, read) || Boolean(asking.error))
   useEffect(() => {
     if (!recheck) return undefined
-    const timer = setInterval(() => {
-      if (document.visibilityState !== 'hidden') readEngineStatus(true, { quiet: true }).catch(() => {})
-    }, RECHECK_MS)
-    return () => clearInterval(timer)
+    return intervalWhileVisible(() => { readEngineStatus(true, { quiet: true }).catch(() => {}) }, RECHECK_MS)
   }, [recheck])
 
   const shown = asking.busy && !ready ? 'starting' : view

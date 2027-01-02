@@ -29,6 +29,24 @@ def test_it_never_picks_a_port_a_person_uses():
         runner.free_ports(4, free=lambda port: port < runner.PORTS.start + 3)
 
 
+def test_two_runs_started_together_look_for_ports_far_apart(monkeypatch):
+    def first(pid):
+        monkeypatch.setattr(runner.os, "getpid", lambda: pid)
+        return runner.free_ports(12, free=lambda port: True)
+
+    assert not set(first(4100)) & set(first(4101))
+
+
+def test_a_server_whose_port_another_run_took_first_is_not_up(tmp_path):
+    """남의 서버가 그 주소에서 답해도, 우리가 띄운 것이 끝났으면 시작하지 못한 것이다."""
+    server = object.__new__(runner.Server)
+    alive, dead = SimpleNamespace(poll=lambda: None), SimpleNamespace(poll=lambda: 1)
+    server.servers = {"api1.log": alive, "web1.log": alive}
+    assert server.went_down() == []
+    server.servers = {"api1.log": alive, "web1.log": dead}
+    assert server.went_down() == ["web1.log"]
+
+
 def test_the_servers_inherit_no_settings_keys_or_agents_of_this_shell():
     mine = {"NABLA_ROOT": "C:/data", "NABLA_DATABASE_URL": "postgres://", "Deepseek_Api_Key": "k", "CLAUDE_CONFIG_DIR": "x", "CLAUDECODE": "1", "CODEX_HOME": "x",
             "ANTHROPIC_BASE_URL": "x", "OPENAI_ORG_ID": "x"}
@@ -87,7 +105,7 @@ def test_the_words_after_two_dashes_go_to_playwright():
 def test_the_summary_says_what_failed_and_what_never_ran(tmp_path, capsys, statuses, code, words):
     servers = []
     for number, found in enumerate(statuses, 1):
-        servers.append(SimpleNamespace(number=number))
+        servers.append(SimpleNamespace(number=number, ended=[]))
         if found is not None:
             rows = [{"file": "a.spec.js", "line": n, "title": "case", "tests": [
                 {"status": status, "results": [{"errors": [{"message": "it broke\nat line 3"}] if status == "unexpected" else []}]}]} for n, status in enumerate(found, 1)]
@@ -95,6 +113,19 @@ def test_the_summary_says_what_failed_and_what_never_ran(tmp_path, capsys, statu
                 {"title": "a.spec.js", "file": "a.spec.js", "suites": [{"title": "group", "specs": rows}]}]}), encoding="utf-8")
     assert runner.report(tmp_path, servers, 3.0) == code
     assert words in capsys.readouterr().out and words in (tmp_path / "summary.txt").read_text("utf-8")
+
+
+@pytest.mark.parametrize("errors, ended, words", [
+    ([{"message": "Error: Could not authenticate the browser\nat setup"}], [], "server 2 stopped outside a test"),
+    ([], ["web2.log"], "server 2 went down before its tests were over"),
+])
+def test_a_server_without_its_tests_is_not_a_pass(tmp_path, capsys, errors, ended, words):
+    """준비에서 멈춘 것과 서버를 잃은 것은 시험이 하나도 실패하지 않아도 통과가 아니다(2027-01-02: 시험 파일 열셋이 돌지 않고 초록이었다)."""
+    row = {"file": "a.spec.js", "line": 1, "title": "case", "tests": [{"status": "expected", "results": [{"errors": []}]}]}
+    for number, told in ((1, {"suites": [{"title": "a.spec.js", "file": "a.spec.js", "specs": [row]}], "errors": []}), (2, {"suites": [], "errors": errors})):
+        (tmp_path / f"result{number}.json").write_text(json.dumps(told), encoding="utf-8")
+    assert runner.report(tmp_path, [SimpleNamespace(number=1, ended=[]), SimpleNamespace(number=2, ended=ended)], 3.0) == 1
+    assert words in capsys.readouterr().out
 
 
 def test_playwright_alone_stops_before_it_meets_a_running_nabla(tmp_path):

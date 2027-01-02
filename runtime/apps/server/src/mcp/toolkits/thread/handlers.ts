@@ -365,6 +365,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return yield* dispatch(input.threadId, (common) => ({
               ...common,
               type: "queued-message.promote-to-steer",
+              promotedByAgent: true,
               queuedRunId: runId,
               targetRunId,
             }));

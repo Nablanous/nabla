@@ -13,7 +13,7 @@ const tid = 'release'
 const button = (target, name) => target.getByRole('button', { name, exact: true })
 test.use({ viewport: { width: 1500, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce' })
 
-async function setup(page, theme, chat = false) {
+async function setup(page, theme, chat = null) {
   const state = world({ theme, roster: [{ id: 'lead', name: 'Nabla Lead', harness_id: 'codex' }] })
   state.organizations.organizations.push(ACME())
   await serve(page, state)
@@ -33,6 +33,12 @@ async function setup(page, theme, chat = false) {
     state: i === 2 ? 'answered' : 'waiting', message: [request, '이번 주 메일 정리', 'Release notes'][i], sent_at: at,
     needs_paste: i === 0, paste_text: i === 0 ? paste : null, answer: i === 2 ? 'The draft is ready.' : null,
   }))
+  if (chat?.lastRead) {
+    Object.assign(items[0], { state: 'withdrawn', needs_paste: false, paste_text: null })
+    items[1].state = 'read'
+  } else if (chat && !chat.agents) {
+    items.push({ ...items[1], id: 'nm_4', state: 'read', message: 'Read request' })
+  }
   const data = { assistants, items }
   await page.route('**/api/assistant-work**', async (route) => {
     const req = route.request()
@@ -62,17 +68,34 @@ async function setup(page, theme, chat = false) {
       lineage: { rootThreadId: tid, parentThreadId: tid, relationshipToParent: 'subagent' },
     } })
     const parent = thread(tid, 'News check', { model, turns })
-    parent.subagents = [{
+    if (chat.agents) parent.subagents = [{
       id: 'review-sources', threadId: tid, runId: parent.runs[0].id, parentNodeId: 'root', origin: 'app_owned',
       createdBy: 'agent', driver: 'codex', providerInstanceId: 'codex', providerThreadId: null, childThreadId: 'review',
       nativeTaskRef: null, prompt: 'Review the sources', title: 'Review the sources', model: model.model,
       status: 'running', result: null, startedAt: at, completedAt: null, updatedAt: at,
     }]
-    await stubChatEngine(page, { threads: [parent, child, thread('empty', 'Another chat', { model, turns })],
+    await stubChatEngine(page, { threads: [parent, ...(chat.agents ? [child] : []), thread('empty', 'Another chat', { model, turns })],
       providers: [provider('codex', 'codex', 'Codex', [[model.model, 'GPT-6.3 Astra']])] })
   }
+  const loaded = chat && workResponse(page)
   await page.goto('/')
+  if (loaded) await loaded
   return { writes, data }
+}
+
+async function workResponse(page) {
+  const response = await page.waitForResponse((r) => r.request().method() === 'GET' &&
+    new URL(r.url()).pathname === '/api/assistant-work' && r.ok())
+  return (await response.json()).items
+}
+
+const details = (page) => page.locator('[data-thread-details-panel="inline"]')
+async function expectPasteOnly(page) {
+  const pane = page.getByTestId('thread-assistants')
+  await expect(details(page)).toHaveCount(0)
+  await expect(pane.getByTestId('assistant-work-item')).toHaveCount(1)
+  await expect(pane).toContainText(paste)
+  await expect(pane).not.toContainText(/Dots|Muse|Read request/)
 }
 
 async function shots(page, theme, name, target) {
@@ -102,12 +125,17 @@ async function orgPage(page) {
 
 for (const theme of ['light', 'dark']) {
   test('Chat shows work only for this conversation in ' + theme, async ({ page }) => {
-    const { writes } = await setup(page, theme, true)
+    const { writes } = await setup(page, theme, { agents: true })
     await chatPage(page)
     const pane = page.getByTestId('thread-assistants')
     await expect(page.locator('[data-thread-details-panel="inline"]').getByTestId('thread-assistants')).toBeVisible()
     const agents = page.locator('[data-nabla-agents-card]')
     await expect(agents).toBeVisible()
+    await expect(button(details(page), 'Close')).toHaveCount(1)
+    await expect(button(agents, 'Close')).toBeVisible()
+    const heading = (name) => details(page).getByRole('heading', { name, exact: true })
+      .evaluate((el) => ({ left: el.getBoundingClientRect().left, size: getComputedStyle(el).fontSize }))
+    expect(await heading('Assistants')).toEqual(await heading('Agents'))
     expect((await agents.boundingBox()).y).toBeLessThan((await pane.boundingBox()).y)
     await expect(pane).toContainText('Nabla Research')
     await expect(pane).toContainText('Paste in Grok Bot')
@@ -123,6 +151,59 @@ for (const theme of ['light', 'dark']) {
     expect(writes).toEqual([['nm_1', 'forwarded', {}], ['nm_1', 'withdraw', {}]])
     await page.getByText('Another chat', { exact: true }).first().click()
     await expect(pane).toHaveCount(0)
+  })
+
+  test('closing an assistants-only card leaves just the paste until Copy in ' + theme, async ({ page }) => {
+    const { writes } = await setup(page, theme, { agents: false })
+    await chatPage(page)
+    const card = details(page)
+    await expect(card.getByTestId('thread-assistants')).toContainText('Answered')
+    await expect(card.locator('[data-nabla-agents-card]')).toHaveCount(0)
+    await expect(button(card, 'Close')).toHaveCount(1)
+    await shots(page, theme, 'assistants-only', page.getByTestId('thread-assistants'))
+    await button(card, 'Close').press('Enter')
+    await expectPasteOnly(page)
+    await shots(page, theme, 'paste-only', page.getByTestId('thread-assistants'))
+    await button(page.getByTestId('thread-assistants'), 'Copy').press('Enter')
+    await expect(page.getByTestId('thread-assistants')).toHaveCount(0)
+    expect(await page.evaluate(() => window.copied)).toBe(paste)
+    expect(writes).toEqual([['nm_1', 'forwarded', {}]])
+  })
+
+  test('mobile shows only the paste until Open, then closing the card leaves no list in ' + theme, async ({ page }) => {
+    const { writes } = await setup(page, theme, { agents: false })
+    await chatPage(page)
+    await expect(details(page).getByTestId('thread-assistants')).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 900 })
+    await expectPasteOnly(page)
+    const pane = page.getByTestId('thread-assistants')
+    await pane.getByRole('link', { name: 'Open' }).click()
+    await expect(pane).toHaveCount(0)
+    expect(writes).toEqual([['nm_1', 'forwarded', {}]])
+    await page.setViewportSize({ width: 1500, height: 900 })
+    await expect(details(page)).toContainText('Forwarded')
+    await button(details(page), 'Close').click()
+    await expect(details(page)).toHaveCount(0)
+    await expect(pane).toHaveCount(0)
+  })
+
+  test('the last open request leaves Chat at both widths in ' + theme, async ({ page }) => {
+    await setup(page, theme, { agents: false, lastRead: true })
+    await chatPage(page)
+    const pane = page.getByTestId('thread-assistants')
+    await expect(pane).toContainText('Answered')
+    await pane.getByRole('button', { name: /Dots/ }).click()
+    const refreshed = workResponse(page)
+    await button(pane, 'Withdraw').click()
+    expect((await refreshed).map((item) => item.state)).toEqual(['withdrawn', 'withdrawn', 'answered'])
+    for (const width of [1500, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(page.getByText('새 모델이 나오면 알려 줘.', { exact: true }).first()).toBeVisible()
+      await expect(details(page)).toHaveCount(0)
+      await expect(pane).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: 'Assistants', exact: true })).toHaveCount(0)
+      if (folder) await page.screenshot({ path: join(folder, 'finished-' + width + '-' + theme + '.png'), animations: 'disabled' })
+    }
   })
 
   test('Inbox shows only work that needs a paste in ' + theme, async ({ page }) => {

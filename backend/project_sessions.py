@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PureWindowsPath
 from typing import Any, Callable, Iterable, Optional
 
-from backend import audit, chat_engine, chat_engines, engine_threads, engine_usage, network_mail, projects, tracking
+from backend import audit, chat_engine, chat_engines, engine_threads, engine_usage, network_mail, projects, tracking, tracking_kinds
 from backend.chat_engine import EngineError
 
 ROOTS_MAX = 5                      # 한 프로젝트에서 읽는 클론 폴더의 상한(호출 한 번에 5초까지)
@@ -178,7 +178,7 @@ def _usage_by_thread(thread_ids: set[str]) -> tuple[dict[str, dict[str, Any]], d
     out: dict[str, dict[str, Any]] = {}
     for row in events:
         thread = _usage_thread(row, lookup)
-        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        payload = tracking_kinds.read_usage(row["payload"]) if isinstance(row.get("payload"), dict) else {}
         total = _number(payload.get("tokens_total"))
         if total is None:
             parts = [n for n in (_number(payload.get("tokens_in")), _number(payload.get("tokens_out"))) if n is not None]

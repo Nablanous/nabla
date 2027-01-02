@@ -587,7 +587,7 @@ async function tickActivity() {
   act.nextAt = 0
   if (act.users === 0 || act.inflight) return
   const visible = isDocumentVisible()
-  if (!visible && act.awake === 0) { scheduleActivity(); return }
+  if (!visible && act.awake === 0) return
   act.inflight = true
   const cycleId = ++act.cycleSeq
   // 개수는 늘, 목록은 Inbox가 보일 때만 같은 주기에 얹는다. 별도 타이머는 없다. 가려진 창을 깨워 두는 까닭(알림 · 절전 방지)은 run · 승인 · 터미널이라
@@ -656,7 +656,7 @@ async function tickActivity() {
 }
 
 function scheduleActivity() {
-  if (act.users > 0 && !act.timer) {
+  if (act.users > 0 && !act.timer && (isDocumentVisible() || act.awake > 0)) {
     act.nextAt = Date.now() + ACTIVITY_MS
     act.timer = setTimeout(tickActivity, ACTIVITY_MS)
   }
@@ -666,10 +666,9 @@ function bindVisibility() {
   if (act.visBound || typeof document === 'undefined') return
   act.visBound = true
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && act.users > 0) {
-      clearTimeout(act.timer); act.timer = null; act.nextAt = 0
-      tickActivity()
-    }
+    if (document.visibilityState !== 'visible') {
+      if (act.awake === 0) { clearTimeout(act.timer); act.timer = null; act.nextAt = 0 }
+    } else if (act.users > 0) { clearTimeout(act.timer); act.timer = null; act.nextAt = 0; tickActivity() }
   })
 }
 
@@ -738,8 +737,9 @@ export function onActivityEvent(listener) {
  *  숨은 창의 타이머를 늦추는 것은 그대로다). 해제 함수를 돌려준다. */
 export function keepActivityAwake() {
   act.awake += 1
+  if (act.awake === 1 && act.users > 0 && !act.timer && !act.inflight) scheduleActivity()
   let on = true
-  return () => { if (on) { on = false; act.awake -= 1 } }
+  return () => { if (on) { on = false; act.awake -= 1; if (act.awake === 0 && !isDocumentVisible()) { clearTimeout(act.timer); act.timer = null; act.nextAt = 0 } } }
 }
 
 const subscribeMembers = (l) => { act.memberListeners.add(l); return () => act.memberListeners.delete(l) }
@@ -1642,13 +1642,12 @@ function readUsage(full, refresh = false) {
 const usageUsers = () => usg.seats.cached + usg.seats.full
 
 function scheduleUsage(ms = USAGE_POLL_MS) {
-  if (usageUsers() > 0 && !usg.timer) usg.timer = setTimeout(tickUsage, ms)
+  if (usageUsers() > 0 && !usg.timer && isDocumentVisible()) usg.timer = setTimeout(tickUsage, ms)
 }
 
 function tickUsage() {
   usg.timer = null
-  if (usageUsers() === 0 || usg.inflight) return
-  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') { scheduleUsage(); return }
+  if (usageUsers() === 0 || usg.inflight || !isDocumentVisible()) return
   readUsage(usg.seats.full > 0)
 }
 
@@ -1656,10 +1655,11 @@ function bindUsageVisibility() {
   if (usg.visBound || typeof document === 'undefined') return
   usg.visBound = true
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || usageUsers() === 0) return
-    if (Date.now() - usg.snap.at <= USAGE_POLL_MS) return
     clearTimeout(usg.timer); usg.timer = null
-    tickUsage()
+    if (document.visibilityState !== 'visible' || usageUsers() === 0) return
+    const age = Date.now() - usg.snap.at
+    if (age > USAGE_POLL_MS) tickUsage()
+    else scheduleUsage(Math.max(1, USAGE_POLL_MS - age))
   })
 }
 
@@ -1763,13 +1763,12 @@ function readProjects() {
 }
 
 function scheduleProjects(ms = PROJECTS_POLL_MS) {
-  if (prj.seats > 0 && !prj.timer) prj.timer = setTimeout(tickProjects, ms)
+  if (prj.seats > 0 && !prj.timer && isDocumentVisible()) prj.timer = setTimeout(tickProjects, ms)
 }
 
 function tickProjects() {
   prj.timer = null
-  if (prj.seats === 0 || prj.inflight) return
-  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') { scheduleProjects(); return }
+  if (prj.seats === 0 || prj.inflight || !isDocumentVisible()) return
   readProjects()
 }
 
@@ -1777,10 +1776,11 @@ function bindProjectsVisibility() {
   if (prj.visBound || typeof document === 'undefined') return
   prj.visBound = true
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || prj.seats === 0) return
-    if (Date.now() - prj.at <= PROJECTS_POLL_MS) return
     clearTimeout(prj.timer); prj.timer = null
-    tickProjects()
+    if (document.visibilityState !== 'visible' || prj.seats === 0) return
+    const age = Date.now() - prj.at
+    if (age > PROJECTS_POLL_MS) tickProjects()
+    else scheduleProjects(Math.max(1, PROJECTS_POLL_MS - age))
   })
 }
 

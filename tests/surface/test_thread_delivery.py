@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -566,3 +567,21 @@ def test_the_owner_sees_who_wrote_to_whom_without_the_words(pair):
     assert rows and rows[0]["actor"] == {"type": "thread", "id": a}
     assert f"thread:{b}" in rows[0]["detail"] and "A private sentence" not in json.dumps(rows)
     assert network_mail._who(f"thread:{b}")["name"] == "Build the settings page"  # 메시지 도구를 쓴 적이 없는 받는 이도 제목으로 보인다
+
+
+def test_delivery_service_sleeps_when_retry_empty_and_wakes_on_retry(monkeypatch):
+    async def run():
+        svc, woke = thread_delivery.DeliveryService(), []
+        monkeypatch.setattr(network_mail, "push_pending", lambda: [])
+        monkeypatch.setattr(thread_delivery, "_RETRY", {}); monkeypatch.setattr(thread_delivery, "_JOBS", {})
+        monkeypatch.setattr(thread_delivery, "retry_due", lambda: (woke.append(1), thread_delivery._RETRY.clear(), ["t"])[2])
+        await svc.start()
+        try:
+            await asyncio.sleep(0.03); assert woke == []
+            thread_delivery._RETRY["t"] = (1, time.monotonic(), "failed"); thread_delivery._notify_retry()
+            for _ in range(50):
+                if woke: break
+                await asyncio.sleep(0.01)
+            assert woke
+        finally: await svc.close()
+    asyncio.run(run())

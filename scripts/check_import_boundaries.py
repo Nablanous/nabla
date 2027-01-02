@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ProcessPoolExecutor
+import functools
 import os
 import posixpath
 import re
@@ -114,6 +116,7 @@ JS_PRIVATE = (
 JS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 # 비공개 폴더 안을 가리키는 값은 그 폴더 이름을 글자로 적는다(퍼센트 인코딩이면 `%` 가 있다) — 둘 다 없는 값(거의 전부다)은 풀어 보지 않는다
 _JS_PRIVATE_NAMES = tuple(folder.rsplit("/", 1)[-1] for folder, _ in JS_PRIVATE)
+_JS_PRIVATE_RE = re.compile("|".join(re.escape(name) for name in _JS_PRIVATE_NAMES), re.IGNORECASE)
 _TEST_DIRS = frozenset({"tests", "test"})
 _WALK_SKIP = frozenset({".git", "node_modules", ".venv", "__pycache__", "dist", "dist-lan"})
 
@@ -147,12 +150,13 @@ def is_test_of(rel: str, word: str) -> bool:
     return any(name[i:i + len(want)] == want for i in range(len(name) - len(want) + 1))
 
 
+@functools.lru_cache(maxsize=8192)
 def py_private(module: str) -> Optional[tuple[str, str]]:
     """점 이름 → (비공개 모듈, 낱말). 비공개(선택 꾸러미 포함)가 아니면 None."""
     if not module.startswith("backend."):
         return None
     parts = module.split(".")
-    for end in range(1, len(parts) + 1):
+    for end in range(2, len(parts) + 1):
         head = ".".join(parts[:end])
         for pattern, word in PY_PRIVATE + PY_OPTIONAL:
             if pattern.fullmatch(head):
@@ -168,12 +172,18 @@ def module_name(rel: str) -> str:
     return ".".join(parts)
 
 
+@functools.lru_cache(maxsize=4096)
 def is_optional(module: str) -> bool:
     """그 비공개 모듈이 선택 꾸러미(`PY_OPTIONAL`)인가 - 모듈 맨 위의 import 만 간선이다."""
     return any(pattern.fullmatch(module) for pattern, _ in PY_OPTIONAL)
 
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_COMPOUND_STMTS = (
+    ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith,
+    ast.Try, getattr(ast, "TryStar", ast.Try), ast.FunctionDef, ast.AsyncFunctionDef,
+    ast.ClassDef, ast.Match, ast.ExceptHandler, ast.match_case,
+)
 
 
 def module_level_nodes(tree: ast.AST):
@@ -194,6 +204,8 @@ def _iter_stmts(tree: ast.AST, *, skip_functions: bool = False) -> Iterable[ast.
             yield node
             if skip_functions and isinstance(node, _FUNCTIONS):
                 continue
+        if not isinstance(node, _COMPOUND_STMTS):
+            continue
         body = getattr(node, "body", None)
         if isinstance(body, list):
             queue.extend(body)
@@ -483,16 +495,28 @@ def guard_helpers(tree: ast.AST, rel: str, constants: dict[str, str], helpers: O
     own = module_name(rel)
     names = bindings(tree, rel)
     names = shadowed(names, module_rebound(tree, names))
+    raw_scope = _Scope(names, own, constants, helpers or {})
     found: dict[str, Guard] = {}
     for fn in getattr(tree, "body", []):
         if not isinstance(fn, ast.FunctionDef):
             continue
         body = [stmt for stmt in fn.body if not isinstance(stmt, (ast.Import, ast.ImportFrom))
                 and not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))]
-        if not body or not isinstance(body[0], (ast.Return, ast.If)) or _generator(fn):
+        if not body:
+            continue
+        first, rest = body[0], body[1:]
+        # 이름 가리기는 사실을 줄이기만 하므로, 가리기 전에 사실이 비면 본문 전체 순회를 생략한다.
+        if isinstance(first, ast.Return):
+            if first.value is None or not (facts(first.value, True, raw_scope) or facts(first.value, False, raw_scope)):
+                continue
+        elif isinstance(first, ast.If):
+            if first.orelse or not leaves(first.body) or not (facts(first.test, True, raw_scope) or facts(first.test, False, raw_scope)):
+                continue
+        else:
+            continue
+        if _generator(fn):
             continue
         scope = _Scope(shadowed(names, rebound_names(ast.walk(fn), skip=fn)), own, constants, helpers or {})
-        first, rest = body[0], body[1:]
         guard = None
         if isinstance(first, ast.Return) and first.value is not None:
             guard = Guard(facts(first.value, True, scope), facts(first.value, False, scope))
@@ -811,10 +835,7 @@ def js_mentions(text: str, importer: str) -> list[tuple[int, str, str]]:
     if "'" not in text and '"' not in text and "`" not in text:
         return []
     if "\\" not in text and "%" not in text:
-        if "/" not in text:
-            return []
-        folded = text.casefold()
-        if not any(name in folded for name in _JS_PRIVATE_NAMES):
+        if "/" not in text or not _JS_PRIVATE_RE.search(text):
             return []
     found = []
     if "\\\n" not in text and "\\\r" not in text:
@@ -822,10 +843,7 @@ def js_mentions(text: str, importer: str) -> list[tuple[int, str, str]]:
             if "'" not in line and '"' not in line and "`" not in line:
                 continue
             if "\\" not in line and "%" not in line:
-                if "/" not in line:
-                    continue
-                line_folded = line.casefold()
-                if not any(name in line_folded for name in _JS_PRIVATE_NAMES):
+                if "/" not in line or not _JS_PRIVATE_RE.search(line):
                     continue
             for match in _QUOTED.finditer(line):
                 raw = match.group(2)
@@ -849,11 +867,33 @@ def js_edges(root: Path, rel: str, *, source: Optional[bytes] = None) -> tuple[s
     return {Edge(rel, folder) for _, _, folder in js_mentions(text, rel) if not is_test_of(rel, words[folder])}, None
 
 
+def _collect_batch(args: tuple[Path, list[tuple[int, str]], Guards]) -> tuple[set[Edge], list[tuple[int, str]]]:
+    root, batch, guards = args
+    edges: set[Edge] = set()
+    problems: list[tuple[int, str]] = []
+    for idx, rel in batch:
+        found, problem = python_edges(root, rel, guards) if rel.endswith(".py") else js_edges(root, rel)
+        edges |= found
+        if problem:
+            problems.append((idx, problem))
+    return edges, problems
+
+
 def collect(root: Path, files: Iterable[str], *, blobs: Optional[dict[str, bytes]] = None) -> tuple[set[Edge], list[str]]:
     """(코어 → 비공개 간선, 읽지 못한 파일의 문제). `blobs` 를 주면 이미 읽은 바이트를 써서 디스크를 다시 열지 않는다."""
-    edges: set[Edge] = set()
-    problems: list[str] = []
     files = list(files)
+    workers = min(4, os.cpu_count() or 1)
+    work = [(i, rel) for i, rel in enumerate(files) if rel.endswith(".py") or rel.endswith(JS_SUFFIXES)]
+    if blobs is None and __name__ in ("__main__", "scripts.check_import_boundaries") and len(work) >= 128 and workers > 1:
+        guards = collect_guards(root, files)
+        edges, indexed = set(), []
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for found, probs in pool.map(_collect_batch, [(root, work[i::workers], guards) for i in range(workers)]):
+                edges |= found
+                indexed.extend(probs)
+        return edges, [msg for _, msg in sorted(indexed)]
+    edges = set()
+    problems: list[str] = []
     py_sources: dict[str, bytes] = {} if blobs is None else blobs
     py_trees: dict[str, ast.AST] = {}
     guards = collect_guards(root, files, blobs=blobs, py_sources=py_sources if blobs is None else None, py_trees=py_trees)
@@ -905,7 +945,8 @@ def tracked_files(root: Path) -> list[str]:
         top = None
     if top is not None and top.returncode == 0 and Path(top.stdout.strip()).resolve() == root.resolve():
         out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True)
-        return sorted(p for p in out.stdout.decode("utf-8").split("\0") if p and (root / p).is_file())
+        prefix = os.fspath(root) + os.sep
+        return sorted(p for p in out.stdout.decode("utf-8").split("\0") if p and os.path.isfile(prefix + p))
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _WALK_SKIP]

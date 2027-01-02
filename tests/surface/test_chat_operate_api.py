@@ -33,7 +33,7 @@ T0 = datetime(2026, 11, 6, 9, 0, 0, tzinfo=timezone.utc)
 KEY_NOT_ENABLED = "This connection is not allowed to use this endpoint"
 WRONG_CONNECTION = "A connection key can act only for its own connection"
 NOT_AN_ENDPOINT = "A connection key cannot use this endpoint"
-NOT_ENABLED = "This connection is not allowed to operate chats. Turn on Chats for it in Nabla (Settings › Agent access)"
+NOT_ENABLED = "Chats are turned off for this connection. Ask the owner to turn on Chats for this connection in Nabla (Settings › Agent access)"
 APPROVE_SESSION_ONLY = ("An instruction that a connection sent to a chat can be approved only from a browser session in the Nabla web app, "
                         "not with the API token or a connection key")
 TURN_ON_SESSION_ONLY = "Chats can be turned on for a connection only from a browser session in the Nabla web app (Settings › Agent access)"
@@ -348,13 +348,22 @@ def test_chat_agents_lists_only_the_allowed_agents_and_workspace_names_without_p
 def test_start_refuses_an_agent_outside_the_allow_list_a_permission_above_the_limit_and_a_bad_workspace(hub, client, bot):
     outside = client.post(f"/api/connections/{BOT}/chat/sessions", headers=with_key(bot.key),
                           json={"request_id": "a-1", "agent_id": "codex", "message": "Hi"})
-    assert outside.status_code == 403 and outside.json()["detail"] == "This agent is not enabled for this connection. Pick one from chat_agents"
+    assert outside.status_code == 403 and outside.json()["detail"] == (
+        "This agent is not allowed for this connection. Pick one from chat_agents, or "
+        "ask the owner to allow it for this connection in Nabla (Settings › Agent access)"
+    )
     above = start(client, bot.key, request_id="a-2", permission="edits")
-    assert above.status_code == 403 and above.json()["detail"] == "permission must be plan or edits, and at most this connection's limit"
+    assert above.status_code == 403 and above.json()["detail"] == (
+        "This connection allows plan permission only. "
+        "Ask the owner to allow edits for this connection in Nabla (Settings › Agent access)"
+    )
     full = start(client, bot.key, request_id="a-3", permission="full")
-    assert full.status_code == 403
+    assert full.status_code == 403 and full.json()["detail"] == chat_operate.PERMISSION_HINT
     nowhere = start(client, bot.key, request_id="a-4", workspace="not-enabled")
-    assert nowhere.status_code == 403 and nowhere.json()["detail"] == "This workspace name is not enabled for this connection"
+    assert nowhere.status_code == 403 and nowhere.json()["detail"] == (
+        "This workspace is not allowed for this connection. "
+        "Ask the owner to allow it for this connection in Nabla (Settings › Agent access)"
+    )
     escape = start(client, bot.key, request_id="a-5", workspace="../up")
     assert escape.status_code == 400
     extra = client.post(f"/api/connections/{BOT}/chat/sessions", headers=with_key(bot.key),

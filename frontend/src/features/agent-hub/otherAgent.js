@@ -1,10 +1,13 @@
 // 본인의 다른 컴퓨터에 있는 에이전트 상세의 순수 규칙과 메모리 캐시(D923).
 // React · DOM · api.js 를 부르지 않는다 - 노드 시험이 그대로 잰다. 다른 컴퓨터의 글은 메모리에만 두고 디스크에 적지 않는다.
 import { allowedEfforts, pickerEfforts } from '../../lib/chatModel.js'
+import { cardStatus, computerHubKey } from '../../lib/hubFaces.js'
 import { lastSeen, onForgetLastSeen } from '../../lib/lastSeen.js'
 import { submodelChoices } from '../../lib/nodeFamily.js'
 import { reading, sending } from '../chat/awayDoor.js'
 import { NAME_LIMIT, SOUL_LIMIT } from './engineAgent.js'
+
+export { cardStatus, computerHubKey }
 
 const MAX_CACHED_DETAILS = 32
 const detailCache = new Map()
@@ -13,8 +16,6 @@ let saveSeq = 0
 
 const cacheKey = (deviceId, agentId) => `${deviceId}\0${agentId}`
 
-/** 다른 컴퓨터의 Agent Hub 기억 키(D927) */
-export const computerHubKey = (deviceId) => (deviceId ? `computer:${deviceId}:agent-hub` : '')
 const computerScopes = (deviceId) => ['remote', `computer:${deviceId}`]
 
 function clearDetailsForDevice(deviceId) {
@@ -86,25 +87,6 @@ export function patchHubAgent(deviceId, agent) {
 export const cachedModels = (deviceId) => (deviceId ? modelsCache.get(deviceId) || null : null)
 export function rememberModels(deviceId, models) {
   if (deviceId && Array.isArray(models)) modelsCache.set(deviceId, models)
-}
-
-// 상대의 응답도 카드에 쓰는 사실만 읽는다. 중복 여부는 계정 id 를 받지 않는다.
-export function cardStatus(status) {
-  const facts = {}
-  for (const key of ['installed', 'logged_in', 'uniqueness_verified']) {
-    if (typeof status?.[key] === 'boolean') facts[key] = status[key]
-  }
-  if (status?.duplicate_of === true) facts.duplicate_of = true
-  if (status?.key === 'missing') facts.key = 'missing'
-  const source = status?.snapshot?.auth?.source
-  if (['endpoint_key', 'harness_key'].includes(source)) facts.snapshot = { auth: { source } }
-  const state = status?.readiness?.state
-  if (['ready', 'offline', 'failing'].includes(state)) {
-    facts.readiness = { state }
-    const code = status.readiness.reason_code
-    if (['model_disabled', 'model_ended', 'model_unavailable'].includes(code)) facts.readiness.reason_code = code
-  }
-  return facts
 }
 
 /** 새 상세 라우트를 모르는 옛 판 B 인가(코드 없는 403) */

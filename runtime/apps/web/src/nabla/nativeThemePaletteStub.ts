@@ -13,7 +13,7 @@ function srgbChannelToLinear(channel: number): number {
 function parseSrgbToOklchCh(color: string): { readonly C: number; readonly h: number } | null {
   const trimmed = color.trim();
   const oklchMatch = trimmed.match(
-    /^oklch\(\s*[^\s/]+\s+([0-9.+-eE]+)\s+([0-9.+-eE]+)(?:deg)?(?:\s*\/[^)]*)?\)$/iu,
+    /^oklch\(\s*[^\s/]+\s+([0-9.+\-eE]+)\s+([0-9.+\-eE]+)(?:deg)?(?:\s*\/[^)]*)?\)$/iu,
   );
   if (oklchMatch) {
     const C = Number(oklchMatch[1]);

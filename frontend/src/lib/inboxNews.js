@@ -9,15 +9,24 @@ const nameOnly = (report) => report.title === routineSource(report)?.routine
 /** 보낸 이의 이름 - 지운 쪽도 보고에 적힌 이름으로 남는다 */
 export const senderName = (report) => report.sender.name || 'Unknown sender'
 
+const firstLine = (text) => String(text || '').trim().split('\n', 1)[0]
+
+// 표지를 걷은 제목. Routine 의 제목은 서버가 이미 걷어서 보낸다(answers.py 의 _plain) - 본문의 첫 줄과 앞이 같으면 다시 걷지 않는다. 걷으면 백틱을 잃은 `__init__` 를 굵은 글로 읽는다
+function headline(report, lead) {
+  const sent = String(report.title || '').replace(/\s+/g, ' ').trim()
+  return sent && lead.startsWith(sent.replace(/…$/, '')) ? sent : plainPreview(sent)
+}
+
 /** 줄의 한 문장 - 결과를 내지 못했으면 그 까닭이다 */
-export const newsLine = (row) => troubleWords(routineSource(row)) || (nameOnly(row) && plainPreview(row.body_preview)) || plainPreview(row.title)
+export const newsLine = (row) => troubleWords(routineSource(row)) || (nameOnly(row) && plainPreview(row.body_preview))
+  || headline(row, plainPreview(firstLine(row.body_preview)))
 
 /** 연 보고의 글 `{title, body}` - 제목이 본문의 첫 줄이면 제목으로만, 첫 줄의 앞부분이면 본문으로만 그린다 */
 export function newsText(report) {
-  const title = plainPreview(report.title)
   const body = String(report.body || '').trim()
-  const first = body.split('\n', 1)[0]
+  const first = firstLine(body)
   const lead = plainPreview(first)
+  const title = headline(report, lead)
   if (lead === title) return { title, body: body.slice(first.length).trim() }
   return { title: nameOnly(report) || lead.startsWith(title.replace(/…$/, '')) ? '' : title, body }
 }

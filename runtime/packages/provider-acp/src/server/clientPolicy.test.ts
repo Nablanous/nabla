@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 
 import {
   acpApprovalOptions,
+  acpPathIsWithinRoot,
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
@@ -34,6 +35,17 @@ function permissionRequest(
     },
   };
 }
+
+it("checks Windows project boundaries before opening a file", () => {
+  const windows = NodePath.win32;
+  const inside = (root: string, file: string) =>
+    acpPathIsWithinRoot(windows.resolve(root, file), root, windows);
+  const share = "\\\\server\\share\\proj";
+  assert.isFalse(inside("C:\\proj", "\\\\server\\share\\x.ts"));
+  assert.isTrue(inside(share, "\\\\server\\share\\proj\\x.ts"));
+  assert.isFalse(inside(share, "\\\\other\\share\\proj\\x.ts"));
+  assert.isFalse(inside(share, "\\\\server\\share\\proj2\\x.ts"));
+});
 
 describe("acpPermissionDisposition", () => {
   const cwd = NodePath.resolve(process.cwd(), "acp-permission-workspace");

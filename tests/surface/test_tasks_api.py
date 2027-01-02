@@ -1012,7 +1012,7 @@ async def test_a_team_that_gains_a_node_above_the_cap_during_the_git_check_does_
 @pytest.mark.parametrize("marks,permission,detail", [
     ({}, "plan", None),                                                  # 새 상한(plan)이 시작에 실린다
     ({"review": "edits"}, "plan", "more than this connection allows (plan)"),     # 새 상한을 넘는 명시
-    ({}, "edits", "This connection allows plan permission only"),        # 새 상한을 넘는 Task 권한
+    ({}, "edits", "This connection allows plan permission only. Ask the owner to allow edits for this connection in Nabla (Settings › Agent access)"),        # 새 상한을 넘는 Task 권한
 ], ids=["blank-nodes-get-the-new-cap", "marked-node-above-the-new-cap", "task-above-the-new-cap"])
 @needs_seed_roster
 async def test_a_cap_lowered_during_the_git_check_applies_to_the_run(hub, api, tmp_path, monkeypatch, marks, permission, detail):

@@ -369,6 +369,14 @@ def test_active_threads_reads_unrecorded_chat_turns_and_handles_truncation_and_b
         {"threadId": "t-1", "status": "running", "activeRunId": "r-1", "pendingRequestCount": 0, "resumes": "yes"}]})
     odd_word = client.get("/api/engine/threads?active=1", headers=TOKEN)
     assert odd_word.status_code == 502 and odd_word.json()["error"]["code"] == "engine_bad_answer"
+    for row in (
+        {"threadId": "t-1", "status": "running", "pendingRequestCount": 0, "resumes": False},
+        {"threadId": "t-1", "status": "running", "activeRunId": "", "pendingRequestCount": 0, "resumes": False},
+        {"threadId": "t-1", "status": "running", "activeRunId": " ", "pendingRequestCount": 0, "resumes": False},
+    ):
+        monkeypatch.setattr(fake, "_active_threads", lambda row=row: {"instanceId": fake.instance, "truncated": False, "threads": [row]})
+        bad_run = client.get("/api/engine/threads?active=1", headers=TOKEN)
+        assert bad_run.status_code == 502 and bad_run.json()["error"]["code"] == "engine_bad_answer", row
 
 
 def test_active_threads_falls_back_cleanly_when_engine_returns_404_for_active_route(client, world):

@@ -278,6 +278,7 @@ import {
   useNablaSettledTail,
 } from "../nabla/nablaSettledTail";
 import { nablaWaitingCount } from "../nabla/nablaSettledWaiting";
+import { deletedThreadNote } from "../nabla/threadDeleteWords";
 import { TooltipProvider } from "./ui/tooltip";
 import {
   composerDraftHasUserContent,
@@ -2652,10 +2653,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (confirmThreadDelete) {
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
-            [
-              `Delete ${count} thread${count === 1 ? "" : "s"}?`,
-              "This permanently clears conversation history for these threads.",
-            ].join("\n"),
+            [`Delete ${count} thread${count === 1 ? "" : "s"}?`, deletedThreadNote(count)].join(
+              "\n",
+            ),
             { variant: "destructive" },
           ),
         );
@@ -3011,10 +3011,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             if (confirmThreadDelete) {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
-                  [
-                    `Delete thread "${thread.title}"?`,
-                    "This permanently clears conversation history for this thread.",
-                  ].join("\n"),
+                  [`Delete thread "${thread.title}"?`, deletedThreadNote()].join("\n"),
                   { variant: "destructive" },
                 ),
               );

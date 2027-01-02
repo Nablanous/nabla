@@ -69,7 +69,7 @@ export function RoutineTechnical({ row, onClose }) {
 }
 
 export function RoutineOwnerFace({ target, roster, size = 24 }) {
-  if (target.kind === 'team') return <SavedTeamIcon teamId={target.id} size={size} />
+  if (target.kind === 'team') return <SavedTeamIcon teamId={target.id} name={target.name} size={size} />
   return <AgentAvatar agent={roster.find((agent) => agent.id === target.id)} agentRef={target.id} size={size} />
 }
 

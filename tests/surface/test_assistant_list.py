@@ -34,7 +34,7 @@ def screen(tmp_path_factory):
     script.write_text(READ, encoding="utf-8")
     wanted = [("shared", "lib/botServices.js", "BOT_SERVICES"), ("hub", "features/agent-hub/personalServices.js", "CLOUD_SERVICES"),
               ("settings", "features/agent-hub/connect/connectModel.js", "BOTS"), ("quick", "components/mcp/mcpApps.js", "MCP_QUICK_APPS"),
-              ("labels", "lib/personalAgent.js", "SERVICE_LABELS")]
+              ("labels", "lib/personalAgent.js", "SERVICE_LABELS"), ("titles", "lib/personalAgent.js", "TITLES")]
     proc = subprocess.run([node, str(script), json.dumps([[name, str(SRC / path), value] for name, path, value in wanted])],
                           capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert proc.returncode == 0, proc.stderr[-2000:]
@@ -50,6 +50,7 @@ def test_the_screen_and_the_server_know_the_same_assistants(screen):
     assert {b["id"] for b in screen["settings"]} == set(want)
     assert {s["id"]: s["name"] for s in screen["hub"]} == {a.id: a.name for a in assistants.ASSISTANTS} == {b["id"]: b["name"] for b in screen["settings"]}
     assert {i: screen["labels"][i] for i in want} == {a.id: a.name for a in assistants.ASSISTANTS}
+    assert screen["titles"] == assistants.TITLES
     # 바로 잇는 창에도 길이 있다 - dot 은 ChatGPT 의 줄로 붙는다
     assert {a.service for a in assistants.ASSISTANTS} <= {app["id"] for app in screen["quick"]}
 

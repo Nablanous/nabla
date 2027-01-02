@@ -25,6 +25,7 @@ from typing import Any, Mapping, Optional
 import httpx
 
 from backend import atomic_io, audit, connect_protocol as cp, connection_contact, engine_delegation as ed, engine_grants, filelock, loopback_peer, pc_home, pc_home_links as links, tasks
+from backend import assistant_work, pc_home_callers
 from backend.connect_errors import ConnectError
 
 URL = ed.GATEWAY + "/mcp"            # 새 주소가 아니다 - 앞단 프록시가 이미 여는 경로이고, 이 호출을 모르는 서버는 401 이다
@@ -168,14 +169,20 @@ def _apps(value: Any) -> Optional[dict[str, Any]]:
                      for row in value["rows"] if isinstance(row, dict) and tasks.valid_connection_id(row.get("id"))]}
 
 
-def _view(here: _Here, said: Mapping[str, Any]) -> dict[str, Any]:
+def _view(here: _Here, said: Mapping[str, Any], before: Optional[dict[str, set[str]]] = None) -> dict[str, Any]:
     """화면의 상태 - 게이트웨이의 기록과 이 컴퓨터의 허락이 모두 있어야 연결된 것이다. 두 컴퓨터의 화면이 같은 `main` 을 읽는다."""
-    linked = bool(_grant(here, said.get("link")))
+    grant = _grant(here, said.get("link"))
+    linked = bool(grant)
+    apps = _apps(said.get("apps")) if linked else None
+    # 잘못된 줄을 거른 목록으로는 어느 자리가 사라졌는지 알 수 없다.
+    if grant and before and apps and len(apps["rows"]) == len(said["apps"]["rows"]):
+        known = before.get(assistant_work.scope(grant), set())
+        pc_home_callers.mark_removed(grant, known - {row["id"] for row in apps["rows"]})
     rows = [{"name": here.name if row.get("this") is True else links.clean_name(row.get("name")), "os": links.about({"platform": row.get("os")}).get("os"),
              "main": row.get("main") is True, "this": row.get("this") is True, **({"left": True} if row.get("left") is True else {})}
             for row in said.get("computers") or () if isinstance(row, dict) and (linked or row.get("this") is not True)][:links.MAX_LINKED]
     return {"status": "linked" if linked else "not_linked", "computers": rows, "main": next((row for row in rows if row["main"]), None),
-            "asked_by": None if linked else links.clean_name(said.get("asked_by")) or None, "apps": _apps(said.get("apps")) if linked else None}
+            "asked_by": None if linked else links.clean_name(said.get("asked_by")) or None, "apps": apps}
 
 
 async def look(manager: Any, *, notice: bool = False) -> dict[str, Any]:
@@ -204,8 +211,9 @@ async def _paired(here: _Here) -> bool:
 async def _hear(manager: Any, here: _Here, paired: bool) -> _Heard:
     said: Mapping[str, Any] = {}
     try:
+        before = await asyncio.to_thread(pc_home_callers.seen_by_scope) if paired else None
         said = await _ask(here, await _account(manager, here), "look")
-        view = await asyncio.to_thread(_view, here, said)
+        view = await asyncio.to_thread(_view, here, said, before)
     except ConnectError as exc:
         view = {"status": exc.code, "message": exc.message, "apps": None}
     heard = _HELD[here.key] = _Heard(time.monotonic() + HELD_FOR.get(view["status"], HELD_SECONDS), paired, view, _others(said))
@@ -273,6 +281,7 @@ async def remove_app(manager: Any, app_id: str) -> dict[str, Any]:
     if "apps" not in current:                                                    # 옛 서버다. 새 서버가 지금 목록을 읽지 못한 것(None)과 다르다
         raise _said("server_too_old")
     said = await _ask(here, me, "remove_app", app=app_id)
+    await asyncio.to_thread(pc_home_callers.mark_removed, grant, {app_id})
     await asyncio.to_thread(audit.record, "pc_home.removed_app_here", "The owner removed a remote app from their account",
                             connection=grant["person"], detail={"device": here.device, "app": app_id})
     # 앱을 뺀 사람이 다른 컴퓨터의 연결이나 기본 변경까지 본 것은 아니다.

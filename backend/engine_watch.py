@@ -126,20 +126,28 @@ class EngineWatch:
         self._listeners: list[Callable[[dict[str, Any]], Any]] = []
         self._scanned: Optional[float] = None
         self._task: Optional[asyncio.Task] = None
+        self._wake: Optional[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = None
         self._stopping = False
         self._failed_once = False
+
+    def _signal_wake(self) -> None:
+        if self._wake is not None:
+            with contextlib.suppress(RuntimeError):
+                self._wake[0].call_soon_threadsafe(self._wake[1].set)
 
     # ── 수명 ────────────────────────────────────────────────────────────
     async def start(self) -> None:
         self._stopping = False
+        self._wake = (asyncio.get_running_loop(), asyncio.Event())
         engine_threads.subscribe(self.nudge)
-        self._task = asyncio.get_running_loop().create_task(self._loop(), name="engine-watch")
+        self._task = self._wake[0].create_task(self._loop(), name="engine-watch")
 
     async def close(self, grace: float = 1.0) -> None:
         """멈춘다 - 루프를 거두고 알림을 끊는다. 도는 읽기는 일꾼 스레드에서 제 시간 상한까지 가다 버려진다(기다리지 않는다)."""
         self._stopping = True
+        self._signal_wake()
         engine_threads.unsubscribe(self.nudge)
-        task, self._task = self._task, None
+        task, self._task, self._wake = self._task, None, None
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -148,6 +156,13 @@ class EngineWatch:
     @property
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    def _next_wait(self) -> float:
+        now = self._clock()
+        with self._lock:
+            if self._stale or self._scanned is None:
+                return 0.0
+            return min([max(0.0, self._scanned + self.idle - now), *(max(0.0, self._due.get(t, now) - now) for t in self._known)])
 
     async def _loop(self) -> None:
         while not self._stopping:
@@ -160,6 +175,15 @@ class EngineWatch:
                     self._failed_once = True
                     _log.warning("engine watch: one round failed (%s)", type(exc).__name__)
             await asyncio.sleep(self.interval)
+            if self._stopping:
+                break
+            event = self._wake[1] if self._wake else None
+            if event is not None:
+                event.clear()
+            extra = self._next_wait()
+            if extra > 0:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await (asyncio.wait_for(event.wait(), timeout=extra) if event else asyncio.sleep(extra))
 
     # ── 듣기 · 알리기 ───────────────────────────────────────────────────
     def subscribe(self, listener: Callable[[dict[str, Any]], Any]) -> None:
@@ -178,6 +202,7 @@ class EngineWatch:
             self._nudged[thread_id] = now
             self._due[thread_id] = now
             self._stale.add(thread_id)
+        self._signal_wake()
 
     def _emit(self, event: dict[str, Any]) -> None:
         for listener in list(self._listeners):
@@ -224,6 +249,7 @@ class EngineWatch:
             else:
                 self._requests.pop(thread_id, None)
             self._due[thread_id] = self._clock()
+        self._signal_wake()
 
     # ── 한 박자 ─────────────────────────────────────────────────────────
     def _scan(self, now: float) -> None:

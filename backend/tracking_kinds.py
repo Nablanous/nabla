@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from types import MappingProxyType
 
 from backend.safepath import node_segment
@@ -159,6 +160,32 @@ def matches(kind: str, query: str | None, *, exact_legacy: bool = False) -> bool
                (part == "all" or part == "work" and is_work_kind(kind)
                 or value == canonical(part) or "." not in part and value.startswith(part + "."))
                for part in (piece.strip() for piece in query.split(",")) if part)
+
+
+#: 하위 에이전트 없는 차례의 글은 하나가 쓴다 - 잰 573개 차례에서 가장 빠른 것이 1초에 166토큰이라, 이 위는 그 차례가 쓴 글이 아니다
+ONE_WRITER_TOKENS_PER_SECOND = 400
+#: 길이가 0.004초처럼 적힌 진짜 차례가 있다 - 이보다 짧으면 속도로 가르지 않는다
+MEASURED_SECONDS = 1
+
+
+def _count(value) -> int | float:
+    try:
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0 else 0
+    except OverflowError:                                               # float 를 넘는 정수는 잰 값이 아니다
+        return 0
+
+
+def read_usage(payload: dict) -> dict:
+    """`usage.sample` 의 칸을 더하기 전에 지나는 판정. 이어받은 Claude 세션(2.1.277 부터)의 앞선 합계가 딸린 몫(`other_in` · `other_out`)으로
+    적힌 줄이면 주 에이전트의 몫만 하한(`floor`)으로 읽은 사본을, 아니면 받은 것을 그대로 준다. 원장의 줄은 고치지 않는다."""
+    other_out, seconds = _count(payload.get("other_out")), _count(payload.get("seconds"))
+    if (payload.get("driver") != "claudeAgent" or payload.get("has_subagents") is not False or not other_out or seconds < MEASURED_SECONDS
+            or _count(payload.get("tokens_out")) / seconds <= ONE_WRITER_TOKENS_PER_SECOND):
+        return payload
+    other_in = _count(payload.get("other_in"))
+    shares = {"tokens_in": other_in, "tokens_out": other_out, "tokens_total": other_in + other_out}
+    return {**payload, "floor": True,
+            **{key: max(0, payload[key] - share) for key, share in shares.items() if _count(payload.get(key))}}
 
 
 def normalize(row: dict, *, filename: str, offset: int) -> dict:

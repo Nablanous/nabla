@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, computerApi } from '../../api.js'
 import { awayDoorStatus, isOlderAway } from '../../features/chat/awayDoor.js'
 import { canOpenInChatThread, openEnvironmentInChat, openInChat } from '../../features/engine-chat/engineStatus.js'
+import { rememberRemoteTeamNames } from '../../features/workspace/facesThere.js'
 import { dropAwayRoutine } from '../../lib/awayWaiting.js'
 import { chatSetup } from '../../lib/chatRoutine.js'
 import { agentNameOf, effortName } from '../../lib/chatStatus.js'
@@ -15,15 +16,13 @@ import { commitAgentRoutine, refreshInbox, useLiveProjects, useLiveRegistry, use
 import { agentRoutineRows } from '../../lib/routinesCopy.js'
 import { ROUTINE_SETUP_COPY, offeredChoice, partitionSetupFields, pendingChoiceFields, setupRequesterName } from '../../lib/routineSetup.js'
 import { routineSetupRows } from '../../lib/waitingDecisions.js'
-import { OtherPictures } from '../AgentAvatar.jsx'
 import { SkeletonLines } from '../Skeleton.jsx'
 import { IconAlertCircle } from '../icons.jsx'
 import { ApprovalActions, Button } from '../ui/index.js'
 import ErrorNote, { DecisionError } from './ErrorNote.jsx'
-import SenderFace from './SenderFace.jsx'
+import SenderFace, { AwayFace } from './SenderFace.jsx'
 
 const NONE = Object.freeze([])
-const EMPTY_PICTURES = new Map()
 
 function buildSetupNames(roster, models, teams, projects) {
   const rosterList = Array.isArray(roster) ? roster : NONE
@@ -168,6 +167,7 @@ function RoutineRequestCard({ doc, active, names, roster, away = null }) {
   const readRequest = useCallback(async (set) => {
     if (!deviceId) return { request: await api.setupRequest(doc.id, set), info: null }
     const found = await computerApi(deviceId).cards.setupRequest(doc.id, set)
+    rememberRemoteTeamNames(deviceId, found?.teams)
     const info = {
       roster: Array.isArray(found?.agents) ? found.agents : NONE,
       names: buildSetupNames(found?.agents, found?.models, found?.teams, found?.projects),
@@ -275,9 +275,13 @@ function RoutineRequestCard({ doc, active, names, roster, away = null }) {
       <article className="card card-raised @container min-w-0 p-4 space-y-4 text-sm" data-testid="routine-request-card"
         data-request-id={doc.id} data-routine-id={doc.after.id} data-device-id={deviceId} aria-label={doc.name || doc.after.name || doc.after.id}>
         <header className="flex items-start gap-3 min-w-0">
-          <OtherPictures.Provider value={EMPTY_PICTURES}>
-            <SenderFace assignee={doc.after?.owner} rosterAgentId={doc.after?.owner?.agent_id} size={32} />
-          </OtherPictures.Provider>
+          <AwayFace
+            deviceId={deviceId}
+            teamId={doc.after?.owner?.team_id || null}
+            agentId={doc.after?.owner?.agent_id || null}
+            size={32}
+            active={active}
+          />
           <div className="min-w-0 flex-1 space-y-0.5">
             <h3 className="text-base font-medium text-ink break-words" data-testid="routine-request-name">{doc.name || doc.after.name || doc.after.id}</h3>
             {requesterLine && <p className="text-xs text-mut break-words" data-testid="routine-request-by">{requesterLine}</p>}
@@ -371,13 +375,27 @@ function RoutineRequestCard({ doc, active, names, roster, away = null }) {
     }
   }
 
-  const face = <SenderFace assignee={view.after?.owner} rosterAgentId={view.after?.owner?.agent_id} size={32} />
+  const owner = view.after?.owner
+  const teamName = deviceId && owner?.team_id
+    ? activeNames.teams.find((team) => team?.meta?.id === owner.team_id)?.meta?.name || ''
+    : ''
+  const face = deviceId ? (
+    <AwayFace
+      deviceId={deviceId}
+      teamId={owner?.team_id || null}
+      teamName={teamName}
+      agentId={owner?.agent_id || null}
+      roster={activeRoster}
+      size={32}
+      active={active}
+    />
+  ) : <SenderFace assignee={owner} rosterAgentId={owner?.agent_id} size={32} />
 
   return (
     <article className="card card-raised @container min-w-0 p-4 space-y-4 text-sm" data-testid="routine-request-card"
       data-request-id={doc.id} data-routine-id={doc.after.id} data-device-id={deviceId || undefined} aria-label={review.routine.name}>
       <header className="flex items-start gap-3 min-w-0">
-        {deviceId ? <OtherPictures.Provider value={EMPTY_PICTURES}>{face}</OtherPictures.Provider> : face}
+        {face}
         <div className="min-w-0 flex-1 space-y-0.5">
           <h3 className="text-base font-medium text-ink break-words" data-testid="routine-request-name">{review.routine.name}</h3>
           {requesterLine && <p className="text-xs text-mut break-words" data-testid="routine-request-by">{requesterLine}</p>}

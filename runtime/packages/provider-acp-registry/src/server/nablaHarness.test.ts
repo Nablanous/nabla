@@ -509,8 +509,8 @@ const answered = (agentId: string, asked: Question) => {
   };
 };
 
-// Every question below is one that the program sent: Gemini CLI 0.74.1 and 0.50.0, Grok Build
-// 1.0.121 and Kimi Code 2.11.0. Only the folders have other names.
+// Every question below is one that the program sent: Gemini CLI, Grok Build 1.0.121 and
+// Kimi Code 2.11.0. Only the folders have other names.
 describe("a question of Gemini CLI", () => {
   const ask = (toolCall: AskedCall) =>
     answered(
@@ -1306,8 +1306,12 @@ describe("startAsking", () => {
       const { start } = yield* computer;
       const first = (agentId: string, answer: EffectAcpSchema.InitializeResponse) =>
         refusal(start(agentId).pipe(Effect.flatMap(({ onInitialized }) => onInitialized(answer))));
-      const gemini = "Update Gemini CLI to 0.50 or later, or choose Full access.";
+      const gemini = "Update Gemini CLI to 0.68.0 or later, or choose Full access.";
       expect(yield* first("gemini", hello("gemini-cli", "0.74.1"))).toBe("started");
+      expect(yield* first("gemini", hello("gemini-cli", "0.68.0"))).toBe("started");
+      expect(yield* first("gemini", hello("gemini-cli", "0.67.9"))).toBe(gemini);
+      expect(yield* first("gemini", hello("gemini-cli", "0.68.0-preview.1"))).toBe(gemini);
+      expect(yield* first("gemini", hello("gemini-cli", "0.50.0"))).toBe(gemini);
       expect(yield* first("gemini", hello("gemini-cli", "0.49.9"))).toBe(gemini);
       expect(yield* first("gemini", hello("gemini-cli", "nightly"))).toBe(gemini);
       const { exitCause } = yield* start("gemini");
@@ -1683,12 +1687,14 @@ const opened = Effect.gen(function* () {
       ends = true,
       code = 0,
       listed,
+      asksFirst = false,
       ...spawn
     }: Partial<AcpSessionRuntime.AcpSpawnInput> & {
       readonly prints?: string;
       readonly ends?: boolean;
       readonly code?: number;
       readonly listed?: string;
+      readonly asksFirst?: boolean;
     } = {},
   ) =>
     startInProject(
@@ -1700,6 +1706,7 @@ const opened = Effect.gen(function* () {
       trust,
       state,
       files,
+      asksFirst,
     ).pipe(
       Effect.provideService(
         ChildProcessSpawner.ChildProcessSpawner,
@@ -1842,6 +1849,12 @@ describe("startInProject", () => {
       const { agentId } = gemini;
       expect(yield* says({ agentId }, answers("without"), { listed: "0.74.1" })).toBe("started");
       expect(yield* says({ agentId }, answers("without"), { listed: "0.50.0" })).toBe(update);
+      const upgrade = "Update Gemini CLI to 0.68.0 or later.";
+      for (const listed of ["0.50.0", "0.67.9", "0.68.0"]) {
+        expect(yield* says({ agentId }, answers("without"), { listed, asksFirst: true })).toBe(
+          listed === "0.68.0" ? "started" : upgrade,
+        );
+      }
       expect(asked).toEqual([]);
       expect(yield* says(gemini, answers("without"), { listed: "0.74.1", prints: "0.5.0" })).toBe(
         update,
@@ -1852,6 +1865,9 @@ describe("startInProject", () => {
         says(gemini, answers("without"), {}, hello(name, version));
       expect(yield* first("gemini-cli", "0.74.1")).toBe("started");
       expect(yield* first("gemini-cli", "0.50.0")).toBe(update);
+      expect(
+        yield* says(gemini, answers("without"), { asksFirst: true }, hello("gemini-cli", "0.67.9")),
+      ).toBe(upgrade);
       expect(yield* first("qwen-code", "0.74.1")).toBe(CANNOT);
     }),
   );
@@ -2101,7 +2117,7 @@ describe("startInProject", () => {
       const asks = Effect.fnUntraced(function* (word: string) {
         return yield* startAsking(
           asking("gemini"),
-          yield* open(gemini, answers(word)),
+          yield* open(gemini, answers(word), { asksFirst: true }),
           state,
           files,
         );
@@ -2113,14 +2129,14 @@ describe("startInProject", () => {
       // Both what leaves the project out and what asks have to know this version.
       const first = (version: string) => refusal(onInitialized(hello("gemini-cli", version)));
       expect(yield* first("0.74.1")).toBe("started");
-      expect(yield* first("0.50.0")).toBe(
-        "Update Gemini CLI to 0.57 or later, or trust this project.",
-      );
+      expect(yield* first("0.68.0")).toBe("started");
+      expect(yield* first("0.67.9")).toBe("Update Gemini CLI to 0.68.0 or later.");
+      expect(yield* first("0.50.0")).toBe("Update Gemini CLI to 0.68.0 or later.");
       const { exitCause } = yield* asks("without");
       expect(
         harnessStartError({ cause: exitCause({ code: 1, stderr: "Unknown argument: policy" }) })
           ?.reason,
-      ).toBe("Update Gemini CLI to 0.50 or later, or choose Full access.");
+      ).toBe("Update Gemini CLI to 0.68.0 or later, or choose Full access.");
     }),
   );
 

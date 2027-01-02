@@ -77,8 +77,9 @@ class Route:
         out = {**answer, "computer": self.label}
         if listing and self.several:
             out["other_computers"] = [links.label(row, self.linked) for row in self.rest()]
+        # 할 일의 제목에도 같은 문구가 들어갈 수 있다. 컴퓨터 표시는 첫 줄에서만 찾는다.
         if (answer.get("confirmation_required") is True and isinstance(answer.get("question"), str)
-                and isinstance(answer.get("question_ko"), str) and 'Computer: "' not in answer["question"]):
+                and isinstance(answer.get("question_ko"), str) and 'Computer: "' not in answer["question"].partition("\n")[0]):
             out["question"], out["question_ko"] = pa_questions.on_computer((answer["question"], answer["question_ko"]), self.home.get("name") or self.home["device"])
         return out
 

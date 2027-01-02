@@ -612,6 +612,41 @@ describe("pull request detail decoding", () => {
     expect(detail.checksState).toBe("pending");
   });
 
+  it("keeps a failed check visible when a later run of the same check is skipped", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "test",
+        workflowName: "CI",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        startedAt: "2026-08-11T12:05:00Z",
+        completedAt: "2026-08-11T12:10:00Z",
+      }),
+      inWorkflow({
+        name: "test",
+        workflowName: "CI",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+        startedAt: "2026-08-11T12:19:00Z",
+        completedAt: "2026-08-11T12:20:00Z",
+      }),
+      inWorkflow({
+        name: "lint",
+        workflowName: "Lint",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-08-11T12:05:00Z",
+        completedAt: "2026-08-11T12:08:00Z",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["test", "failure"],
+      ["lint", "success"],
+    ]);
+    expect(detail.checksState).toBe("failing");
+  });
+
   it("keeps a check pending while another run of it on the same commit is still going", () => {
     const finished = {
       name: "check",

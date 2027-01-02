@@ -39,6 +39,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { presentRunStop } from "../../../../packages/client-runtime/src/state/threadExecution.ts";
 import { submitGuestMessage } from "../nabla/guestMessageTestkit.ts";
 import { callingTurn } from "../mcp/toolkits/nabla/callingTurn.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -5352,6 +5353,378 @@ it.effect.each([
       assert.deepEqual(
         started.map((turn) => turn.message.text),
         ["first", "continue", "earlier", "later"],
+      );
+    }).pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provideMerge(layer),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect.each([
+  { then: "does nothing more", next: [], steered: [] },
+  { then: "writes into the turn", next: ["early"], steered: ["new"] },
+  { then: "queues a new message", next: ["new"], steered: [] },
+  { then: "sends the second message now", next: ["early"], steered: ["second"] },
+  { then: "resumes the queue", next: ["early"], steered: [] },
+  { then: "sends a peer's message now", next: ["later"], steered: [] },
+  { then: "writes after the turn", next: ["new"], steered: [] },
+  { then: "sends a peer's message in", next: ["later"], steered: ["early"] },
+  { then: "sends it in before the turn is ready", next: ["later"], steered: ["early"] },
+  { then: "has an agent send it in", next: [], steered: ["early"] },
+  { then: "has an agent send it in before the turn is ready", next: [], steered: ["early"] },
+  { then: "writes into the turn that goes on", next: ["continue", "early"], steered: ["new"] },
+] as const)(
+  "peers wait past a message queued before Force stop until the person goes on ($then)",
+  ({ then, next, steered: joined }) =>
+    Effect.gen(function* () {
+      const { started, steered, events, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `force-stop-${then.replaceAll(/[ ']/g, "-")}`,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirstTurn;
+        const read = orchestrator.getThreadProjection(threadId);
+        const say = (
+          text: string,
+          how: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {},
+        ) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(text),
+            threadId,
+            messageId: MessageId.make(text),
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+            ...how,
+          });
+        const peer = {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("peer"),
+        } as const;
+        const queuedRunId = (text: string) =>
+          read.pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === text)!.id));
+        const settle = Effect.gen(function* () {
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+        });
+        yield* say("early", peer);
+        yield* say("before");
+        if (joined[0] === "second") yield* say("second");
+        const nextRunning = orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const turnOf = (ran: (typeof started)[number]) =>
+          read.pipe(
+            Effect.map(({ providerTurns }) =>
+              providerTurns.find((candidate) => candidate.runAttemptId === ran.attemptId)!,
+            ),
+          );
+        const finish = Effect.fn("finish")(function* (ran: (typeof started)[number]) {
+          const turn = yield* turnOf(ran);
+          const settled = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === ran.runId &&
+                event.payload.status === "waiting",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: ran.runOrdinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(settled);
+          yield* settle;
+        });
+        const running = yield* nextRunning;
+        yield* threads.forceStopThread({ threadId });
+        yield* settle;
+        yield* Fiber.join(running);
+        const words = () => started.map((turn) => turn.message.text);
+        assert.deepEqual(words(), ["first", "before"]);
+
+        yield* TestClock.adjust(1);
+        yield* say("later", peer);
+        if (then === "writes into the turn that goes on") {
+          // As after a limit: Nabla's own words begin the turn that takes over the work.
+          yield* finish(started.at(-1)!);
+          const goesOn = yield* nextRunning;
+          yield* say("continue", {
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(goesOn);
+          assert.deepEqual(words(), ["first", "before", "continue"]);
+        }
+        const current = started.at(-1)!;
+        if (then === "writes into the turn" || then === "writes into the turn that goes on") {
+          yield* say("new", {
+            dispatchMode: { type: "start_immediately" },
+            deliveryIntent: "auto",
+          });
+        } else if (then === "queues a new message") {
+          yield* say("new");
+        } else if (then === "sends the second message now") {
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("send-now"),
+            threadId,
+            queuedRunId: yield* queuedRunId("second"),
+            targetRunId: current.runId,
+          });
+        } else if (joined[0] === "early") {
+          const early = yield* queuedRunId("early");
+          const sendIn = orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("send-in"),
+            threadId,
+            queuedRunId: early,
+            targetRunId: current.runId,
+            ...(then.startsWith("has an agent") ? { promotedByAgent: true as const } : {}),
+          });
+          if (then.endsWith("before the turn is ready")) {
+            const turn = yield* turnOf(current);
+            yield* (yield* EventSink.EventSinkV2).write({
+              events: [
+                {
+                  id: EventId.make("event:not-ready"),
+                  type: "provider-turn.updated",
+                  threadId,
+                  occurredAt: yield* DateTime.now,
+                  payload: { ...turn, status: "pending" },
+                },
+              ],
+            });
+            yield* sendIn;
+            const waiting = (yield* read).runs.find((run) => run.id === early)!;
+            assert.equal(waiting.steerWhenReadyRunId, current.runId);
+            const sent = yield* orchestrator.streamDomainEvents.pipe(
+              Stream.filter(
+                (event) =>
+                  event.type === "run.updated" &&
+                  event.payload.id === early &&
+                  event.payload.status === "cancelled",
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+              Effect.forkScoped({ startImmediately: true }),
+            );
+            yield* Queue.offer(events, {
+              type: "provider_turn.updated",
+              driver,
+              providerTurn: turn,
+            });
+            yield* Fiber.join(sent);
+          } else {
+            yield* sendIn;
+          }
+        }
+        yield* worker.drain();
+        assert.deepEqual(steered, [...joined]);
+
+        yield* finish(current);
+
+        const held = Effect.map(read, ({ runs }) =>
+          runs
+            .filter((run) => run.status === "queued" && run.queueHeld === true)
+            .map((run) => String(run.userMessageId)),
+        );
+        if (joined.length === 0 && then !== "queues a new message") {
+          assert.deepEqual(words(), ["first", "before"]);
+          assert.deepEqual(yield* held, ["early", "later"]);
+        }
+        if (then === "resumes the queue") {
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume"),
+            threadId,
+          });
+        } else if (then === "sends a peer's message now") {
+          yield* orchestrator.dispatch({
+            type: "queued-run.start",
+            commandId: CommandId.make("send-now"),
+            threadId,
+            runId: yield* queuedRunId("later"),
+          });
+        } else if (then === "writes after the turn") {
+          yield* say("new", {
+            dispatchMode: { type: "start_immediately" },
+            deliveryIntent: "auto",
+          });
+        }
+        yield* settle;
+        assert.deepEqual(words(), ["first", "before", ...next]);
+        assert.deepEqual(
+          yield* held,
+          then === "does nothing more"
+            ? ["early", "later"]
+            : then.startsWith("has an agent")
+              ? ["later"]
+              : [],
+        );
+      }).pipe(
+        Effect.provide(
+          ThreadManagementService.layer.pipe(
+            Layer.provideMerge(layer),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(
+              CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+            ),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect.each([
+  { first: "an agent's Stop", reason: "Stopped by an agent", kept: "Force stopped by user" },
+  { first: "the person's Stop", reason: "Stopped by user", kept: "Stopped by user" },
+  { first: "no Stop", reason: undefined, kept: "Force stopped by user" },
+])("Force stop of background work after $first holds peer messages", ({ reason, kept }) =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const { started, events, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      `force-stop-background-${kept.length}-${reason === undefined}`,
+      false,
+      true,
+      Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = yield* startFirstTurn;
+      const read = orchestrator.getThreadProjection(threadId);
+      const origin = started[0]!;
+      const turn = (yield* read).providerTurns[0]!;
+      const settled = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === origin.runId &&
+            event.payload.status === "waiting",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const now = yield* DateTime.now;
+      yield* Queue.offer(events, {
+        type: "provider_turn.updated",
+        driver,
+        providerTurn: { ...turn, status: "completed", completedAt: now },
+      });
+      yield* Queue.offer(events, {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: turn.providerThreadId,
+        providerTurnId: turn.id,
+        runOrdinal: origin.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(settled);
+      yield* worker.drain();
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:background"),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...(yield* read).providerThreads[0]!,
+              pendingBackgroundTasks: [{ taskId: "sleep", description: "sleep", kind: "command" }],
+            },
+          },
+        ],
+      });
+      if (reason !== undefined) {
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop"),
+          threadId,
+          reason,
+        });
+        const draining = yield* worker.runOnce().pipe(Effect.forkScoped);
+        yield* Deferred.await(entered);
+        yield* TestClock.adjust(ProviderSessionManager.PROVIDER_INTERRUPT_TIMEOUT_MS);
+        yield* Fiber.join(draining);
+        assert.isTrue(presentRunStop(yield* read)?.background);
+      }
+      yield* threads.forceStopThread({ threadId });
+      yield* worker.drain();
+      assert.notEqual(presentRunStop(yield* read)?.state, "stopping");
+      assert.isEmpty((yield* read).providerThreads[0]?.pendingBackgroundTasks ?? []);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("later"),
+        threadId,
+        messageId: MessageId.make("later"),
+        text: "later",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("peer"),
+      });
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+      const after = yield* read;
+      assert.deepEqual(
+        started.map((candidate) => candidate.message.text),
+        ["first"],
+      );
+      assert.deepEqual(
+        after.runs.map((run) => [run.status, run.queueHeld === true]),
+        [
+          ["completed", false],
+          ["queued", true],
+        ],
+      );
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "run_interrupt_request" ? [item.message] : [],
+        ),
+        [kept],
       );
     }).pipe(
       Effect.provide(

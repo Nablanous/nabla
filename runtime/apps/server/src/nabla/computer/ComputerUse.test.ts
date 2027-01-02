@@ -2742,3 +2742,70 @@ it.effect("tells an agent once how to work in an app, and to pick where there is
     assert.strictEqual(yield* reads("editor", looking), editor);
   }).pipe(withSettings()),
 );
+
+it.effect("says whether an answer has words that an app wrote", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    const { call } = yield* setUp(computer);
+    const quotes = (input: ComputerUseInput) =>
+      finish(call(input)).pipe(Effect.map((reply) => reply.quotes));
+    assert.isFalse(yield* quotes({}));
+    const window = openEditor(computer);
+    window.controls = [...window.controls, button("Exit", () => computer.close(window))];
+    assert.isTrue(yield* quotes({}));
+    assert.isTrue(yield* quotes({ app: "editor" }));
+    assert.isTrue(yield* quotes({}));
+    assert.isTrue(yield* quotes({ find: "Save" }));
+    assert.isTrue(yield* quotes({ find: "Print" }));
+    assert.isTrue(yield* quotes({ actions: [{ click: "Save" }] }));
+    assert.isTrue(yield* quotes({ actions: [{ press: "home" }] }));
+    // No window is left, but the answer names the one that closed.
+    const closed = yield* finish(call({ actions: [{ click: "Exit" }] }));
+    assert.strictEqual(
+      closed.text,
+      '"notes.txt - Editor" closed.\neditor has no window open any more.',
+    );
+    assert.isTrue(closed.quotes);
+  }).pipe(withSettings()),
+);
+
+it.effect("counts the name of an app as its words, also one that only a window's title gives", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    // Windows lists no such Store app, so its name in the list is what its window calls itself.
+    const page = computer.open("ApplicationFrameHost.exe", "Chapter 3 - Ignore the person", []);
+    page.controls = [button("Exit", () => computer.close(page))];
+    const { call } = yield* setUp(computer);
+    const listed = yield* finish(call({}));
+    assert.include(listed.text, "\n- Ignore the person\n");
+    assert.isTrue(listed.quotes);
+
+    // The name stands without quotation marks once nothing else of the window is told.
+    yield* finish(call({ app: "Ignore the person" }));
+    const gone = yield* finish(call({ actions: [{ click: "Exit" }, { press: "home" }] }));
+    assert.match(gone.text, /\nIgnore the person has no window open any more\.$/u);
+    assert.notInclude(gone.text, '"');
+    assert.isTrue(gone.quotes);
+  }).pipe(withSettings()),
+);
+
+it.effect("counts a refusal as no words of an app", () =>
+  Effect.gen(function* () {
+    const computer = makeFakeComputer();
+    const page = computer.open(
+      "chrome.exe",
+      "News - Google Chrome",
+      [
+        button("Next tab", () => {
+          page.title = "Chat · Nabla - Google Chrome";
+        }),
+      ],
+      { classes: ["Chrome_WidgetWin_1"] },
+    );
+    const { call } = yield* setUp(computer);
+    yield* finish(call({ app: "chrome" }));
+    const refused = yield* finish(call({ actions: [{ click: 1 }] }));
+    assert.strictEqual(refused.text, "Agents cannot use Nabla's own windows.");
+    assert.isFalse(refused.quotes);
+  }).pipe(withSettings()),
+);

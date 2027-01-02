@@ -120,8 +120,8 @@ def is_free(port: int) -> bool:
 
 
 def free_ports(count: int, free=is_free) -> list[int]:
-    """빈 포트 `count` 개. 같은 때 두 벌을 돌려도 덜 부딪히게 프로세스마다 다른 자리에서 찾기 시작한다."""
-    start = os.getpid() * 2 % len(PORTS)
+    """빈 포트 `count` 개. 같은 때 두 벌을 돌려도 덜 부딪히게, 번호가 이웃한 프로세스끼리 열여섯 자리 떨어져 찾기 시작한다."""
+    start = os.getpid() * 16 % len(PORTS)
     order = [*PORTS[start:], *PORTS[:start]]
     found = [port for port in order if free(port)][:count]
     if len(found) < count:
@@ -179,6 +179,12 @@ class Server:
             start([sys.executable, *self.prepare()], ROOT, {**self.server_env, **extra}, out / f"api{number}.log"),
             start(screen, FRONTEND, self.env, out / f"web{number}.log"),
         ]
+        self.servers = dict(zip((f"api{number}.log", f"web{number}.log"), self.processes))
+        self.ended: list[str] = []
+
+    def went_down(self) -> list[str]:
+        """저절로 끝난 서버의 기록. 다른 실행이 포트를 먼저 잡으면 우리 것은 여기서 끝나고, 그 주소에서는 남의 서버가 대신 답한다."""
+        return [name for name, process in self.servers.items() if process.poll() is not None]
 
     def prepare(self) -> list[str]:
         """데이터 폴더를 채우고, 서버를 띄우는 인자를 돌려준다(`server_env` 는 그 서버만의 환경이다)."""
@@ -215,6 +221,8 @@ class Server:
                 if any(process.poll() is not None for process in self.processes) or time.monotonic() > deadline:
                     raise CannotRun(f"server {self.number} did not start, see {self.out / f'{log}{self.number}.log'}")
                 time.sleep(0.5)
+        if down := self.went_down():
+            raise CannotRun(f"server {self.number} did not start, see {self.out / down[0]}")
 
     def run(self, arguments: list[str], pictures: Path | None) -> subprocess.Popen:
         env = {**self.env, "NABLA_BASE_URL": f"http://127.0.0.1:{self.web}", "NABLA_API_URL": f"http://127.0.0.1:{self.api}",
@@ -251,26 +259,30 @@ def results(suite: dict, titles: tuple[str, ...] = ()) -> list[dict]:
 
 
 def report(out: Path, servers: list[Server], seconds: float) -> int:
-    found, silent = [], []
+    found, trouble = [], []
     for server in servers:
-        path = out / f"result{server.number}.json"
-        if path.is_file():
-            for suite in json.loads(path.read_text("utf-8"))["suites"]:
-                found += results(suite)
-        else:
-            silent.append(server.number)
+        path, log = out / f"result{server.number}.json", out / f"tests{server.number}.log"
+        trouble += [f"server {server.number} went down before its tests were over, see {out / name}" for name in server.ended]
+        if not path.is_file():
+            trouble.append(f"no result from server {server.number}, see {log}")
+            continue
+        told = json.loads(path.read_text("utf-8"))
+        for suite in told["suites"]:
+            found += results(suite)
+        if told.get("errors"):                # 준비에서 멈추면 보고는 오지만 시험이 하나도 없다
+            trouble.append(f"server {server.number} stopped outside a test, see {log}: {told['errors'][0].get('message', '').splitlines()[0]}")
     failed = [row for row in found if row["status"] == "unexpected"]
     counts = {name: sum(row["status"] == name for row in found) for name in ("expected", "unexpected", "flaky", "skipped")}
     lines = [f"{counts['expected']} passed, {counts['unexpected']} failed, {counts['flaky']} passed on a second try, "
              f"{counts['skipped']} skipped in {seconds:.0f}s"]
-    lines += [f"no result from server {number}, see {out / f'tests{number}.log'}" for number in silent]
+    lines += trouble
     lines += [f"FAILED {row['at']} | {row['title']} | {row['error'].splitlines()[0] if row['error'] else ''}" for row in failed]
     lines += [f"SECOND TRY {row['at']} | {row['title']}" for row in found if row["status"] == "flaky"]
     (out / "failed.json").write_text(json.dumps(failed, ensure_ascii=False, indent=1), "utf-8")
     (out / "summary.txt").write_text("\n".join(lines) + "\n", "utf-8")
     print("\n".join(lines))
     print(f"results: {out}")
-    return 1 if failed or silent or not found else 0
+    return 1 if failed or trouble or not found else 0
 
 
 def plan_of(specs: list[str], servers: int, helpers: set[str], tests: Path = TESTS) -> list[tuple[str, list[str]]]:
@@ -339,6 +351,8 @@ def run(options: argparse.Namespace) -> int:
                 print(f"stopped after {options.limit} minutes")
                 break
     finally:
+        for server in open_servers:
+            server.ended = server.went_down()
         for server in open_servers:
             server.close()
         if not options.keep:
